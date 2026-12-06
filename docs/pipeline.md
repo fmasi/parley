@@ -329,6 +329,8 @@ In `session.json` the same stamp is persisted under `provenance`, with the per-s
 
 **Providers:** `OpenAISummaryProvider` (OpenAI-compatible `/v1/chat/completions`) or `LMStudioSummaryProvider` (LM Studio native `/api/v1/chat` with per-request `context_length` and self-correcting retry on context overflow).
 
+**LM Studio loads the model on demand, and Parley does not coordinate with other users of the server.** A summary request names `summary.model`. If that model is not loaded, LM Studio loads it just in time (JIT), with no TTL from Parley. If it is loaded with too little context, Parley sends `context_length`, which makes LM Studio reload it (#133). Parley checks only the target model's own state (`/api/v0/models`), never what else is loaded. On a Mac where other apps or agents share the same LM Studio server and memory fits one large model, a summary that runs while another large model is loaded loads a second one beside it. Keep `summary.model` the same as the shared default model. In LM Studio's server settings, turn on "Only Keep Last JIT Loaded Model" (which unloads only a model that was itself loaded on demand, not one loaded with `lms load`) and auto-unload of idle JIT models.
+
 **Input:** Transcript JSON path, `Config`. Output: `-summary.md` file.
 
 **Key code path:**
