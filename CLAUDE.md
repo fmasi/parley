@@ -298,6 +298,9 @@ record of its build, and the live log does not carry it either.
 ## Key Gotchas
 See [docs/gotchas.md](docs/gotchas.md) -- 106 platform-specific gotchas (macOS APIs, ScreenCaptureKit, XPC, audio formats, TCC, Liquid Glass, engine quirks). New items are appended there.
 
+## Local LLM (LM Studio) is shared
+The owner's LM Studio server is shared with other projects, and memory fits one large model at a time. Before loading any model into it (benchmarks, summary tests, `lms load`), read `~/.lmstudio/SHARED-USE.md` and follow it: check `lms ps` and the claim file, write a claim, load with a TTL. The app itself loads `summary.model` on demand after each recording and does not read the claim file (docs/pipeline.md, Stage 10), so keep `summary.model` the same as the shared default model.
+
 ## Debugging
 See [docs/pipeline.md](docs/pipeline.md#debugging) for full unified logging reference.
 
