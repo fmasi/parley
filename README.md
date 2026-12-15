@@ -83,21 +83,34 @@ can rely on. Parley covers meetings, mailrag covers email. By humans. For agents
 
 <p align="center"><img src="docs/assets/settings-permissions.png" width="440" alt="Settings — Permissions tab"><br><em>Tabbed settings with a transparent, plain-language permissions view.</em></p>
 
-## Quickstart
+## Install
+
+**Requirements:** macOS 15+ (Sequoia), Apple Silicon (M1–M5). *(The Apple SpeechAnalyzer engine
+additionally requires macOS 26+.)*
+
+1. Download `Parley-<version>.zip` from the [latest release](https://github.com/fmasi/parley/releases/latest).
+2. Unzip it and drag **Parley.app** into **Applications**.
+3. Open it. Parley is self-signed, not notarized, so macOS refuses it the first time: open
+   **System Settings → Privacy & Security**, scroll down to the message about Parley and click
+   **Open Anyway**. You do this once; updates then arrive through the app's
+   **Check for Updates…**.
+
+On first launch, Parley walks you through its permissions (microphone, system audio recording) and
+downloads its speech model (~500 MB) once.
+
+### Build from source
+
+Needs **Xcode** (the Command Line Tools alone can't build the app), selected with
+`sudo xcode-select -s /Applications/Xcode.app`.
 
 ```bash
 git clone https://github.com/fmasi/parley.git
 cd parley
+git checkout "$(git describe --tags --abbrev=0)"  # the latest release; main is the development line
 bash package_app.sh --release --install   # builds the Swift targets (optimised), assembles the .app +
-                                          # XPC service, ad-hoc signs everything, installs to /Applications
+                                          # XPC service, signs everything, installs to /Applications
 open /Applications/Parley.app
 ```
-
-On first launch, macOS asks for **Screen & System Audio Recording** permission. The default engine
-downloads its model (~500 MB) on first use and caches it after that.
-
-**Requirements:** macOS 15+ (Sequoia), Apple Silicon (M1–M5); Xcode to build from source. *(The Apple
-SpeechAnalyzer engine additionally requires macOS 26+.)*
 
 ## How it works — the hard parts
 
