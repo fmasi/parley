@@ -101,7 +101,7 @@ downloads its speech model (~500 MB) once.
 ### Build from source
 
 Needs **Xcode** (the Command Line Tools alone can't build the app), selected with
-`sudo xcode-select -s /Applications/Xcode.app`.
+`sudo xcode-select -s /Applications/Xcode.app/Contents/Developer` (installing Xcode does not select it if the Command Line Tools were selected first; check with `xcode-select -p`).
 
 ```bash
 git clone https://github.com/fmasi/parley.git
