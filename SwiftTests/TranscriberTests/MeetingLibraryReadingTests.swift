@@ -125,7 +125,7 @@ import Foundation
             #expect(RecordingAudioAvailability(storageForm: form) == audio)
             #expect(audio.status.code == String(form.prefix { $0 != ":" }))
         }
-        for bad in ["", "available", "gone:", "available:left", "available:local,,remote", ":local", "missing_all:local:remote"] {
+        for bad in ["", "available", "gone:", "available:left", "available:local,,remote", ":local", "missing_all:local:remote", "available:local,local"] {
             #expect(RecordingAudioAvailability(storageForm: bad) == nil, "\(bad)")
         }
     }
