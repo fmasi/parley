@@ -270,6 +270,23 @@ import Foundation
         #expect(two.contains("did not work on 2 parts of the recording"))
     }
 
+    @Test func aDamagedArchiveRecoveredInPartIsAProblemAndSaysWhatWasRead() throws {
+        let url = try writeTranscript(["metadata": ["processing_issues": [
+            ["chunk": 0, "code": "transcribed_from_archive"],
+            ["chunk": 0, "code": "archive_truncated", "count": 23, "detail": "23.4 s of 60.0 s readable"],
+        ]], "segments": [["start": 0, "end": 1, "text": "x", "speaker": "S"]]])
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(CaptureQualityNotice.problemChunkCount(inTranscriptAt: url) == 1, "content is missing")
+        let details = CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: url)
+        #expect(details == ["23.4 s of 60.0 s readable"])
+        let body = CaptureQualityNotice.completionBody(fileName: "a.json", anomalyCount: 0, problemChunkCount: 1, segmentCount: 1,
+                                                       truncatedArchives: details)
+        #expect(body.contains("1 part's audio was damaged: only 23.4 s of 60.0 s readable; the rest of it is missing"), "\(body)")
+        #expect(CaptureQualityNotice.truncatedArchiveLine([]) == nil)
+        #expect(CaptureQualityNotice.truncatedArchiveLine(["1.0 s of 2.0 s readable", "3.0 s readable"])
+                == "2 parts' audio was damaged: only 1.0 s of 2.0 s readable, 3.0 s readable; the rest of them is missing")
+    }
+
     @Test func echoNotRemovedCountsDistinctChunksThatFailedOrRemovedNothing() throws {
         let url = try writeTranscript(["metadata": ["processing_issues": [
             ["chunk": 0, "code": "echo_cancel_ineffective", "track": "local", "detail": "0.1 dB removed, delay 16128 samples"],

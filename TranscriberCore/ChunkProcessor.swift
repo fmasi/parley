@@ -399,6 +399,7 @@ public final class ChunkProcessor {
             if let split = await splitArchive(archive, chunkIndex: chunk.index,
                                               micWavLeft: FileManager.default.fileExists(atPath: chunk.micPath)) {
                 archiveIssues.append(ChunkIssue(code: .transcribedFromArchive, track: nil, count: nil))
+                if let truncated = split.truncated { archiveIssues.append(Self.archiveTruncatedIssue(truncated)) }
                 scratch = split.directory
                 systemURL = split.system
                 micURL = split.mic ?? split.directory.appendingPathComponent("absent_mic.wav")
@@ -765,23 +766,41 @@ public final class ChunkProcessor {
     /// The mic side is kept only when this chunk was dual-stream: like the session's other chunks
     /// when it has any (so the reconciler's namespaces agree), else when the mic channel holds any
     /// non-zero sample. nil when the archive can't be read — the chunk is then recorded with its
-    /// system stream missing, never dropped.
-    private nonisolated func splitArchive(_ archive: URL, chunkIndex: Int, micWavLeft: Bool) async -> (directory: URL, system: URL, mic: URL?)? {
+    /// system stream missing, never dropped. A damaged archive gives what it holds up to the damage
+    /// (`truncated` says how much): the only copy of the chunk is never thrown away whole for a bad
+    /// stretch in it.
+    private nonisolated func splitArchive(_ archive: URL, chunkIndex: Int, micWavLeft: Bool) async
+        -> (directory: URL, system: URL, mic: URL?, truncated: AudioSourceResolver.Truncation?)? {
         let directory = scratchDirectory.appendingPathComponent("parley-archive-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let split = try await AudioSourceResolver.splitChannels(stereoAac: archive, outputDirectory: directory)
+            let split = try await AudioSourceResolver.splitChannelsKeepingReadable(stereoAac: archive, outputDirectory: directory)
+            if let truncated = split.truncated {
+                Logger.transcription.error("Chunk \(chunkIndex, privacy: .public): its archive is damaged — \(Self.archiveTruncatedDetail(truncated), privacy: .public); the rest is missing")
+            }
             let siblings = await stateStore.getSessionState().chunks
             // A mic WAV left behind is proof the chunk had a mic stream.
             let dual = micWavLeft || (siblings.isEmpty ? Self.hasSignal(split.local) : siblings.contains(where: \.isDualStream))
             if !dual { try? FileManager.default.removeItem(at: split.local) }
             Logger.transcription.error("Chunk \(chunkIndex, privacy: .public) has no WAVs, only its archive — transcribing it from \(archive.lastPathComponent, privacy: .sensitive)")
-            return (directory, split.remote, dual ? split.local : nil)
+            return (directory, split.remote, dual ? split.local : nil, split.truncated)
         } catch {
             Logger.transcription.error("Chunk \(chunkIndex, privacy: .public): its archive could not be read: \(error, privacy: .private)")
             try? FileManager.default.removeItem(at: directory)
             return nil
         }
+    }
+
+    /// `archive_truncated`: `count` the whole seconds read, `detail` read against expected.
+    nonisolated static func archiveTruncatedIssue(_ truncated: AudioSourceResolver.Truncation) -> ChunkIssue {
+        ChunkIssue(code: .archiveTruncated, track: nil, count: Int(truncated.readableSeconds), detail: archiveTruncatedDetail(truncated))
+    }
+
+    /// "23.4 s of 60.0 s readable" (or "23.4 s readable" when the archive's length is unknown).
+    nonisolated static func archiveTruncatedDetail(_ truncated: AudioSourceResolver.Truncation) -> String {
+        let read = String(format: "%.1f s", truncated.readableSeconds)
+        guard let expected = truncated.expectedSeconds else { return read + " readable" }
+        return read + String(format: " of %.1f s readable", expected)
     }
 
     /// Whether a WAV holds any non-zero sample (stops at the first one).

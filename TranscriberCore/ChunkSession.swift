@@ -64,6 +64,10 @@ public struct ChunkIssue: Codable, Equatable, Sendable {
         /// The chunk's WAVs were gone and its words were recognised from its `.m4a` archive (a crash
         /// between archiving and the session.json write). Informational: the archive is the audio.
         public static let transcribedFromArchive = Code(rawValue: "transcribed_from_archive")
+        /// The chunk's archive was damaged: its words were recognised from the part read before the
+        /// damage (`count` the whole seconds read, `detail` "<read> s of <expected> s readable"); the rest
+        /// of the chunk is missing. Content-affecting.
+        public static let archiveTruncated = Code(rawValue: "archive_truncated")
         /// The chunk had no microphone stream: no mic WAV (or, from an archive, a mic channel with
         /// no signal), so it was processed remote-only (C-M4). Informational — a system-only source is
         /// legitimate; `metadata.capture.local` holds the mic's coverage.
@@ -102,7 +106,7 @@ public struct ChunkIssue: Codable, Equatable, Sendable {
         /// unknown code (from a newer build) is not one either.
         static let contentAffecting: Set<Code> = [
             .asrFailed, .diarizationFailed, .vadFailed, .streamMissing, .archiveFailed,
-            .sessionWriteFailed, .chunkIndexCollision, .seedMismatch,
+            .sessionWriteFailed, .chunkIndexCollision, .seedMismatch, .archiveTruncated,
         ]
 
         public var affectsContent: Bool { Self.contentAffecting.contains(self) }

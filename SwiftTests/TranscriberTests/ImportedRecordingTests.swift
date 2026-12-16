@@ -12,8 +12,10 @@ enum ImportFixtures {
         return dir
     }
 
-    /// A tone per channel (amplitude 0 = silence), written with `settings` (WAV by default, AAC for `.m4a`).
-    static func writeTone(at url: URL, seconds: Double = 2, rate: Double = 48_000, amplitudes: [Float], aac: Bool = false) throws {
+    /// A tone per channel (amplitude 0 = silence), written with `settings` (WAV by default, AAC for `.m4a`). `noise`: a
+    /// deterministic hiss over it, so an AAC of it is not mostly empty frames.
+    static func writeTone(at url: URL, seconds: Double = 2, rate: Double = 48_000, amplitudes: [Float], aac: Bool = false,
+                          noise: Float = 0) throws {
         let channels = AVAudioChannelCount(amplitudes.count)
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels)!
         let settings: [String: Any] = aac
@@ -26,9 +28,24 @@ enum ImportFixtures {
         buffer.frameLength = frames
         for (c, amplitude) in amplitudes.enumerated() {
             let data = buffer.floatChannelData![c]
-            for i in 0..<Int(frames) { data[i] = amplitude * sinf(2 * .pi * 440 * Float(i) / Float(rate)) }
+            var seed: UInt32 = 0x2545_F491 &+ UInt32(c)
+            for i in 0..<Int(frames) {
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                let hiss = noise * (Float(seed >> 8) / Float(1 << 24) * 2 - 1)
+                data[i] = amplitude * sinf(2 * .pi * 440 * Float(i) / Float(rate)) + hiss
+            }
         }
         try file.write(from: buffer)
+    }
+
+    /// A 60 s stereo AAC archive with 16 KB zeroed in the middle of its audio data: AVFoundation opens it, decodes about
+    /// the first half and then fails ("Cannot Decode") — the shape of a real damaged archive (23–30 s of 60 readable).
+    static func writeDamagedArchive(at url: URL, seconds: Double = 60) throws {
+        try writeTone(at: url, seconds: seconds, amplitudes: [0.3, 0.3], aac: true, noise: 0.2)
+        var bytes = try Data(contentsOf: url)
+        let middle = bytes.count / 2
+        bytes.replaceSubrange(middle..<(middle + 16_384), with: Data(count: 16_384))
+        try bytes.write(to: url)
     }
 
     /// A short H.264 movie: frames only, or (with `audioFrom`) the audio of that file added in a passthrough export.
@@ -261,6 +278,69 @@ enum ImportFixtures {
                                                   outputDirectory: dir, wantLocal: true, wantRemote: true)
         #expect(try ImportFixtures.measure(try #require(split.local)).frames == 150)
         #expect(try ImportFixtures.measure(try #require(split.remote)).frames == 150)
+    }
+
+    @Test func aFullDiskDuringASplitIsSaidAsTheDiskNotTheFile() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        // The write fails and the split stops reading: the reader then says it stopped short too. The disk is the cause.
+        #expect(throws: AudioSourceResolverError.writeFailed(fileName: "101500-x.m4a")) {
+            try AudioSourceResolver.split(source([stereo(100), stereo(100)], failure: "the reader was still reading"),
+                                          fileName: "101500-x.m4a", sampleRate: 48_000, outputDirectory: dir, wantLocal: true,
+                                          wantRemote: true, configureWriter: { $0.dataCapacityBytes = 100 })
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+
+    @Test func aRecoverySplitKeepsWhatItReadOfADamagedArchive() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        var kept: (frames: Int, reason: String)?
+        let split = try AudioSourceResolver.split(source([stereo(100), stereo(50)], failure: "Cannot Decode"), fileName: "101500-x.m4a",
+                                                  sampleRate: 48_000, outputDirectory: dir, wantLocal: true, wantRemote: true,
+                                                  keepReadable: { kept = ($0, $1) })
+        #expect(kept?.frames == 150 && kept?.reason == "Cannot Decode")
+        #expect(try ImportFixtures.measure(try #require(split.local)).frames == 150)
+        #expect(try ImportFixtures.measure(try #require(split.remote)).frames == 150)
+        // Nothing read is nothing kept: still a failure.
+        let empty = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: empty) }
+        #expect(throws: AudioSourceResolverError.decodeFailed(fileName: "101500-x.m4a", reason: "Cannot Decode")) {
+            try AudioSourceResolver.split(source([], failure: "Cannot Decode"), fileName: "101500-x.m4a", sampleRate: 48_000,
+                                          outputDirectory: empty, wantLocal: true, wantRemote: true, keepReadable: { _, _ in })
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: empty.path).isEmpty)
+        // A throw part-way (a buffer that could not be copied) is kept the same way.
+        let thrown = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: thrown) }
+        var calls = 0
+        let throwing = PCMSource(start: { true }, next: {
+            calls += 1
+            if calls == 2 { throw PCMSourceError.copyFailed(-1) }
+            return calls == 1 ? (0..<200).map { Int16($0) } : nil
+        }, failure: { nil })
+        var reason: String?
+        _ = try AudioSourceResolver.split(throwing, fileName: "101500-x.m4a", sampleRate: 48_000, outputDirectory: thrown,
+                                          wantLocal: true, wantRemote: true, keepReadable: { _, why in reason = why })
+        #expect(reason == PCMSourceError.copyFailed(-1).localizedDescription)
+    }
+
+    @Test func aRealDamagedArchiveIsRefusedWholeAndKeptInPartForRecovery() async throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = dir.appendingPathComponent("101500-x.m4a")
+        try ImportFixtures.writeDamagedArchive(at: archive)
+        // The reader's own status is what tells the damage: its buffers simply end.
+        let out = dir.appendingPathComponent("out")
+        await #expect(throws: AudioSourceResolverError.self) {
+            _ = try await AudioSourceResolver.splitChannels(stereoAac: archive, outputDirectory: out)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty, "never split short")
+        let kept = try await AudioSourceResolver.splitChannelsKeepingReadable(stereoAac: archive, outputDirectory: out)
+        let truncated = try #require(kept.truncated)
+        #expect(truncated.readableSeconds > 10 && truncated.readableSeconds < 50, "\(truncated)")
+        #expect(abs((truncated.expectedSeconds ?? 0) - 60) < 0.5)
+        let frames = try ImportFixtures.measure(kept.remote).frames
+        #expect(abs(Double(frames) / 48_000 - truncated.readableSeconds) < 0.01)
+        // The undamaged file splits whole, with nothing to say.
+        let whole = dir.appendingPathComponent("101501-y.m4a")
+        try ImportFixtures.writeTone(at: whole, seconds: 5, amplitudes: [0.3, 0.3], aac: true, noise: 0.2)
+        #expect(try await AudioSourceResolver.splitChannelsKeepingReadable(stereoAac: whole, outputDirectory: out).truncated == nil)
     }
 
     @Test func aStoppedSplitLeavesNothing() throws {

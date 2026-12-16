@@ -3907,7 +3907,8 @@ public final class RecordingCoordinator {
              EchoNotice.Findings.read(transcriptAt: jsonPath).completionLines,
              CaptureQualityNotice.echoNotRemovedChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.recognitionFailedChunkCount(inTranscriptAt: jsonPath),
-             CaptureQualityNotice.otherProblemChunkCount(inTranscriptAt: jsonPath))
+             CaptureQualityNotice.otherProblemChunkCount(inTranscriptAt: jsonPath),
+             CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: jsonPath))
         }
         let sides = read?.3 ?? nil
         let echoLines = read?.4 ?? 0
@@ -3940,7 +3941,8 @@ public final class RecordingCoordinator {
                 remoteStatus: sides?.remote, localStatus: sides?.local, echoLines: echoLines,
                 removedRecordings: removedRecordings, remoteUncertainSeconds: sides?.remoteUncertainSeconds,
                 remoteUncertainIsLowerBound: sides?.remoteUncertainIsLowerBound ?? false, echoNotRemovedChunks: echoNotRemoved,
-                recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems)
+                recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems,
+                truncatedArchives: read?.8 ?? [])
         )
         // Whether the session is still ours to finish — looked at here, after the last await, never before it (#321). The
         // phase is never set `.idle` in here: the caller does that once its recovery file is gone too, so no Start gets in
