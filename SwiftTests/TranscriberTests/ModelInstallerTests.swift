@@ -26,7 +26,7 @@ struct ModelInstallerTests {
                       fails: Bool = false, installs: Bool = true) -> InstallPart {
         InstallPart(name: name, bytes: bytes,
                     isInstalled: { rec.isInstalled(name) },
-                    download: { progress in
+                    download: { _, progress in
                         rec.call("download \(name)")
                         for f in fractions { progress(f) }
                         if fails { throw Boom() }
@@ -35,8 +35,11 @@ struct ModelInstallerTests {
     }
 
     private func installer(_ parts: [InstallPart], _ rec: Recorder, folders: [URL] = [],
+                           gate: ModelDownloadGate? = nil, manifests: ModelManifestService = .shared,
+                           manifestRepos: [String] = [],
                            prepareFails: Bool = false) -> PartedModelInstaller {
-        PartedModelInstaller(model: .parakeetV3, parts: parts, ownedFolders: folders, prepareModel: {
+        PartedModelInstaller(model: .parakeetV3, parts: parts, ownedFolders: folders, gate: gate,
+                             manifests: manifests, manifestRepos: manifestRepos, prepareModel: {
             rec.call("prepare")
             if prepareFails { throw Boom() }
         })
@@ -89,6 +92,50 @@ struct ModelInstallerTests {
         #expect(await sut.isInstalled() == false)
     }
 
+    @Test func aReDownloadFetchesEveryPartEvenWhenInstalled() async throws {
+        // #349: a re-download of a ready model replaces it (staged); it must not be a no-op that reports 1.
+        let rec = Recorder(installed: ["asr", "diar"])
+        let sut = installer([part("asr", bytes: 400, rec), part("diar", bytes: 100, rec, fractions: [nil])], rec)
+        try await sut.download(replacing: true) { rec.report($0) }
+        #expect(rec.calls == ["download asr", "download diar"])
+        #expect(rec.progress == [0.4, 0.8, 0.8, 1.0])
+    }
+
+    @Test func eachPartDownloadsInsideAnOpenScopeAndTheScopeCloses() async throws {
+        // The airgap rule (#351): FluidAudio is online only inside a download scope. A part can only be
+        // run with a `DownloadScope`, which only the gate makes, and the gate is open while it runs.
+        let offline = OfflineLog()
+        let gate = ModelDownloadGate { offline.set($0) }
+        let rec = Recorder()
+        let parts = ["asr", "diar"].map { name in
+            InstallPart(name: name, bytes: 1, isInstalled: { rec.isInstalled(name) }, download: { _, _ in
+                rec.call("\(name) allowing=\(gate.isAllowing)")
+                rec.install(name)
+            })
+        }
+        try await installer(parts, rec, gate: gate).download { _ in }
+        #expect(rec.calls == ["asr allowing=true", "diar allowing=true"])
+        #expect(gate.isAllowing == false)
+        #expect(offline.last == true)
+    }
+
+    @Test func aFailedPartClosesTheScope() async {
+        let offline = OfflineLog()
+        let gate = ModelDownloadGate { offline.set($0) }
+        let rec = Recorder()
+        let sut = installer([part("asr", bytes: 1, rec, fails: true)], rec, gate: gate)
+        await #expect(throws: Boom.self) { try await sut.download { _ in } }
+        #expect(gate.isAllowing == false)
+        #expect(offline.last == true)
+    }
+
+    final class OfflineLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _last: Bool?
+        func set(_ v: Bool) { lock.withLock { _last = v } }
+        var last: Bool? { lock.withLock { _last } }
+    }
+
     @Test func aDownloadThatLeavesAPartMissingIsIncomplete() async {
         let rec = Recorder()
         let sut = installer([part("asr", bytes: 400, rec, installs: false)], rec)
@@ -98,7 +145,7 @@ struct ModelInstallerTests {
     @Test func aCancelledDownloadStopsBetweenParts() async {
         let rec = Recorder()
         let sut = installer([
-            InstallPart(name: "asr", bytes: 1, isInstalled: { rec.isInstalled("asr") }, download: { _ in
+            InstallPart(name: "asr", bytes: 1, isInstalled: { rec.isInstalled("asr") }, download: { _, _ in
                 rec.call("download asr"); rec.install("asr")
                 withUnsafeCurrentTask { $0?.cancel() }
             }),
@@ -163,6 +210,25 @@ struct ModelInstallerTests {
         #expect(await sut.sizeOnDisk() == 0)
     }
 
+    @Test func deleteDropsTheManifestRecordToo() async throws {
+        // So ModelManifestService never vouches for a model that is no longer on disk.
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manifestDir = dir.appendingPathComponent("model-manifests")
+        let repo = "Example/model-coreml"
+        let record = manifestDir.appendingPathComponent(ModelManifestService.slug(for: repo) + ".json")
+        let other = manifestDir.appendingPathComponent(ModelManifestService.slug(for: "Example/other") + ".json")
+        try writeFile(record, bytes: 2)
+        try writeFile(other, bytes: 2)
+        let sut = installer([], Recorder(), folders: [dir.appendingPathComponent("model")],
+                            manifests: ModelManifestService(manifestDir: manifestDir), manifestRepos: [repo])
+        try await sut.delete()
+        #expect(!FileManager.default.fileExists(atPath: record.path))
+        #expect(FileManager.default.fileExists(atPath: other.path))
+        // Nothing to drop is not an error.
+        try await sut.delete()
+    }
+
     @Test func theParakeetInstallerOwnsOnlyItsASRFolder() {
         let live = PartedModelInstaller.parakeet()
         #expect(live.model == .parakeetV3)
@@ -170,6 +236,7 @@ struct ModelInstallerTests {
         #expect(live.parts.map(\.bytes).reduce(0, +) == ModelCatalog.model(.parakeetV3).downloadBytes)
         #expect(live.ownedFolders.count == 1)
         #expect(live.ownedFolders.first?.lastPathComponent == "parakeet-tdt-0.6b-v3")
+        #expect(live.manifestRepos == [FluidAudioEngine.parakeetRepoSlug])
     }
 
     // MARK: Models macOS owns
@@ -181,6 +248,7 @@ struct ModelInstallerTests {
         #expect(await off.isInstalled() == false)
         #expect(await ready.sizeOnDisk() == 0)
         await #expect(throws: ModelInstallerError.managedByMacOS) { try await off.download { _ in } }
+        await #expect(throws: ModelInstallerError.managedByMacOS) { try await ready.download(replacing: true) { _ in } }
         await #expect(throws: ModelInstallerError.managedByMacOS) { try await ready.delete() }
         // Nothing to compile on Parley's side: macOS prepares its own model.
         try? await ready.prepare()

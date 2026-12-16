@@ -5,7 +5,7 @@ import Foundation
 /// hold no download state of their own. An event that does not fit the current state is ignored.
 public enum ModelInstallState: Equatable, Sendable {
     /// Which step failed, so Retry repeats that step.
-    public enum Stage: Equatable, Sendable { case download, prepare }
+    public enum Stage: Equatable, Sendable { case download, prepare, redownload }
 
     public enum Event: Equatable, Sendable {
         /// A look at the disk (launch, after a delete). Never interrupts a download or a preparation.
@@ -25,6 +25,7 @@ public enum ModelInstallState: Equatable, Sendable {
 
     case absent
     case downloading(fraction: Double?)
+    case redownloading(fraction: Double?)
     /// The one-time Core ML / Neural Engine compile, paid in Setup rather than in the first meeting.
     case preparing
     case ready
@@ -80,7 +81,7 @@ public enum ModelInstallState: Equatable, Sendable {
     /// A download or a preparation is running.
     public var isBusy: Bool {
         switch self {
-        case .downloading, .preparing: return true
+        case .downloading, .redownloading, .preparing: return true
         default: return false
         }
     }
@@ -89,7 +90,7 @@ public enum ModelInstallState: Equatable, Sendable {
     public var canStartDownload: Bool {
         switch self {
         case .absent, .ready, .failed: return true
-        case .downloading, .preparing, .blocked: return false
+        case .downloading, .redownloading, .preparing, .blocked: return false
         }
     }
 

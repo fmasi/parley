@@ -105,9 +105,36 @@ struct ModelInstallStateTests {
     }
 
     @Test func redownloadFromReadyAndDelete() {
-        #expect(ModelInstallState.ready.reduced(by: .downloadStarted) == .downloading(fraction: nil))
+        #expect(ModelInstallState.ready.reduced(by: .downloadStarted) == .redownloading(fraction: nil))
         #expect(ModelInstallState.ready.reduced(by: .deleted) == .absent)
         #expect(run([.downloadStarted]).reduced(by: .deleted) == .downloading(fraction: nil))
+    }
+
+    /// A re-download is staged (ModelRedownload): until the swap the old model stays and keeps working.
+    @Test func aReDownloadRunsToPreparing() {
+        #expect(run([.downloadStarted, .progress(0.4), .progress(0.2)], from: .ready) == .redownloading(fraction: 0.4))
+        #expect(run([.downloadStarted, .progress(0.4), .downloadFinished], from: .ready) == .preparing)
+    }
+
+    @Test func aCancelledReDownloadKeepsTheModel() {
+        #expect(run([.downloadStarted, .progress(0.5), .cancelled], from: .ready) == .ready)
+    }
+
+    @Test func aFailedReDownloadSaysTheOldModelIsKept() {
+        let failed = run([.downloadStarted, .failed("offline")], from: .ready)
+        #expect(failed == .failed(reason: "offline", stage: .redownload))
+        #expect(failed.reduced(by: .retry) == .redownloading(fraction: nil))
+        #expect(failed.reduced(by: .cancelled) == failed)
+        // The model is still there: a disk shortage does not turn it into "no model".
+        #expect(failed.reduced(by: .diskShort(neededBytes: 2, freeBytes: 1)) == failed)
+    }
+
+    @Test func aScanLeavesAReDownloadAlone() {
+        let busy = run([.downloadStarted, .progress(0.5)], from: .ready)
+        #expect(busy.reduced(by: .discovered(installed: false)) == busy)
+        #expect(busy.reduced(by: .deleted) == busy)
+        #expect(busy.isBusy)
+        #expect(!busy.canStartDownload)
     }
 
     @Test func twoRowsAreIndependent() {

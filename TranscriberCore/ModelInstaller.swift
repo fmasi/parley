@@ -11,10 +11,17 @@ public protocol ModelInstaller: Sendable {
     func sizeOnDisk() async -> Int64
     /// Fetches what is missing, staged where the model is replaced, inside
     /// `FluidAudioRuntime.allowingDownloads`. `progress` gets the overall fraction, or nil when unknown.
-    func download(progress: @escaping @Sendable (Double?) -> Void) async throws
+    func download(replacing: Bool, progress: @escaping @Sendable (Double?) -> Void) async throws
     /// Runs the model once, so the Core ML / Neural Engine compile is paid here, not in the first meeting.
     func prepare() async throws
     func delete() async throws
+}
+
+extension ModelInstaller {
+    /// Fetches only what is missing (Setup's first download).
+    public func download(progress: @escaping @Sendable (Double?) -> Void) async throws {
+        try await download(replacing: false, progress: progress)
+    }
 }
 
 public enum ModelInstallerError: Error, Equatable {
@@ -49,10 +56,10 @@ public struct InstallPart: Sendable {
     public let name: String
     public let bytes: Int64
     public let isInstalled: @Sendable () -> Bool
-    public let download: @Sendable (_ progress: @escaping @Sendable (Double?) -> Void) async throws -> Void
+    public let download: @Sendable (_ scope: DownloadScope, _ progress: @escaping @Sendable (Double?) -> Void) async throws -> Void
 
     public init(name: String, bytes: Int64, isInstalled: @escaping @Sendable () -> Bool,
-                download: @escaping @Sendable (_ progress: @escaping @Sendable (Double?) -> Void) async throws -> Void) {
+                download: @escaping @Sendable (_ scope: DownloadScope, _ progress: @escaping @Sendable (Double?) -> Void) async throws -> Void) {
         self.name = name
         self.bytes = bytes
         self.isInstalled = isInstalled
@@ -67,9 +74,17 @@ public struct PartedModelInstaller: ModelInstaller {
     let parts: [InstallPart]
     let ownedFolders: [URL]
     let prepareModel: @Sendable () async throws -> Void
+    let gate: ModelDownloadGate
+    let manifests: ModelManifestService
+    let manifestRepos: [String]
 
     public init(model: ModelID, parts: [InstallPart], ownedFolders: [URL],
+                gate: ModelDownloadGate? = nil,
+                manifests: ModelManifestService = .shared, manifestRepos: [String] = [],
                 prepareModel: @escaping @Sendable () async throws -> Void) {
+        self.gate = gate ?? FluidAudioRuntime.downloads
+        self.manifests = manifests
+        self.manifestRepos = manifestRepos
         self.model = model
         self.parts = parts
         self.ownedFolders = ownedFolders
@@ -84,12 +99,14 @@ public struct PartedModelInstaller: ModelInstaller {
         ownedFolders.reduce(0) { $0 + Self.folderSize($1) }
     }
 
-    public func download(progress: @escaping @Sendable (Double?) -> Void) async throws {
+    public func download(replacing: Bool, progress: @escaping @Sendable (Double?) -> Void) async throws {
         let weights = WeightedProgress(weights: parts.map(\.bytes))
         for (index, part) in parts.enumerated() {
             try Task.checkCancellation()
             guard !part.isInstalled() else { continue }
-            try await part.download { fraction in progress(weights.overall(part: index, fraction: fraction)) }
+            try await gate.withScope { scope in
+                try await part.download(scope) { fraction in progress(weights.overall(part: index, fraction: fraction)) }
+            }
         }
         try Task.checkCancellation()
         guard await isInstalled() else { throw ModelInstallerError.incomplete }
@@ -132,17 +149,18 @@ extension PartedModelInstaller {
             parts: [
                 InstallPart(name: "Parakeet", bytes: 476_000_000,
                             isInstalled: { FluidAudioEngine.isModelCached() },
-                            download: { progress in
+                            download: { _, progress in
                                 try await FluidAudioEngine.redownloadModel(progress: { progress($0) })
                             }),
                 InstallPart(name: "Diarization and VAD", bytes: 24_000_000,
                             isInstalled: { FluidAudioDiarizer.isFullyReady() },
-                            download: { progress in
+                            download: { _, progress in
                                 progress(nil)
                                 try await FluidAudioDiarizer.preDownloadModels()
                             }),
             ],
             ownedFolders: [AsrModels.defaultCacheDirectory()],
+            manifestRepos: [FluidAudioEngine.parakeetRepoSlug],
             prepareModel: {
                 try await EnginePreflight.run(engine: FluidAudioEngine())
                 let url = FileManager.default.temporaryDirectory
@@ -172,7 +190,7 @@ public struct SystemManagedModelInstaller: ModelInstaller {
 
     public func isInstalled() async -> Bool { status() == .available }
     public func sizeOnDisk() async -> Int64 { 0 }
-    public func download(progress: @escaping @Sendable (Double?) -> Void) async throws {
+    public func download(replacing: Bool, progress: @escaping @Sendable (Double?) -> Void) async throws {
         throw ModelInstallerError.managedByMacOS
     }
     /// macOS prepares its own model.

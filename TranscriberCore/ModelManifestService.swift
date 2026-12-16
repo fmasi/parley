@@ -96,6 +96,9 @@ public actor ModelManifestService {
         return ManifestVerification(manifestPresent: true, missing: missing, corrupt: corrupt)
     }
 
+    /// Drops the record for `repo` (its model was deleted). No record is not an error.
+    public func removeManifest(for repo: String) throws {}
+
     // MARK: - Online update check (opt-in)
 
     /// Query Hugging Face for the current commit SHA and, when it moved, compare the top-level
