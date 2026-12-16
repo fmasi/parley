@@ -105,10 +105,16 @@ public final class LibraryIndexConnection: @unchecked Sendable {
 /// answer in its place.
 public struct LibraryReader: MeetingLibraryReading {
     let connection: LibraryIndexConnection
+    let searchDeadlineSeconds: Double
 
     /// `perCall`: open the index for each call and close it (the MCP server); otherwise one connection is kept (the window).
     public init(url: URL, perCall: Bool = false) {
+        self.init(url: url, perCall: perCall, searchDeadlineSeconds: LibraryDatabase.searchDeadlineSeconds)
+    }
+
+    init(url: URL, perCall: Bool = false, searchDeadlineSeconds: Double) {
         connection = LibraryIndexConnection(url: url, mode: perCall ? .readerPerCall : .reader)
+        self.searchDeadlineSeconds = searchDeadlineSeconds
     }
 
     public func status() async throws -> LibraryStatus { try await read { try $0.status() } }
@@ -122,7 +128,8 @@ public struct LibraryReader: MeetingLibraryReading {
 
     /// `search` with paging and the count of every meeting that matched (the protocol's `search` is its first page).
     public func searchPage(_ request: MeetingSearchRequest, offset: Int = 0) async throws -> LibrarySearchPage {
-        try await read { try $0.search(request, offset: offset) }
+        let deadline = searchDeadlineSeconds
+        return try await read { try $0.search(request, offset: offset, deadlineSeconds: deadline) }
     }
 
     public func close() async { await connection.close() }

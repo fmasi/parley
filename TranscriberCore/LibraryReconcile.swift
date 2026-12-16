@@ -146,6 +146,40 @@ public enum LibraryReconcile {
         return plan
     }
 
+    // MARK: - Is the folder that listed the library?
+
+    public enum RootVerdict: Equatable, Sendable {
+        /// The folder the index was read from (or there is nothing in the index to protect).
+        case same
+        /// The path is on another volume than when it last listed as the library: its files must say it is the library
+        /// (`holdsIndexedLibrary`) before anything in the index changes.
+        case anotherVolume
+        /// It listed, and it is not the library: nothing is removed.
+        case unreachable
+    }
+
+    /// A folder that LISTS is not always the library. An unmounted drive can leave its mount point behind as an empty
+    /// folder on the startup disk, and another disk can be mounted under the old name.
+    public static func rootVerdict(dayFolders: Set<String>, volume: String?, storedVolume: String?, indexHasContent: Bool) -> RootVerdict {
+        // Nothing indexed: nothing a wrong folder could take away.
+        guard indexHasContent else { return .same }
+        // The index holds meetings and the folder holds no day folder at all: never read as "every meeting is gone".
+        guard !dayFolders.isEmpty else { return .unreachable }
+        // A volume was remembered and this is not it (or it no longer says which it is).
+        if let storedVolume, storedVolume != volume { return .anotherVolume }
+        return .same
+    }
+
+    /// Whether the folder that listed holds the library the index was read from: one transcript the index holds is
+    /// there with the very stamp it was read at (size, and modification time to the nanosecond).
+    public static func holdsIndexedLibrary(indexed: [Indexed], listing: Listing) -> Bool {
+        var onDisk: [MeetingKey: SourceStamp] = [:]
+        for case .listed(let entries) in listing.days.values {
+            for entry in entries { onDisk[entry.key] = entry.source }
+        }
+        return indexed.contains { onDisk[$0.key] == $0.source }
+    }
+
     /// Whether a row is what is on disk now, read under the rules of now.
     static func isCurrent(_ row: Indexed, _ file: OnDisk, rulesVersion: Int) -> Bool {
         row.source == file.source && row.summary == file.summary && row.rulesVersion == rulesVersion

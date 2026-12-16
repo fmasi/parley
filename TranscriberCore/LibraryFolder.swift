@@ -13,6 +13,9 @@ public protocol LibraryFolder: Sendable {
     func contents(of file: URL) -> Data?
     /// Whether an audio file a transcript lists is on disk (`RecordingAudioAvailability`).
     func fileExists(_ path: String) -> Bool
+    /// Which volume `folder` is on, as an identity that survives a remount and a restart; nil when the volume has none
+    /// (some network shares). The same path on another volume is another folder.
+    func volumeIdentity(of folder: URL) -> String?
 }
 
 /// The recordings folder on disk. Every stamp is read by path (`SourceStamp.read`: gotcha 106, never a cached `URL`).
@@ -23,6 +26,12 @@ public struct DiskLibraryFolder: LibraryFolder {
     public func stamp(of file: URL) -> SourceStamp? { SourceStamp.read(path: file.path) }
     public func contents(of file: URL) -> Data? { try? Data(contentsOf: URL(fileURLWithPath: file.path, isDirectory: false)) }
     public func fileExists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: path) }
+
+    /// The volume's UUID — not `st_dev` and not `volumeIdentifier`, which are given at mount time and differ after a
+    /// remount or a restart. Read through a new `URL` every time (gotcha 106: a `URL` caches its resource values).
+    public func volumeIdentity(of folder: URL) -> String? {
+        try? URL(fileURLWithPath: folder.path, isDirectory: true).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+    }
 }
 
 /// What reading one transcript for the index gave.
@@ -78,13 +87,19 @@ public struct LibraryFolderReads: Sendable {
         self.maximumBytes = maximumBytes
     }
 
-    /// The root's day folders; `.answered(nil)` when the root cannot be listed.
-    func dayFolders(of root: URL) async -> Answer<Set<String>?> {
+    /// What listing the recordings folder gave: its day folders, and the volume it is on now.
+    struct Root: Sendable {
+        let dayFolders: Set<String>
+        let volume: String?
+    }
+
+    /// The root's day folders and its volume; `.answered(nil)` when the root cannot be listed.
+    func root(_ root: URL) async -> Answer<Root?> {
         reads.noteRecordingRoot(root.path)
         let folder = folder
         return Self.answer(await reads.outcome("library: recordings folder", folder: root.path, key: "library: root \(root.path)",
                                                seconds: listSeconds) {
-            folder.names(in: root).map(LibraryReconcile.dayFolders(among:))
+            folder.names(in: root).map { Root(dayFolders: LibraryReconcile.dayFolders(among: $0), volume: folder.volumeIdentity(of: root)) }
         })
     }
 

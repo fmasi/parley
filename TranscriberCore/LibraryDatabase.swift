@@ -76,6 +76,9 @@ public final class LibraryDatabase {
         /// SQLite's own error. The message can quote a query: never logged `.public`.
         case sqlite(code: Int32, message: String)
 
+        /// The work ran past its bound (`bounded`) and was cut off.
+        case tookTooLong
+
         /// The file is not a database, or is a damaged one.
         public var isCorruption: Bool {
             if case .sqlite(let code, _) = self { return [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF) }
@@ -118,6 +121,8 @@ public final class LibraryDatabase {
     private var handle: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
     private var inTransaction = false
+    /// When the bounded work under way must have ended; nil outside `bounded`. Only on the connection's thread.
+    private var boundEnd: DispatchTime?
 
     // MARK: - Opening
 
@@ -157,9 +162,11 @@ public final class LibraryDatabase {
         }
     }
 
-    /// Removes the index and its write-ahead files.
-    static func deleteFiles(at url: URL) {
-        for suffix in ["", "-wal", "-shm"] { unlink(url.path + suffix) }
+    /// Removes the index and its write-ahead files, the write-ahead files FIRST: stopped between two unlinks, an index
+    /// without its log is an older index, while a log without its index would be found by the next one made at the path.
+    /// `remove` is for tests.
+    static func deleteFiles(at url: URL, remove: (String) -> Void = { _ = unlink($0) }) {
+        for suffix in ["-wal", "-shm", ""] { remove(url.path + suffix) }
     }
 
     func close() {
@@ -218,6 +225,20 @@ public final class LibraryDatabase {
                 wasRebuilt = true
             }
             searchAvailable = fts5
+            excludeFromBackup()
+        }
+    }
+
+    /// The index is a plaintext copy of every transcript, and Parley can rebuild it from the recordings folder: it is
+    /// kept out of Time Machine and every other backup, with its write-ahead files (the newest text is in the log).
+    /// Set by the writer at every open, once SQLite has made them: a file started again starts excluded. Best effort —
+    /// an index that cannot be marked is still an index.
+    private func excludeFromBackup() {
+        for suffix in ["", "-wal", "-shm"] {
+            var file = URL(fileURLWithPath: url.path + suffix, isDirectory: false)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? file.setResourceValues(values)
         }
     }
 
@@ -309,6 +330,7 @@ public final class LibraryDatabase {
 
     /// Runs `sql` (one statement, prepared once per connection) and reads every row. Never call it from inside `read`.
     func query<T>(_ sql: String, _ values: [Value] = [], _ read: (Row) throws -> T) throws -> [T] {
+        guard !isPastBound else { throw Failure.tookTooLong }
         let statement = try prepared(sql)
         defer {
             sqlite3_reset(statement)
@@ -332,6 +354,8 @@ public final class LibraryDatabase {
                 rows.append(try read(Row(statement: statement)))
             } else if code == SQLITE_DONE {
                 return rows
+            } else if code & 0xFF == SQLITE_INTERRUPT {
+                throw Failure.tookTooLong
             } else {
                 throw failure(code)
             }
@@ -372,6 +396,32 @@ public final class LibraryDatabase {
             throw error
         }
     }
+
+    // MARK: - A bound on the work
+
+    /// SQLite calls the bound's check every this many of its virtual-machine steps.
+    static let boundCheckSteps: Int32 = 1_000
+
+    /// `body` with a bound on awake time: SQLite is interrupted in the statement it is running once the bound has
+    /// passed, no later statement of `body` starts, and `Failure.tookTooLong` is thrown. The connection stays usable. A
+    /// text a person typed or an agent sent decides how much a search has to read; nothing it sends can hold the
+    /// connection for longer than this. An inner bound never extends an outer one. The `COMMIT` or `ROLLBACK` that ends
+    /// a transaction inside it always runs: `execute` neither asks the bound nor runs long enough to be checked.
+    func bounded<T>(seconds: Double, _ body: () throws -> T) throws -> T {
+        guard boundEnd == nil else { return try body() }
+        boundEnd = DispatchTime.now() + max(0, seconds)
+        sqlite3_progress_handler(handle, Self.boundCheckSteps, { context in
+            guard let context else { return 0 }
+            return Unmanaged<LibraryDatabase>.fromOpaque(context).takeUnretainedValue().isPastBound ? 1 : 0
+        }, Unmanaged.passUnretained(self).toOpaque())
+        defer {
+            sqlite3_progress_handler(handle, 0, nil, nil)
+            boundEnd = nil
+        }
+        return try body()
+    }
+
+    private var isPastBound: Bool { boundEnd.map { DispatchTime.now() >= $0 } ?? false }
 
     private func prepared(_ sql: String) throws -> OpaquePointer {
         if let statement = statements[sql] { return statement }
@@ -543,6 +593,17 @@ public final class LibraryDatabase {
         case state
         /// When a pass last listed everything it was asked about, seconds since 1970.
         case checkedAt = "checked_at"
+        /// The volume the recordings folder was on when it last listed as the library (`LibraryFolder.volumeIdentity`).
+        case rootVolume = "root_volume"
+    }
+
+    /// Whether the index holds anything a listing could take away: a meeting, a recording it could not read, or a day
+    /// folder with transcripts in it.
+    func hasContent() throws -> Bool {
+        try query("""
+            SELECT (SELECT count(*) FROM meetings) + (SELECT count(*) FROM failures)
+                 + (SELECT count(*) FROM folders WHERE on_disk > 0)
+            """) { $0.int(0) }.first ?? 0 > 0
     }
 
     func meta(_ key: MetaKey) throws -> String? {

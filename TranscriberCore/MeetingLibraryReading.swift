@@ -105,6 +105,8 @@ public enum MeetingLibraryError: Error, Equatable, Sendable {
     case indexNewerThanThisBuild
     /// The system SQLite has no FTS5: listing works, searching does not.
     case searchUnavailable
+    /// The search ran past its bound and was cut off: no answer, never part of one. A narrower query is the way on.
+    case searchTookTooLong
 }
 
 /// The index's state.

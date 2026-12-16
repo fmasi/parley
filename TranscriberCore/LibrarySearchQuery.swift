@@ -16,9 +16,15 @@ public struct LibrarySearchQuery: Equatable, Sendable {
         public let text: String
         public let isPrefix: Bool
 
+        /// A prefix of one letter is not a prefix (`minimumPrefixLength`): the term is then the word itself.
         public init(text: String, isPrefix: Bool) {
             self.text = text
-            self.isPrefix = isPrefix
+            self.isPrefix = isPrefix && Self.lastWordLength(text) >= LibrarySearchQuery.minimumPrefixLength
+        }
+
+        /// Letters and digits of the word the star is on: the last one of the term.
+        static func lastWordLength(_ text: String) -> Int {
+            text.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).last?.count ?? 0
         }
 
         /// Matched by substring, not by word: the term holds a character of a script written without spaces.
@@ -29,6 +35,10 @@ public struct LibrarySearchQuery: Equatable, Sendable {
             "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" + (isPrefix ? "*" : "")
         }
     }
+
+    /// The shortest prefix searched as one. The index holds the prefixes of two and three letters (`prefix='2 3'`); `a*`
+    /// would walk every word that starts with a, in every line of every meeting, for whoever sent it.
+    public static let minimumPrefixLength = 2
 
     /// Terms of which one must match (`a OR b`); a plain word is a unit of one.
     public struct Unit: Equatable, Sendable {

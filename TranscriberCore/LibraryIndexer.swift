@@ -88,20 +88,41 @@ public final class LibraryIndexer: LibraryIndexing {
         var outcome = Outcome(end: .finished)
         do {
             // 1. The root. Not listed: every row stays.
-            guard case .answered(let listed) = await reads.dayFolders(of: root), let dayFolders = listed else {
+            guard case .answered(let listed) = await reads.root(root), let listedRoot = listed else {
                 try await markUnreachable()
                 return Outcome(end: .unreachable)
             }
+            let dayFolders = listedRoot.dayFolders, volume = listedRoot.volume
 
             // 2. Another root is another library — now that it has listed. (The gate again before each write: the
             //    listing above can take seconds, and a recording may have started.)
             guard gate.mayIndex else { return Outcome(end: .paused) }
+            //    And a folder that lists is not always the library: empty where the index holds meetings, or on another
+            //    volume than last time, it is a mount point left behind — nothing is removed for it.
             let rootPath = root.path
-            try await index.perform { database in
+            let verdict = try await index.perform { database -> LibraryReconcile.RootVerdict in
                 let indexedRoot = try database.meta(.root)
-                guard indexedRoot != rootPath else { return }
-                if indexedRoot != nil { try database.reset() }
-                try database.setMeta(.root, rootPath)
+                guard indexedRoot == rootPath else {
+                    try database.transaction {
+                        if indexedRoot != nil { try database.reset() }
+                        try database.setMeta(.root, rootPath)
+                        try database.setMeta(.rootVolume, volume)
+                    }
+                    return .same
+                }
+                let storedVolume = try database.meta(.rootVolume)
+                let verdict = LibraryReconcile.rootVerdict(dayFolders: dayFolders, volume: volume, storedVolume: storedVolume,
+                                                           indexHasContent: try database.hasContent())
+                switch verdict {
+                case .same: if storedVolume != volume { try database.setMeta(.rootVolume, volume) }
+                case .unreachable: try database.setMeta(.state, LibraryStatus.State.folderUnreachable.rawValue)
+                case .anotherVolume: break
+                }
+                return verdict
+            }
+            guard verdict != .unreachable else {
+                Self.log.notice("Library reconcile: the recordings folder listed empty while the index holds meetings; nothing was removed")
+                return Outcome(end: .unreachable)
             }
 
             // 3. The day folders asked about, newest first: their transcripts and stamps.
@@ -120,7 +141,7 @@ public final class LibraryIndexer: LibraryIndexing {
             let listing = LibraryReconcile.Listing(dayFolders: dayFolders, days: scanned)
             let listedDays = scanned
             let rulesVersion = rulesVersion
-            let plan = try await index.perform { database -> LibraryReconcile.Plan in
+            let planned = try await index.perform { database -> LibraryReconcile.Plan? in
                 var indexed: [LibraryReconcile.Indexed] = [], failures: [LibraryFailure] = []
                 switch scope {
                 case .all:
@@ -131,6 +152,15 @@ public final class LibraryIndexer: LibraryIndexing {
                         indexed += try database.indexed(day: day)
                         failures += try database.failures(day: day)
                     }
+                }
+                if verdict == .anotherVolume {
+                    // The same path on another volume: it is the library only when a transcript the index read is there
+                    // unchanged (a library moved whole to a new disk). Otherwise the rows stay as they are.
+                    guard LibraryReconcile.holdsIndexedLibrary(indexed: indexed, listing: listing) else {
+                        try database.setMeta(.state, LibraryStatus.State.folderUnreachable.rawValue)
+                        return nil
+                    }
+                    try database.setMeta(.rootVolume, volume)
                 }
                 let plan = LibraryReconcile.plan(indexed: indexed, failures: failures, listing: listing, scope: scope,
                                                  rulesVersion: rulesVersion, countedDays: try database.countedDays())
@@ -144,6 +174,10 @@ public final class LibraryIndexer: LibraryIndexing {
                     if !plan.read.isEmpty { try database.setMeta(.state, LibraryStatus.State.building.rawValue) }
                 }
                 return plan
+            }
+            guard let plan = planned else {
+                Self.log.notice("Library reconcile: the recordings folder is on another volume and holds none of the indexed recordings; nothing was removed")
+                return Outcome(end: .unreachable)
             }
             outcome.removed = plan.remove.count
 

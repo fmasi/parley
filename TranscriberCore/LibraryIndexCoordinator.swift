@@ -36,15 +36,18 @@ public final class LibraryIndexGate: LibraryIndexGating, @unchecked Sendable {
 public final class LibraryIndexCoordinator: @unchecked Sendable {
     private let indexer: any LibraryIndexing
     private let gate: LibraryIndexGate
-    private let root: @Sendable () -> URL?
 
     private let lock = NSLock()
+    /// The recordings folder, as the app last set it. A value: a pass never reads the app's configuration.
+    private var root: URL?
     private var pending: LibraryReconcile.Scope?
     private var running = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    /// `root`: the recordings folder now (`recording_directory`); nil when there is none to read.
-    public init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: @escaping @Sendable () -> URL?) {
+    /// `root`: the recordings folder (`recording_directory`) as it is now; nil when there is none to read. The app's
+    /// configuration lives on the main actor and a pass does not: the coordinator is handed the folder as a value, here
+    /// and by `setRoot` whenever it changes, and never asks for it.
+    public init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?) {
         self.indexer = indexer
         self.gate = gate
         self.root = root
@@ -54,6 +57,16 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     public func request(_ scope: LibraryReconcile.Scope = .all) {
         lock.withLock { pending = pending?.union(scope) ?? scope }
         advance()
+    }
+
+    /// The recordings folder changed (Settings, or the first launch that has one). Another folder is another library:
+    /// one full reconcile, once idle. The same folder asks for nothing.
+    public func setRoot(_ root: URL?) {
+        let changed = lock.withLock { () -> Bool in
+            defer { self.root = root }
+            return self.root != root
+        }
+        if changed, root != nil { request(.all) }
     }
 
     /// Parley became idle, or stopped being idle. The return to idle runs one full reconcile.
@@ -83,9 +96,8 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
             guard !running else { return nil }
             if let scope = pending, gate.mayIndex {
                 pending = nil
-                // No recordings folder: nothing to reconcile, and nothing to keep asking about. (`root` is the app's
-                // closure, called under the lock: it must not call back into the coordinator.)
-                if let root = root() {
+                // No recordings folder: nothing to reconcile, and nothing to keep asking about.
+                if let root {
                     running = true
                     return (root, scope)
                 }

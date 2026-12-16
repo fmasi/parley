@@ -29,11 +29,24 @@ extension LibraryDatabase {
     /// Marks around a match in `highlight()`'s output: control characters no transcript line holds.
     private static let markOpen: Character = "\u{1}", markClose: Character = "\u{2}"
 
-    func search(_ request: MeetingSearchRequest, offset: Int = 0) throws -> LibrarySearchPage {
+    /// How long one search may run. The text decides how much there is to read (a two-letter prefix over years of
+    /// meetings); past this it is cut off and says so (`MeetingLibraryError.searchTookTooLong`).
+    public static let searchDeadlineSeconds: Double = 3
+
+    func search(_ request: MeetingSearchRequest, offset: Int = 0,
+                deadlineSeconds: Double = LibraryDatabase.searchDeadlineSeconds) throws -> LibrarySearchPage {
         guard searchAvailable else { throw MeetingLibraryError.searchUnavailable }
         let query = LibrarySearchQuery(request.query, prefixLastWord: request.prefixLastWord)
         guard !query.isEmpty else { return LibrarySearchPage(results: [], total: 0) }
-        return try reading {
+        do {
+            return try bounded(seconds: deadlineSeconds) { try matches(of: query, request, offset: offset) }
+        } catch Failure.tookTooLong {
+            throw MeetingLibraryError.searchTookTooLong
+        }
+    }
+
+    private func matches(of query: LibrarySearchQuery, _ request: MeetingSearchRequest, offset: Int) throws -> LibrarySearchPage {
+        try reading {
             // 1. Per unit, the meetings it matches and where.
             var matches: [[MeetingMatchField: Set<Int64>]] = []
             var candidates: Set<Int64>?

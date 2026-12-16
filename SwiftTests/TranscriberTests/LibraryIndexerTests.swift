@@ -197,8 +197,27 @@ import Testing
     @Test func aNewEmptyRecordingsFolderIsAnEmptyLibrary() async throws {
         let h = try Harness()
         #expect(await h.pass() == LibraryIndexer.Outcome(end: .finished))
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .finished), "and stays one: there is nothing to protect")
         let status = try await h.reader.status()
         #expect(status.state == .current && status.meetings == 0 && status.onDisk == 0)
+        await h.close()
+    }
+
+    /// A volume that had no identity when the library was first read (some shares) and has one later is remembered from
+    /// then on.
+    @Test func aVolumeIsRememberedFromTheFirstListingThatNamesIt() async throws {
+        let h = try Harness()
+        try three(h)
+        h.folder.volume = nil
+        await h.pass()
+        h.folder.volume = "disk-A"
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .finished))
+
+        for key in [weekly, review, later] { h.folder.remove("\(key).json") }
+        try h.folder.put("2026-01-06/150000-stray.json", transcript: [F.line("Ana", "another disk", at: 0)])
+        h.folder.volume = "startup-disk"
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .unreachable))
+        #expect(try await h.keys() == [later, review, weekly])
         await h.close()
     }
 

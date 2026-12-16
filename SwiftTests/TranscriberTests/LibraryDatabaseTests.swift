@@ -101,17 +101,20 @@ import Testing
         database.close()
     }
 
-    /// A query that will not end is cut off after its bound, says so, and leaves the connection usable and unbounded.
+    /// A query far past its bound is cut off, says so, and leaves the connection usable and unbounded. (The query is
+    /// long, not endless: were the bound to fail, this test fails — it does not hang the suite.)
     @Test func aQueryPastItsBoundIsCutOff() throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let database = try F.database(in: folder)
-        let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n"
+        let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 40000000) SELECT count(*) FROM n"
         let started = Date()
         #expect(throws: LibraryDatabase.Failure.tookTooLong) {
             try database.bounded(seconds: 0.05) { try database.query(endless) { $0.int(0) } }
         }
-        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(Date().timeIntervalSince(started) < 2, "cut off at its bound, not run to its end")
+        #expect(try database.query("SELECT count(*) FROM meetings") { $0.int(0) } == [0], "the connection is usable, and in no transaction")
+        try database.transaction { try database.setMeta(.root, "/after") }
         // Past its bound, the next statement of the same bounded work does not start either.
         #expect(throws: LibraryDatabase.Failure.tookTooLong) {
             try database.bounded(seconds: -1) { try database.query("SELECT 1") { $0.int(0) } }
