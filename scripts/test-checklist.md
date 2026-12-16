@@ -1774,5 +1774,17 @@ screen recording without sound (`screencapture -v -V 3 /tmp/no-sound.mov`, no mi
 5. While recording, and while a transcription runs: the row is greyed with "Not while recording" / "Wait until the current
    transcription finishes".
 6. Drag `/tmp/import-test.aiff` onto the open menu panel: it is imported as in 1 (skip if the panel closes on drag).
-7. Import the same file twice within one second (double-drop): the second is `HHMMSS-import-test 2`.
+7. Import the same file again: a separate recording at its own time (`HHMMSS-import-test` with the new time); the first is
+   untouched. A second drop while the first import runs is refused ("Wait until the current transcription finishes"). (Two
+   imports in one second, `HHMMSS-import-test 2`, cannot be produced by hand: `ImportPlanTests.aTakenNameGetsANumber`.)
+8. A video with two audio tracks (a screen recording with the mic on a separate track, or a `.mov` from QuickTime with two
+   sources): both voices are in the transcript; `metadata.import.source_audio_tracks` is 2.
+9. Start a long import (an hour or more of audio), then **Start Recording** while the header says "Preparing the audio…":
+   the recording starts, a notification says the file was not transcribed, nothing `-<name>` is left in the day folder.
+   Again during "Transcribing…": the recording starts, "Still Transcribing the File", and the import's completion notice
+   arrives later without a rename dialog; its transcript is in the day folder.
+10. Open the naming dialog (Start Recording), then try **Transcribe a File…** or a drop: refused, "Not while a recording is
+    being named".
+11. During an import, **Quit**: "Stop transcribing the file and quit?" — Cancel keeps Parley and the import; Stop and Quit
+    quits. Relaunch: no `HHMMSS-<name>.wav` left in the day folder, `~/Library/Application Support/Parley/import.json` gone.
 
