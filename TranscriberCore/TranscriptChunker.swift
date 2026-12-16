@@ -177,12 +177,21 @@ public enum TranscriptChunker {
     static func splitLine(_ line: NumberedLine, budget: Int, ratio: Double) -> [NumberedLine] {
         let prefix = render(NumberedLine(number: line.number, speaker: line.speaker, text: "", start: 0, end: 0)).count
         let capacity = max(1, Int(Double(budget) * ratio) - prefix)
+        // Sentences, then words, then, for text with no spaces (Chinese, Japanese) or a word longer than a
+        // chunk, runs of characters. Each run but the last fills a piece, so no run is joined to another.
         var atoms: [String] = []
         for sentence in sentences(line.text) {
             if sentence.count <= capacity {
                 atoms.append(sentence)
-            } else {
-                atoms.append(contentsOf: sentence.split(separator: " ").map(String.init))
+                continue
+            }
+            for word in sentence.split(separator: " ").map(String.init) {
+                var rest = Substring(word)
+                while rest.count > capacity {
+                    atoms.append(String(rest.prefix(capacity)))
+                    rest = rest.dropFirst(capacity)
+                }
+                atoms.append(String(rest))
             }
         }
         var texts: [String] = []

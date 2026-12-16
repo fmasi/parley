@@ -13,9 +13,24 @@ import Testing
     ])
 
     private static func adopt(_ current: String, _ suggested: String = "Vendor contract and launch date",
+                              origin: SuggestedTitlePolicy.NameOrigin = .appDefault,
                               namedInDialog: Bool = false, setting: SummaryNamingMode = .on) -> String? {
-        SuggestedTitlePolicy.adopt(currentName: current, suggested: suggested, namedInDialog: namedInDialog,
-                                   transcriptWords: words, setting: setting)
+        SuggestedTitlePolicy.adopt(currentName: current, nameOrigin: origin, suggested: suggested,
+                                   namedInDialog: namedInDialog, transcriptWords: words, setting: setting)
+    }
+
+    @Test(arguments: [SuggestedTitlePolicy.NameOrigin.typed, .calendar])
+    func aTypedOrCalendarNameThatReadsLikeTheDefaultIsKept(origin: SuggestedTitlePolicy.NameOrigin) {
+        #expect(Self.adopt("Zoom call", origin: origin) == nil)
+    }
+
+    @Test func theAppDefaultIsComparedTrimmed() {
+        #expect(Self.adopt("  Zoom call ", origin: .appDefault) == "Vendor contract and launch date")
+    }
+
+    @Test(arguments: [SuggestedTitlePolicy.NameOrigin.typed, .calendar, .appDefault])
+    func anEmptyNameIsNamedWhateverItsOrigin(origin: SuggestedTitlePolicy.NameOrigin) {
+        #expect(Self.adopt(" ", origin: origin) == "Vendor contract and launch date")
     }
 
     // MARK: - which names may be replaced
@@ -31,7 +46,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["Weekly sync with Bob", "Zoom call with Bob", "zoom call", "Call", "FaceTime call", "Zoom  call"])
+    @Test(arguments: ["Weekly sync with Bob", "Zoom call with Bob", "zoom call", "Call", "FaceTime call", "Zoom  call", "Zoom call."])
     func aTypedOrCalendarNameIsKept(name: String) {
         #expect(Self.adopt(name) == nil)
     }
@@ -61,7 +76,7 @@ import Testing
         let words = SuggestedTitlePolicy.transcriptWords([
             SummarySegment(start: 0, end: 5, speaker: "Alice", text: "This meeting is a call to catch up; take notes."),
         ])
-        #expect(SuggestedTitlePolicy.adopt(currentName: "", suggested: title, namedInDialog: false,
+        #expect(SuggestedTitlePolicy.adopt(currentName: "", nameOrigin: .appDefault, suggested: title, namedInDialog: false,
                                            transcriptWords: words, setting: .on) == nil)
     }
 

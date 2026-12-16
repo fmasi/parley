@@ -4,9 +4,10 @@ import Foundation
 /// question 1, the recommended answer). Pure; every rule is one named piece below, so changing the answer
 /// is changing one of them.
 ///
-/// - **Which names**: only an empty name or exactly a one-click start's "<App> call" (`RecordingLauncher`),
-///   for an app in `MeetingApps`. A name the user typed, a calendar title, or a name applied at the
-///   finish (#358) is never replaced. Nor is a name the rename dialog's Save gave, whatever it is.
+/// - **Which names**: only an empty name, or the app's own default — a one-click start's "<App> call"
+///   (`RecordingLauncher`), for an app in `MeetingApps`, compared trimmed. The caller says where the name
+///   came from (`NameOrigin`): a name the user typed or a calendar title is never replaced, even one that
+///   reads "Zoom call", nor is a name applied at the finish (#358) or one the rename dialog's Save gave.
 /// - **The setting**: `summary_names_recordings` on.
 /// - **Which titles**: one trimmed line of at most `maxLength` characters, not a bare generic word, and
 ///   grounded: at least half of its words of `groundedWordLength`+ letters occur in the transcript.
@@ -20,17 +21,28 @@ public enum SuggestedTitlePolicy {
         "untitled", "summary", "notes", "meeting notes", "meeting summary", "recording", "untitled meeting",
     ]
 
+    /// Where the recording's current name came from.
+    public enum NameOrigin: Sendable {
+        /// Typed by the user: in the naming panel, the menu, the island or the rename dialog.
+        case typed
+        /// A calendar event's title.
+        case calendar
+        /// Parley's own default: a one-click start's "<App> call", or no name at all.
+        case appDefault
+    }
+
     /// The title to name the recording with, or nil to leave its name as it is.
-    public static func adopt(currentName: String, suggested: String, namedInDialog: Bool,
+    public static func adopt(currentName: String, nameOrigin: NameOrigin, suggested: String, namedInDialog: Bool,
                              transcriptWords: Set<String>, setting: SummaryNamingMode) -> String? {
-        guard setting == .on, !namedInDialog, isReplaceable(currentName) else { return nil }
+        guard setting == .on, !namedInDialog, isReplaceable(currentName, origin: nameOrigin) else { return nil }
         return usableTitle(suggested, transcriptWords: transcriptWords)
     }
 
     /// An empty name, or exactly "<App> call" for an app Parley offers to record.
-    static func isReplaceable(_ name: String) -> Bool {
+    static func isReplaceable(_ name: String, origin: NameOrigin) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || MeetingApps.supportedDisplayNames.contains { name == "\($0) call" }
+        if trimmed.isEmpty { return true }
+        return origin == .appDefault && MeetingApps.supportedDisplayNames.contains { trimmed == "\($0) call" }
     }
 
     /// `suggested` trimmed, when it is one line, short, specific and grounded; else nil.

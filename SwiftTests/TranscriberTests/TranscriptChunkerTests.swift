@@ -166,4 +166,12 @@ import Testing
         #expect(chunks[0].startSeconds == 10)
         #expect(chunks[0].endSeconds == 26)
     }
+
+    @Test func aLineWithNoSpacesIsCutByCharacters() async {
+        let text = String(repeating: "会議の議事録を作成します", count: 200)
+        let chunks = await Self.chunk([Self.seg("Aiko", text, at: 0, for: 300)], budget: 300, counter: Counter(charsPerToken: 3.36))
+        #expect(chunks.count > 1)
+        for chunk in chunks { #expect(Double(chunk.text.count) / 3.36 <= 300) }
+        #expect(chunks.flatMap(\.lines).map(\.text).joined() == text)
+    }
 }
