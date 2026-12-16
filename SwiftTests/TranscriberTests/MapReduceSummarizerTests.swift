@@ -162,6 +162,21 @@ import Testing
         #expect(notes.decisions[0].people == ["Alice", "Bob"])
     }
 
+    @Test func theSameTaskForTwoOwnersStaysTwoActions() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in
+            ChunkNotes(gist: ["g"], decisions: [], openQuestions: [], actions: [
+                ActionItem(owner: "Alice", task: "review the vendor contract", deadline: nil, lines: [1]),
+                ActionItem(owner: "Bob", task: "review the vendor contract", deadline: nil, lines: [2]),
+                ActionItem(owner: nil, task: "Review the vendor contract.", deadline: "Friday", lines: [3]),
+            ])
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        #expect(notes.actions.map(\.owner) == ["Alice", "Bob"])
+        #expect(notes.actions[0].lines == [1, 3])
+        #expect(notes.actions[0].deadline == "Friday")
+    }
+
     @Test func differentItemsAreNotMerged() async throws {
         let model = FakeNotesModel()
         model.onExtract = { _ in
