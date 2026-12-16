@@ -18,7 +18,7 @@ public final class RecordingCoordinator {
     let appState: AppState
     let captureClient: any RecordingCaptureClient
     let transcriptionRunner: TranscriptionRunner
-    private let configManager: ConfigManager
+    let configManager: ConfigManager
     /// Test-only override for where the crash sentinel lives; nil = the real app-support path.
     let sentinelDirectory: URL?
     /// Post a normal user notification: (title, body).
@@ -3687,7 +3687,7 @@ public final class RecordingCoordinator {
 
     /// The transcript's looks at its folder — and its writes (L review 185) — go through this coordinator's reader, with its
     /// bounds (L review 158).
-    private func useFolderReadsForTheTranscript() {
+    func useFolderReadsForTheTranscript() {
         transcriptionRunner.folderReads = folderReads
         transcriptionRunner.folderReadSeconds = Self.seconds(folderReadDeadline)
         transcriptionRunner.folderWriteSeconds = Self.seconds(folderWriteDeadline)
