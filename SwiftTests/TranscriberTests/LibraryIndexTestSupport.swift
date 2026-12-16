@@ -104,6 +104,16 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
 
     func put(_ relative: String, text: String) { put(relative, Data(text.utf8)) }
 
+    /// Says `relative` is `size` bytes long (its contents unchanged): a file too large to read, without the bytes.
+    func claimSize(_ relative: String, _ size: Int64) {
+        lock.withLock {
+            let path = base.appendingPathComponent(relative).path
+            if let file = files[path] {
+                files[path] = (file.data, SourceStamp(size: size, modifiedNanoseconds: file.stamp.modifiedNanoseconds))
+            }
+        }
+    }
+
     func put(_ relative: String, transcript lines: [LabeledSegment], recordedAt: Date? = nil) throws {
         put(relative, try LibraryFixture.data(LibraryFixture.transcript(lines, recordedAt: recordedAt)))
     }

@@ -258,7 +258,6 @@ public enum LibraryDetailState: Equatable {
     }
 
     private func runSearch(_ generation: Int) async {
-        guard generation == searchGeneration else { return }
         let request = MeetingSearchRequest(query: query, limit: Self.searchLimit, hitsPerMeeting: Self.hitsPerMeeting,
                                            prefixLastWord: true)
         let phase: LibrarySearchPhase

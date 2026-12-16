@@ -71,6 +71,13 @@ import Testing
         #expect(content.record.lines.map(\.text) == ["rewritten"])
     }
 
+    @Test func aTranscriptTooLargeToReadIsNeverRead() async throws {
+        let folder = FakeLibraryFolder()
+        try folder.put("2026-12-16/140000-weekly.json", transcript: lines())
+        folder.claimSize("2026-12-16/140000-weekly.json", LibraryFolderReads.maximumTranscriptBytes + 1)
+        #expect(await reader(folder).load(try F.key(weekly), in: FakeLibraryFolder.root) == .unreadable(.unreadable))
+    }
+
     @Test func aTranscriptThatKeepsChangingIsNotShownHalfRead() async throws {
         let folder = FakeLibraryFolder()
         try folder.put("2026-12-16/140000-weekly.json", transcript: lines())

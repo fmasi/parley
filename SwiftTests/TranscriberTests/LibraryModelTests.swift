@@ -380,6 +380,70 @@ import Testing
         #expect(h.details.plans == 1, "not even planned")
     }
 
+    @Test func aRecordingThatStartsWhileThePlanIsMadeIsNotPlayedOver() async {
+        let h = Harness()
+        let planning = AsyncGate()
+        h.details.onPlan = { await planning.wait() }
+        h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
+        let play = Task { await h.model.play(from: 0, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available) }
+        await eventually { h.details.plans == 1 }
+        h.model.setActivity(.recording(since: Date()))
+        await planning.open()
+        await play.value
+        #expect(h.player.played.isEmpty, "the tap would record it")
+        #expect(h.model.playbackMessage == LibraryWindowText.playOffWhileRecording)
+    }
+
+    @Test func aClosedWindowFollowsNoBuild() async {
+        let h = Harness(manualSleep: true)
+        h.library.currentStatus = LibraryStatus(state: .building, meetings: 10, onDisk: 30, newestMeetingAt: nil, checkedAt: nil,
+                                                unreadRecordings: 20, searchAvailable: true)
+        await h.model.open(root: Self.root)
+        #expect(h.model.buildingTask != nil)
+        h.model.close()
+        await h.model.refresh()
+        #expect(h.model.buildingTask == nil, "nothing runs for a window that is not open")
+        h.sleeper!.releaseAll()
+    }
+
+    @Test func aCurrentIndexIsNotFollowed() async {
+        let h = Harness(manualSleep: true)
+        h.library.currentStatus = Self.status(meetings: 3)
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        #expect(h.model.buildingTask == nil, "no timer once the index is current")
+        #expect(h.sleeper!.pending == 0)
+        h.model.close()
+        h.sleeper!.releaseAll()
+    }
+
+    @Test func theReturnToIdleAsksForAFullReconcileOnlyWhileOpen() async {
+        let h = Harness()
+        h.library.currentStatus = Self.status(meetings: 0)
+        await h.model.open(root: Self.root)
+        h.model.setActivity(.recording(since: Date()))
+        h.model.setActivity(.idle)
+        #expect(h.reconciles == [.all, .all])
+        h.model.close()
+        h.model.setActivity(.recording(since: Date()))
+        h.model.setActivity(.idle)
+        #expect(h.reconciles == [.all, .all], "a closed window asks for nothing")
+    }
+
+    @Test func closingDropsATypedSearch() async {
+        let h = Harness(manualSleep: true)
+        h.library.currentStatus = Self.status(meetings: 0)
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        h.model.setQuery("budget")
+        await eventually { h.sleeper!.pending == 1 }
+        let pending = h.model.pendingSearch
+        h.model.close()
+        h.sleeper!.releaseAll()
+        await pending?.value
+        #expect(h.library.searchRequests.isEmpty, "a closed window runs no search")
+    }
+
     @Test func closingStopsPlaybackAndFollowing() async {
         let h = Harness()
         h.library.currentStatus = Self.status(meetings: 0)
@@ -460,6 +524,7 @@ final class FakeDetails: MeetingDetailReading, @unchecked Sendable {
     private var _plan: LibraryPlaybackPlan = .nothingHere
     private var _plans = 0
     var onLoad: (@Sendable (MeetingKey) async -> Void)?
+    var onPlan: (@Sendable () async -> Void)?
 
     var loads: [MeetingKey: MeetingDetailLoad] { get { lock.withLock { _loads } } set { lock.withLock { _loads = newValue } } }
     var probeAnswer: LibraryRootProbe { get { lock.withLock { _probe } } set { lock.withLock { _probe = newValue } } }
@@ -482,10 +547,9 @@ final class FakeDetails: MeetingDetailReading, @unchecked Sendable {
     }
 
     func playbackPlan(from start: TimeInterval, timeline: LibraryPlaybackTimeline) async -> LibraryPlaybackPlan {
-        lock.withLock {
-            _plans += 1
-            return _plan
-        }
+        lock.withLock { _plans += 1 }
+        await onPlan?()
+        return plan
     }
 }
 
