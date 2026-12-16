@@ -194,7 +194,10 @@ public actor FluidAudioEngine: TranscriptionEngine {
             dualDecodeArbitration: base.dualDecodeArbitration,
             seamGapRepair: base.seamGapRepair,
             seamGapRepairMinGapSeconds: seamOverrides.gapRepairMinGapSeconds ?? base.seamGapRepairMinGapSeconds,
-            seamTimingRealignment: seamOverrides.timingRealignment ?? base.seamTimingRealignment
+            seamTimingRealignment: seamOverrides.timingRealignment ?? base.seamTimingRealignment,
+            // FluidAudio 0.18.4+ (its #1134): the resampler `transcribe(url)` applies to Parley's 48 kHz chunks.
+            // `.balanced` is FluidAudio's default and is kept (gotcha 107).
+            resamplerQuality: base.resamplerQuality
         )
     }
 
