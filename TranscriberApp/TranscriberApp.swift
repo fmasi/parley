@@ -180,6 +180,8 @@ struct TranscriberApp: App {
         )
         _launchGate = State(initialValue: LaunchGate(captureClient: client))
         Self.busyCoordinator = coordinator
+        // An import waits while a Record is being named (the dialog would commit a start that stops it).
+        coordinator.isNamingRecording = { SessionNameWindowController.shared.isShowing }
         // A recording under a process that has not handed over runs without crash relaunch: re-checked on the
         // transition INTO a recording, so the row says so (final review A-I2).
         coordinator.onRecordingStarted = {

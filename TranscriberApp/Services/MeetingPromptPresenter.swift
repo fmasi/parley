@@ -92,7 +92,8 @@ final class MeetingPromptPresenter {
     // MARK: - User answers (island menu / banner buttons)
 
     func record(_ app: MeetingApp) {
-        if appState.isTranscribing {
+        // An import holds the phase but never a meeting: the start stops it (the coordinator says so).
+        if appState.isTranscribing && !coordinator.isImporting {
             islandEvent(.offerAnswered)
             queuedStart = app
             appState.detectedMeeting = DetectedMeeting(app: app, kind: .queued)
@@ -102,7 +103,7 @@ final class MeetingPromptPresenter {
         // offer standing rather than hide the island and leave a banner button that does nothing.
         // Main's own Record control is disabled while a start is in flight (a relaunch probe or a pending
         // retry settling the helper counts); the island and the banner follow the same rule.
-        guard appState.isIdle, !coordinator.isStartInFlight else {
+        guard appState.isIdle || coordinator.isImporting, !coordinator.isStartInFlight else {
             Logger.state.info("Record chosen while neither idle nor transcribing, or a start is in flight — ignoring")
             return
         }
