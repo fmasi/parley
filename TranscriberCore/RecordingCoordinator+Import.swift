@@ -233,6 +233,8 @@ extension RecordingCoordinator {
     /// unless a transcript names them, and its record deleted. The record is read on the recovery file's queue, the day
     /// folder on its own reader, both bounded; a folder that does not answer keeps the record for the next launch.
     func sweepImportLeftAtLaunch() async {
+        // A recovery file queue already stuck is left to the recovery: this look would only wait out its bound.
+        guard !sentinelIO.isStalled else { return }
         let directory = sentinelDirectory
         guard let found = await sentinelIO.run("launch: import record", seconds: Self.seconds(sentinelDeadline), {
             ImportRecord.read(directory: directory)

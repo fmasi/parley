@@ -58,8 +58,9 @@ import Testing
             let plan = ImportPlan.make(source: URL(fileURLWithPath: "/x/" + file), recordingRoot: root, now: now, mode: mode, existingNames: [])
             #expect(stripSegmentSuffix(plan.baseName) == plan.baseName, "\(file) → \(plan.baseName)")
         }
-        // Fitting a long name cuts it: never back to a `-<digits>` end.
-        let long = String(repeating: "a", count: 230) + "-" + String(repeating: "1", count: 40) + ".wav"
+        // Fitting a long name cuts it and adds `-<8 hex digits>`: never back to a `-<digits>` end. This name's hash is
+        // all digits (56600981).
+        let long = String(repeating: "a", count: 200) + "6.wav"
         let plan = ImportPlan.make(source: URL(fileURLWithPath: "/x/" + long), recordingRoot: root, now: now, mode: .singleStream,
                                    existingNames: [])
         #expect(stripSegmentSuffix(plan.baseName) == plan.baseName)

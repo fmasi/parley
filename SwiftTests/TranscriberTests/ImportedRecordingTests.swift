@@ -144,6 +144,8 @@ enum ImportFixtures {
                         onNext: @escaping (Int) -> Void = { _ in }) -> PCMSource {
         var left = buffers[...], served = 0
         return PCMSource(start: { starts }, next: {
+            // A reader that refused to start is never read: what it would hand out is not the file.
+            if !starts { Issue.record("read after the reader refused to start") }
             guard let next = left.popFirst() else { return nil }
             served += 1
             onNext(served)
@@ -682,6 +684,37 @@ enum ImportFixtures {
 
     // MARK: A meeting comes first
 
+    @Test func anExtractionWithNoProgressIsCalledNotAnswering() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        h.coordinator.importStallBound = .zero   // no buffer within no time at all: the watch fires at once
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        #expect(await h.coordinator.importRecording(from: source) == nil)
+        #expect(h.appState.errorMessage == ImportError.notAnswering("call.wav").localizedDescription)
+    }
+
+    @Test func aRecordWaitsForTheStoppedImportsCleanupBeforeItStarts() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        h.coordinator.importStopBound = .seconds(5)
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let gate = ImportGate()
+        h.coordinator.importProbe = { url in await gate.wait(); return try await ImportedRecording.probe(url) }
+        let task = Task { await h.coordinator.importRecording(from: source) }
+        await Harness.until { h.coordinator.isImporting }
+        // The import gets going again only well after the Record began: a start that did not wait for it would reach the
+        // helper first.
+        Task { try? await Task.sleep(for: .milliseconds(300)); await gate.open() }
+        let coordinator = h.coordinator
+        var importLeftAtHelperStart: Bool?
+        h.client.onStart = { importLeftAtHelperStart = coordinator.importJob != nil }
+        #expect(await h.coordinator.startRecording(sessionName: "Standup", microphoneDeviceId: "mic-1"))
+        #expect(importLeftAtHelperStart == false, "the stopped import had removed its files before the helper started")
+        #expect(await task.value == nil)
+    }
+
     @Test func aRecordStopsAnImportStillPreparingAndSaysSo() async throws {
         let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
         h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
@@ -779,6 +812,20 @@ enum ImportFixtures {
         #expect(!FileManager.default.fileExists(atPath: left.systemWAV.path))
         #expect(FileManager.default.fileExists(atPath: finished.systemWAV.path))
         #expect(ImportRecord.read(directory: h.tmp) == nil)
+    }
+
+    @Test func aStuckRecoveryFileQueueIsNotWaitedOutForTheSweep() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let io = SentinelIO(label: "import-sweep-\(UUID().uuidString)", beforeEach: { if $0 == "stuck" { release.wait() } })
+        h.coordinator.sentinelIO = io
+        _ = await io.run("stuck", seconds: 0.05) { () }
+        #expect(io.isStalled)
+        h.coordinator.sentinelDeadline = .seconds(3)
+        let started = ContinuousClock.now
+        await h.coordinator.sweepImportLeftAtLaunch()
+        #expect(ContinuousClock.now - started < .seconds(1), "the launch went on at once: the sweep is next launch's")
     }
 }
 
