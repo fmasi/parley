@@ -108,8 +108,10 @@ a release (see `docs/release-checklist.md`).
   stdio only (`Parley mcp`), read-only: no network listener, no write tools, and no audio. Every
   read is logged before anything is returned (if the log line cannot be written, nothing is
   returned) and the app stamps it into the transcript's `metadata.disclosure`. Parley cannot see
-  where the client sends what it reads, so a content read counts as transmitted. Nothing else may
-  carry meeting content out. No telemetry, analytics or crash reporting.
+  where the client sends what it reads, so a content read counts as transmitted. Not a third path:
+  the user moving their own meeting to another app on this Mac by an explicit click (Copy, Send to
+  Notes/Obsidian/Bear, Reveal in Finder), never automatic and never in the background; the UI says
+  that app may sync it. Nothing else may carry meeting content out. No telemetry, analytics or crash reporting.
   Models download only during Setup or on Settings Save, never at recording or transcription time.
 - **Privacy and secrets.** Log privacy per docs/pipeline.md: names and transcript text `.private`,
   paths `.sensitive`, only counts and status `.public`. The summary API key lives in the Keychain

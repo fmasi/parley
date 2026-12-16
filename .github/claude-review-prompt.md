@@ -44,7 +44,9 @@ Report only material problems: no praise, no summary of what the code does, no s
    read logged before content is returned (fail closed) and stamped into `metadata.disclosure`.
    The second path is allowed, but only as that rule says: flag a network listener, a write tool,
    a default other than off, a read that returns content without a log line, a content read the
-   stamp does not cover, or any third path. Flag ANY new
+   stamp does not cover, or any third path. A user-initiated export to another local app (Copy,
+   Send to Notes/Obsidian/Bear) is not a third path when it runs only on an explicit click and its
+   UI says that app may sync it: flag one that runs automatically or in the background. Flag ANY new
    network call, SDK or dependency that phones home (telemetry, crash reporting, analytics), a
    model download at recording or transcription time (models download only in Setup or on Settings
    Save: gotcha 22), and a summary path that skips the disclosure stamp.
