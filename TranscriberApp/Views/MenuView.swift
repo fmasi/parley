@@ -151,6 +151,15 @@ struct MenuView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 2) {
+                // The meetings library (#152): opens while recording too — it shows the last index and says it is paused.
+                MenuActionRow(icon: LibraryWindowText.menuIcon, title: LibraryWindowText.menuTitle) {
+                    dismissPanel()
+                    LibraryWindowController.shared.show(
+                        root: URL(fileURLWithPath: configManager.config.recordingDirectory, isDirectory: true),
+                        appState: appState
+                    )
+                }
+
                 MenuActionRow(icon: "folder", title: "Open Recordings Folder") {
                     dismissPanel()
                     let dir = URL(fileURLWithPath: configManager.config.recordingDirectory)
