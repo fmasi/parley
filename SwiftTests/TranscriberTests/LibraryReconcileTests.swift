@@ -59,6 +59,43 @@ import Testing
         #expect(plan([row(a, rules: 2), row(b, rules: 2)], days, rules: 1).read == [key(b), key(a)], "an older build reads them again too")
     }
 
+    // MARK: - Is the folder that listed the library?
+
+    /// A drive that was unmounted can leave its mount point behind as an empty folder: it lists, and it is not the
+    /// library. An index that holds anything never believes an empty recordings folder.
+    @Test func anEmptyRootIsNotAnEmptyLibrary() {
+        #expect(R.rootVerdict(dayFolders: [], volume: "A", storedVolume: "A", indexHasContent: true) == .unreachable)
+        #expect(R.rootVerdict(dayFolders: [], volume: nil, storedVolume: nil, indexHasContent: true) == .unreachable)
+        #expect(R.rootVerdict(dayFolders: [], volume: "A", storedVolume: nil, indexHasContent: false) == .same,
+                "a new, empty library is only empty")
+        #expect(R.rootVerdict(dayFolders: ["2026-01-05"], volume: "A", storedVolume: "A", indexHasContent: true) == .same)
+    }
+
+    /// The same path on another volume (the mount point's folder on the startup disk, another disk under the old name)
+    /// is not the library until its files say so.
+    @Test func aRootOnAnotherVolumeIsNotTakenOnTrust() {
+        let days: Set<String> = ["2026-01-05"]
+        #expect(R.rootVerdict(dayFolders: days, volume: "B", storedVolume: "A", indexHasContent: true) == .anotherVolume)
+        #expect(R.rootVerdict(dayFolders: days, volume: nil, storedVolume: "A", indexHasContent: true) == .anotherVolume,
+                "a volume that no longer says which it is")
+        #expect(R.rootVerdict(dayFolders: days, volume: "B", storedVolume: nil, indexHasContent: true) == .same,
+                "an index from before the volume was kept learns it")
+        #expect(R.rootVerdict(dayFolders: days, volume: "B", storedVolume: "A", indexHasContent: false) == .same,
+                "nothing to protect")
+    }
+
+    /// A library moved whole to another disk (a new Mac, a restored backup) is known by its files: a transcript the
+    /// index read is there, byte for byte and to the nanosecond.
+    @Test func aLibraryMovedToAnotherVolumeIsKnownByItsFiles() {
+        let day = "2026-01-05"
+        #expect(R.holdsIndexedLibrary(indexed: [row(a, 1), row(b, 1)], listing: listing([day: .listed([file(a, 1)])])))
+        #expect(!R.holdsIndexedLibrary(indexed: [row(a, 1)], listing: listing([day: .listed([file(a, 2)])])), "same name, another file")
+        #expect(!R.holdsIndexedLibrary(indexed: [row(a, 1)], listing: listing([day: .listed([file(b, 1)])])), "another recording")
+        #expect(!R.holdsIndexedLibrary(indexed: [row(a, 1)], listing: listing([day: .listed([file(a, nil)])])), "a stamp that could not be read")
+        #expect(!R.holdsIndexedLibrary(indexed: [row(a, 1)], listing: listing([day: .unreadable])))
+        #expect(!R.holdsIndexedLibrary(indexed: [], listing: listing([day: .listed([file(a, 1)])])))
+    }
+
     @Test func aTranscriptGoneFromAListedFolderIsRemoved() {
         let result = plan([row(a), row(b), row(c)], listing(["2026-01-05": .listed([file(a)]), "2026-01-06": .listed([file(c)])]))
         #expect(result.remove == [key(b)])

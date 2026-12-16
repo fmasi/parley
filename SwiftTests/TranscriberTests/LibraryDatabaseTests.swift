@@ -70,6 +70,57 @@ import Testing
     }
 
     /// The app's index is in Application Support — of the throwaway home here, and no test ever makes it.
+    /// The index is a plaintext copy of every transcript that Parley can rebuild: it stays out of Time Machine and
+    /// every other backup, write-ahead files included (the newest text is in the log).
+    @Test func theIndexAndItsLogAreExcludedFromBackup() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let database = try F.database(in: folder)
+        defer { database.close() }
+        try database.replace(try F.entry("2026-01-05/100000-weekly", call()), indexedAt: F.indexedAt)
+        for suffix in ["", "-wal", "-shm"] {
+            let file = URL(fileURLWithPath: LibraryDatabase.url(in: folder).path + suffix)
+            #expect(FileManager.default.fileExists(atPath: file.path), "\(suffix) is there to check")
+            #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true, "\(suffix) would be backed up")
+        }
+    }
+
+    /// The write-ahead files go first: a crash between the unlinks must never leave an old log beside a new index.
+    @Test func theLogIsDeletedBeforeTheIndex() throws {
+        let url = URL(fileURLWithPath: "/nowhere/library-index.sqlite")
+        var removed: [String] = []
+        LibraryDatabase.deleteFiles(at: url) { removed.append($0) }
+        #expect(removed == ["/nowhere/library-index.sqlite-wal", "/nowhere/library-index.sqlite-shm", "/nowhere/library-index.sqlite"])
+
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let database = try F.database(in: folder)
+        try database.replace(try F.entry("2026-01-05/100000-weekly", call()), indexedAt: F.indexedAt)
+        LibraryDatabase.deleteFiles(at: LibraryDatabase.url(in: folder))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        database.close()
+    }
+
+    /// A query that will not end is cut off after its bound, says so, and leaves the connection usable and unbounded.
+    @Test func aQueryPastItsBoundIsCutOff() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let database = try F.database(in: folder)
+        let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n"
+        let started = Date()
+        #expect(throws: LibraryDatabase.Failure.tookTooLong) {
+            try database.bounded(seconds: 0.05) { try database.query(endless) { $0.int(0) } }
+        }
+        #expect(Date().timeIntervalSince(started) < 5)
+        // Past its bound, the next statement of the same bounded work does not start either.
+        #expect(throws: LibraryDatabase.Failure.tookTooLong) {
+            try database.bounded(seconds: -1) { try database.query("SELECT 1") { $0.int(0) } }
+        }
+        let finite = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 300000) SELECT count(*) FROM n"
+        #expect(try database.query(finite) { $0.int(0) } == [300_000], "outside a bound nothing is cut off")
+        #expect(try database.bounded(seconds: 60) { try database.query("SELECT 7") { $0.int(0) } } == [7])
+    }
+
     @Test func theDefaultIndexIsInApplicationSupportAndNoTestTouchesIt() {
         let path = LibraryDatabase.defaultURL.path
         #expect(path.hasSuffix("/Library/Application Support/Parley/library-index.sqlite"))

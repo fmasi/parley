@@ -81,6 +81,12 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
     var beforeContents: (@Sendable (String) -> Void)?
     /// Called with the folder's path before it is listed, outside the lock.
     var beforeNames: (@Sendable (String) -> Void)?
+    private var volumeName: String? = "disk-A"
+    /// The volume the folder is on, as the seam reports it; nil for a volume that has no identity.
+    var volume: String? {
+        get { lock.withLock { volumeName } }
+        set { lock.withLock { volumeName = newValue } }
+    }
 
     init(root: URL = FakeLibraryFolder.root) {
         base = root
@@ -151,6 +157,8 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
             return children.sorted()
         }
     }
+
+    func volumeIdentity(of folder: URL) -> String? { lock.withLock { note(); return volumeName } }
 
     func stamp(of file: URL) -> SourceStamp? {
         lock.withLock { note(); return files[file.path]?.stamp }

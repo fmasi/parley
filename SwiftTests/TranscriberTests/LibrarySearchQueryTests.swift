@@ -39,6 +39,20 @@ import Testing
         #expect(terms("budget**") == [["\"budget\"*"]])
     }
 
+    /// One letter is not a prefix: `a*` would walk every word that starts with a (the index holds prefixes of two and
+    /// three letters). It is searched as the word it is.
+    @Test func aPrefixNeedsTwoCharacters() {
+        #expect(terms("a*") == [["\"a\""]])
+        #expect(terms("ab*") == [["\"ab\"*"]])
+        #expect(terms("é*") == [["\"é\""]])
+        #expect(terms("\"vendor c\"*") == [["\"vendor c\""]], "the word the star is on")
+        #expect(terms("\"vendor co\"*") == [["\"vendor co\"*"]])
+        #expect(terms("budget r", prefixLastWord: true) == [["\"budget\""], ["\"r\""]], "typing: one letter in")
+        #expect(terms("budget ro", prefixLastWord: true) == [["\"budget\""], ["\"ro\"*"]])
+        #expect(terms("x-*") == [["\"x-\""]], "punctuation is not a letter of the prefix")
+        #expect(LibrarySearchQuery.Term(text: "a", isPrefix: true).isPrefix == false, "however the term is made")
+    }
+
     /// The window's search-as-you-type: the word under the cursor is a prefix, a finished one is not.
     @Test func theWordBeingTypedIsAPrefix() {
         #expect(terms("budget roll", prefixLastWord: true) == [["\"budget\""], ["\"roll\"*"]])

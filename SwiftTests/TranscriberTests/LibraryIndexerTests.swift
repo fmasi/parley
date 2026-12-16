@@ -170,6 +170,88 @@ import Testing
         await h.close()
     }
 
+    /// The drive is unmounted and its mount point stays behind as an empty folder: it LISTS, with nothing in it. The
+    /// library is not empty for that — the rows stay, searchable, and the state says the folder is not reachable, never
+    /// "no meetings".
+    @Test func anEmptyRecordingsFolderDoesNotEmptyTheLibrary() async throws {
+        let h = try Harness()
+        try three(h)
+        await h.pass()
+        for key in [weekly, review, later] { h.folder.remove("\(key).json") }
+        h.folder.forget()
+
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .unreachable))
+        #expect(try await h.keys() == [later, review, weekly])
+        #expect(try await h.found("budget") == [weekly])
+        let status = try await h.reader.status()
+        #expect(status.state == .folderUnreachable && status.meetings == 3 && status.onDisk == 3 && status.checkedAt == h.now)
+
+        // A recording made into the folder says it is the library again: what is gone from it goes.
+        try h.folder.put("2026-01-07/100000-new.json", transcript: [F.line("Ana", "a new start", at: 0)])
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .finished, read: 1, removed: 3))
+        #expect(try await h.reader.status().state == .current)
+        await h.close()
+    }
+
+    /// A library that never held anything is simply empty.
+    @Test func aNewEmptyRecordingsFolderIsAnEmptyLibrary() async throws {
+        let h = try Harness()
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .finished))
+        let status = try await h.reader.status()
+        #expect(status.state == .current && status.meetings == 0 && status.onDisk == 0)
+        await h.close()
+    }
+
+    /// The same path, another volume — the mount point's folder on the startup disk, with a recording made into it while
+    /// the drive was away. It lists and it is not empty, and it is still not the library: nothing is removed, nothing of
+    /// it is read.
+    @Test func aRootThatIsNowOnAnotherVolumeDeletesNothing() async throws {
+        let h = try Harness()
+        try three(h)
+        await h.pass()
+        for key in [weekly, review, later] { h.folder.remove("\(key).json") }
+        try h.folder.put("2026-01-06/150000-stray.json", transcript: [F.line("Ana", "made while the drive was away", at: 0)])
+        h.folder.volume = "startup-disk"
+        h.folder.forget()
+
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .unreachable))
+        #expect(try await h.keys() == [later, review, weekly])
+        #expect(h.folder.read.isEmpty, "no file of the other volume is read")
+        let status = try await h.reader.status()
+        #expect(status.state == .folderUnreachable && status.meetings == 3 && status.checkedAt == h.now)
+
+        // The drive is back.
+        h.folder.remove("2026-01-06/150000-stray.json")
+        try three(h)
+        h.folder.volume = "disk-A"
+        #expect(await h.pass().end == .finished)
+        #expect(try await h.keys() == [later, review, weekly])
+        #expect(try await h.reader.status().state == .current)
+        await h.close()
+    }
+
+    /// The whole library moved to another disk (a new Mac, a restore): the files the index read are there, unchanged, so
+    /// it is the library — reconciled as usual, and the new volume is the one remembered.
+    @Test func aLibraryMovedToAnotherVolumeIsTheSameLibrary() async throws {
+        let h = try Harness()
+        try three(h)
+        await h.pass()
+        h.folder.volume = "new-disk"
+        h.folder.remove("\(review).json")
+        h.folder.forget()
+
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .finished, removed: 1))
+        #expect(h.folder.read.isEmpty, "nothing is read again for the move")
+        #expect(try await h.keys() == [later, weekly])
+
+        h.folder.volume = "disk-A"
+        for key in [weekly, later] { h.folder.remove("\(key).json") }
+        try h.folder.put("2026-01-06/150000-stray.json", transcript: [F.line("Ana", "on the old disk's name", at: 0)])
+        #expect(await h.pass().end == .unreachable, "the volume remembered is the new one")
+        #expect(try await h.keys() == [later, weekly])
+        await h.close()
+    }
+
     @Test func aDayFolderThatCannotBeListedKeepsItsRows() async throws {
         let h = try Harness()
         try three(h)
@@ -492,6 +574,8 @@ import Testing
         try Data("{}".utf8).write(to: day.appendingPathComponent("session.json"))
 
         let indexer = h.indexer(reads: LibraryFolderReads(folder: DiskLibraryFolder()))
+        #expect(DiskLibraryFolder().volumeIdentity(of: root)?.isEmpty == false, "the disk says which volume the folder is on")
+        #expect(DiskLibraryFolder().volumeIdentity(of: root) == DiskLibraryFolder().volumeIdentity(of: day))
         #expect(await indexer.reconcile(root: root, scope: .all) == LibraryIndexer.Outcome(end: .finished, read: 1))
         #expect(try await h.found("disk") == [weekly])
         let detail = try #require(try await h.reader.meeting(try F.key(weekly)).value)

@@ -272,6 +272,21 @@ import Testing
         await reader.close()
     }
 
+    /// A search cut off at its bound reaches the window and the agent as what it is, not as an unreadable index.
+    @Test func aSearchPastItsBoundIsItsOwnError() async throws {
+        let folder = try F.temporaryFolder("library-reader-bound")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = LibraryDatabase.url(in: folder)
+        let writer = LibraryIndexConnection(url: url, mode: .writer)
+        let entry = try F.entry(weekly, [F.line("Ana", "the budget", at: 0)])
+        try await writer.perform { try $0.replace(entry, indexedAt: LibraryFixture.indexedAt) }
+        let reader = LibraryReader(url: url, searchDeadlineSeconds: -1)
+        await #expect(throws: MeetingLibraryError.searchTookTooLong) { try await reader.search(MeetingSearchRequest(query: "budget")) }
+        #expect(try await reader.list(MeetingListRequest()).total == 1, "only the search is bounded")
+        await writer.close()
+        await reader.close()
+    }
+
     @Test func aReaderOpenedPerCallSeesAnIndexFromANewerParley() async throws {
         let folder = try F.temporaryFolder("library-reader-updated")
         defer { try? FileManager.default.removeItem(at: folder) }

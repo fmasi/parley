@@ -14,6 +14,7 @@ import Testing
     private final class FakeIndexer: LibraryIndexing, @unchecked Sendable {
         private let lock = NSLock()
         private var scopes: [Scope] = []
+        private var passRoots: [URL] = []
         private var ends: [LibraryIndexer.Outcome.End] = []
         private var held: [CheckedContinuation<Void, Never>] = []
         private var holding = false
@@ -22,6 +23,7 @@ import Testing
         var duringPass: (@Sendable () -> Void)?
 
         var passes: [Scope] { lock.withLock { scopes } }
+        var roots: [URL] { lock.withLock { passRoots } }
         var passesOnMain: Int { lock.withLock { mainThreadPasses } }
         var priorities: [TaskPriority] { lock.withLock { passPriorities } }
         func answer(_ ends: LibraryIndexer.Outcome.End...) { lock.withLock { self.ends = ends } }
@@ -38,6 +40,7 @@ import Testing
         func reconcile(root: URL, scope: Scope) async -> LibraryIndexer.Outcome {
             let end = lock.withLock { () -> LibraryIndexer.Outcome.End in
                 scopes.append(scope)
+                passRoots.append(root)
                 if Thread.isMainThread { mainThreadPasses += 1 }
                 passPriorities.append(Task.currentPriority)
                 return ends.isEmpty ? .finished : ends.removeFirst()
@@ -56,7 +59,7 @@ import Testing
 
     private func coordinator(_ indexer: any LibraryIndexing, gate: LibraryIndexGate = LibraryIndexGate(),
                              root: URL? = FakeLibraryFolder.root) -> LibraryIndexCoordinator {
-        LibraryIndexCoordinator(indexer: indexer, gate: gate, root: { root })
+        LibraryIndexCoordinator(indexer: indexer, gate: gate, root: root)
     }
 
     private func waitUntil(_ condition: @Sendable () -> Bool) async throws {
@@ -208,6 +211,33 @@ import Testing
         await Task(priority: .userInitiated) { coordinator.request(.all) }.value
         await coordinator.settled()
         #expect(indexer.priorities == [.utility])
+    }
+
+    /// The recordings folder is a value the app hands over (from the main actor, where the configuration lives): a pass
+    /// never asks for it. Another folder is another library: one full reconcile, once idle.
+    @Test func theRootIsAValueTheAppSets() async {
+        let indexer = FakeIndexer()
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true), root: nil)
+        coordinator.request(.all)
+        await coordinator.settled()
+        #expect(indexer.passes.isEmpty, "no folder, no pass")
+
+        let first = URL(fileURLWithPath: "/first", isDirectory: true), second = URL(fileURLWithPath: "/second", isDirectory: true)
+        coordinator.setRoot(first)
+        await coordinator.settled()
+        #expect(indexer.roots == [first] && indexer.passes == [.all])
+
+        coordinator.setRoot(first)
+        await coordinator.settled()
+        #expect(indexer.roots == [first], "the same folder asks for nothing")
+
+        coordinator.setIdle(false)
+        coordinator.setRoot(second)
+        await coordinator.settled()
+        #expect(indexer.roots == [first], "not while recording")
+        coordinator.setIdle(true)
+        await coordinator.settled()
+        #expect(indexer.roots == [first, second] && indexer.passes == [.all, .all])
     }
 
     // MARK: - With the real indexer

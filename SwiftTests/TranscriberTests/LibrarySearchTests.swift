@@ -93,7 +93,19 @@ import Testing
         #expect(try found(database, "appro*") == [review])
         #expect(try found(database, "appro").isEmpty)
         #expect(try found(database, "the appro", prefixLastWord: true) == [review])
-        #expect(try found(database, "s*") == [kickoff, weekly, review], "Søren, a person; then a line each (slips, signed), newest first")
+        #expect(try found(database, "sø*") == [kickoff], "Søren, a person")
+        #expect(try found(database, "sl* OR si*") == [weekly, review], "a line each (slips, signed), newest first")
+        #expect(try found(database, "s*").isEmpty, "one letter is a word, and no line holds the word s")
+    }
+
+    /// A search has a bound: past it the caller is told so — never a partial answer that looks whole.
+    @Test func aSearchPastItsBoundSaysSo() throws {
+        let (database, folder) = try library()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(throws: MeetingLibraryError.searchTookTooLong) {
+            try database.search(MeetingSearchRequest(query: "rollout", limit: 25), deadlineSeconds: -1)
+        }
+        #expect(try found(database, "rollout").count == 4, "the next search is not affected")
     }
 
     @Test func caseAndAccentsDoNotMatter() throws {
