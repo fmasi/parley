@@ -318,7 +318,7 @@ public final class RecordingCoordinator {
     private let recordingMicrophone: RecordingMicrophone
     /// Free bytes on the volume holding a folder (§8.7); nil = unknown. Injected so tests never read the
     /// machine's real disk. `@Sendable`: the start reads it off the main actor (L follow-up 33).
-    private let freeBytesProvider: @Sendable (URL) -> Int?
+    let freeBytesProvider: @Sendable (URL) -> Int?
 
     private func setHelperMic(_ deviceId: String?) {
         recordingMicrophone.set(deviceId)
@@ -462,7 +462,8 @@ public final class RecordingCoordinator {
     /// in flight, a pre-flight refusal) or failed. Meeting sensing's one-click start reports it (#118).
     @discardableResult
     public func startRecording(sessionName: String, microphoneDeviceId: String?) async -> Bool {
-        let wasIdle = appState.isIdle && !startRunning
+        // An import is no obstacle: the start stops it (`stopImportForRecording`).
+        let wasIdle = (appState.isIdle || ownsPhaseForImport) && !startRunning
         await performStart(sessionName: sessionName, microphoneDeviceId: microphoneDeviceId)
         return wasIdle && appState.isRecording
     }
@@ -486,6 +487,9 @@ public final class RecordingCoordinator {
                 Task { await self.retryPendingSessions() }
             }
         }
+        // A meeting comes first: an import in progress is stopped (its files removed) — or, past its transcription's start,
+        // left to finish in the background — and the user told so. Before any other await, so nothing else starts meanwhile.
+        if let job = importJob, job.ownsPhase { await stopImportForRecording(job) }
         Logger.state.info("Recording started — session: \(sessionName, privacy: .sensitive)")
         appState.errorMessage = nil
         // Every await below takes what is left of this one deadline (§8.8, addendum), in awake time.
@@ -2011,6 +2015,8 @@ public final class RecordingCoordinator {
             recoveryGateHeld = true
         }
         stoppedBatch = ([], [], [], [], [])
+        // An import the last run left unfinished (quit or crashed mid-way): its work files go, unless a transcript names them.
+        await sweepImportLeftAtLaunch()
         let slot = slotRead()
         clearStaleStopRequest(keeping: slot?.sessionKey)   // L review 267
         if let sentinel = slot {
@@ -2694,6 +2700,21 @@ public final class RecordingCoordinator {
     /// Where every blocking recording-folder read runs: a serial queue per volume, never the cooperative pool (L
     /// reviews 123, 160). Tests inject one that hangs.
     var folderReads: FolderReads = .shared
+
+    // MARK: Import ("Transcribe a File…", RecordingCoordinator+Import.swift)
+
+    /// The import in flight, nil when none. Kept until its last step, even after a Record took the phase from it.
+    var importJob: ImportJob?
+    /// Whether the naming dialog is open (the app wires it): an import is refused while a Record is being named.
+    public var isNamingRecording: @MainActor () -> Bool = { false }
+    /// How the import reads what a file holds. Tests inject one that hangs, or fails.
+    var importProbe: @Sendable (URL) async throws -> ImportedRecording.Probe = { try await ImportedRecording.probe($0) }
+    /// The bound on that read: a file on a share or a drive that stopped answering is named, never waited on. Tests shorten it.
+    var importProbeBound: Duration = .seconds(30)
+    /// How long the audio extraction may go without a decoded buffer before it is called not answering. Tests shorten it.
+    var importStallBound: Duration = .seconds(30)
+    /// How long a Record or a Quit waits for a stopped import to remove its files (it stops at its next buffer).
+    var importStopBound: Duration = .seconds(3)
 
     /// The recording root, as the settings name it now, is the one folder the reader resolves (L review 237): the day folders
     /// under it are derived from it lexically.

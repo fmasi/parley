@@ -343,6 +343,12 @@ public enum MeetingSummarizer {
     /// key) → the current time as a last resort. Never `Date()` when better info exists,
     /// so a recording summarized the next day is still dated to when it happened.
     static func resolveRecordingDate(metadata: [String: Any]?, transcriptPath path: URL) -> Date {
+        // An imported file ("Transcribe a File…"): the meeting happened when the file was made, not when it was imported.
+        if let imported = metadata?["import"] as? [String: Any], let raw = imported["source_created"] as? String,
+           let parsed = parseISODate(raw) {
+            Logger.transcription.debug("Summary date sourced from the imported file's own creation date")
+            return parsed
+        }
         if let raw = metadata?["recorded_at"] as? String,
            let parsed = parseISODate(raw) {
             Logger.transcription.debug("Summary date sourced from transcript metadata 'recorded_at'")

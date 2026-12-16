@@ -17,11 +17,12 @@ public enum ImportMode: String, Sendable, Equatable {
     /// the two streams it was recorded as.
     case parleyArchive = "parley_archive"
 
-    /// The mode for a file, from its name and its first audio track's format. Only a file that looks like a Parley
-    /// archive in every respect is split: a stereo podcast or interview split into "you" and "them" would be a silent
-    /// wrong answer, while mixing a Parley archive's two sides would only lose the side labels.
-    public static func decide(fileName: String, channelCount: Int?, isAAC: Bool) -> ImportMode {
-        guard isAAC, channelCount == 2, StorageManager.isArchiveName(fileName.lowercasedExtension(".m4a")) else {
+    /// The mode for a file, from its name and its audio tracks' format. Only a file that looks like a Parley archive in
+    /// every respect is split — one stereo AAC track, named like one: a stereo podcast or interview split into "you" and
+    /// "them" would be a silent wrong answer, while mixing a Parley archive's two sides would only lose the side labels.
+    public static func decide(fileName: String, channelCount: Int?, isAAC: Bool, audioTrackCount: Int = 1) -> ImportMode {
+        guard isAAC, channelCount == 2, audioTrackCount == 1,
+              StorageManager.isArchiveName(fileName.lowercasedExtension(".m4a")) else {
             return .singleStream
         }
         return .parleyArchive
@@ -49,19 +50,29 @@ public struct ImportPlan: Sendable, Equatable {
     }
 
     /// The recording's name from the file's: its stem, sanitized as a typed session name is. A Parley archive's own
-    /// time prefix and chunk suffix are dropped (`101500-standup-3.m4a` → `standup`). A trailing `-<digits>` on any other
-    /// name becomes ` <digits>`: left as it is, every part of Parley that strips a segment suffix (`stripSegmentSuffix`)
-    /// would read `Interview-2` as segment 2 of `Interview`.
+    /// time prefix and chunk suffix are dropped (`101500-standup-3.m4a` → `standup`, `101500-2.m4a` → nothing). Then the
+    /// name is made safe as a session id's tail (`segmentSafe`): no `HHmmss-<name>` may read as a segment of another.
     public static func recordingName(fileName: String, mode: ImportMode) -> String {
         var stem = (fileName as NSString).deletingPathExtension
         if mode == .parleyArchive {
-            stem = String(stem.dropFirst(6))
+            // The chunk suffix is stripped from what follows the time, its hyphen included, before that hyphen goes:
+            // `-2` (chunk 2 of an unnamed recording) leaves nothing, never a name "2".
+            stem = String(stem.dropFirst(6)).replacingOccurrences(of: #"-\d+$"#, with: "", options: .regularExpression)
             if stem.hasPrefix("-") { stem.removeFirst() }
-            stem = stem.replacingOccurrences(of: #"-\d+$"#, with: "", options: .regularExpression)
-        } else {
-            stem = stem.replacingOccurrences(of: #"-(\d+)$"#, with: " $1", options: .regularExpression)
         }
-        return sanitizeFilename(stem).trimmingCharacters(in: .whitespacesAndNewlines)
+        return segmentSafe(sanitizeFilename(stem))
+    }
+
+    /// A name that no part of Parley stripping a segment suffix (`stripSegmentSuffix`, `-<digits>` at the end) cuts:
+    /// trimmed first (`Interview-2 ` ends in `-2` once trimmed), a trailing `-<digits>` made ` <digits>` (`Interview-2`
+    /// → `Interview 2`), and a name of digits only given a word (`2024` → `Imported 2024`), since `HHmmss-2024` would
+    /// read as segment 2024 of the bare time. Empty stays empty.
+    static func segmentSafe(_ name: String) -> String {
+        var safe = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"-(\d+)$"#, with: " $1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !safe.isEmpty, safe.allSatisfy({ $0.isASCII && $0.isNumber }) { safe = "Imported " + safe }
+        return safe
     }
 
     /// Whether `baseName` is taken in a folder holding `existingNames`: any file of that session (`<base>.json`,
@@ -80,7 +91,9 @@ public struct ImportPlan: Sendable, Equatable {
         // Room for " NN" after the name, and every file named from the session fits in 255 bytes (as `startNaming`).
         // A name that leaves nothing is "Imported": a bare `HHmmss` would collide with the second's recordings, and a
         // numbered one (`HHmmss-2`) would read as a segment.
-        let fitted = fittedFilename(name.isEmpty ? "Imported" : name, maxBytes: maxSessionIdBytes - time.utf8.count - 1 - 4)
+        // Fitting can cut a name back to a `-<digits>` end, or to digits only: made safe again (never longer: a `-`
+        // becomes a space, and a digits-only name that long was already a word).
+        let fitted = segmentSafe(fittedFilename(name.isEmpty ? "Imported" : name, maxBytes: maxSessionIdBytes - time.utf8.count - 1 - 4 - 9))
         func base(_ n: Int) -> String { n == 1 ? "\(time)-\(fitted)" : "\(time)-\(fitted) \(n)" }
         var n = 1
         while isTaken(base(n), in: existingNames), n < 999 { n += 1 }
@@ -98,10 +111,45 @@ public struct ImportPlan: Sendable, Equatable {
 
 /// Whether "Transcribe a File…" can start now, and if not, the one line the menu says why.
 public enum ImportAvailability {
-    public static func blockedReason(isRecording: Bool, isTranscribing: Bool, startInFlight: Bool, recoveryRunning: Bool) -> String? {
+    /// `namingRecording`: the naming dialog is open — a Record is about to be committed, and an import started now would
+    /// only be stopped by it.
+    public static func blockedReason(isRecording: Bool, isTranscribing: Bool, startInFlight: Bool, recoveryRunning: Bool,
+                                     namingRecording: Bool = false) -> String? {
         if isRecording || startInFlight { return "Not while recording" }
+        if namingRecording { return "Not while a recording is being named" }
         if isTranscribing { return "Wait until the current transcription finishes" }
         if recoveryRunning { return "Wait until the previous recording is recovered" }
+        return nil
+    }
+}
+
+/// What an import's audio may take, checked before anything is written: no file longer than a WAV stream holds (the
+/// format's 32-bit sizes: about 12.4 hours at 48 kHz) — written, it would be clamped and transcribed short — and no
+/// import onto a disk that cannot hold its streams and archive with a recording's headroom.
+public enum ImportLimits {
+    /// The sample bytes one stream's WAV holds.
+    static let streamCapacityBytes = Double(WavFileWriter.maxDataBytes)
+
+    /// The longest file whose streams fit, at the rate they are written (16-bit mono).
+    public static func maxSeconds(streamRate: Double) -> Double { streamCapacityBytes / (streamRate * 2) }
+
+    /// The bytes an import of `seconds` writes: its WAV streams (16-bit mono at `streamRate`) and an archive of at most
+    /// 256 kbit/s, plus `DiskSpaceCheck`'s headroom.
+    public static func bytesNeeded(seconds: Double, streamRate: Double, streams: Int) -> Int {
+        Int((seconds * streamRate * 2 * Double(streams) + seconds * 32_000).rounded(.up)) + DiskSpaceCheck.headroomBytes
+    }
+
+    /// Why `fileName` can't be imported, nil when it can. Unknown length or free space: not refused here (the write's
+    /// own check — frames written against frames decoded, and the disk's errors — still stands).
+    public static func refusal(fileName: String, seconds: Double?, mode: ImportMode, sourceRate: Double?, freeBytes: Int?) -> ImportError? {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+        let rate = mode == .parleyArchive ? (sourceRate ?? Double(ImportedRecording.singleStreamRate)) : Double(ImportedRecording.singleStreamRate)
+        let longest = maxSeconds(streamRate: rate)
+        if seconds > longest { return .tooLong(fileName, hours: seconds / 3600) }
+        let needed = bytesNeeded(seconds: seconds, streamRate: rate, streams: mode == .parleyArchive ? 2 : 1)
+        if let freeBytes, freeBytes < needed {
+            return .notEnoughSpace(fileName, neededMB: needed / 1_000_000, freeMB: max(0, freeBytes) / 1_000_000)
+        }
         return nil
     }
 }
@@ -113,14 +161,44 @@ public enum ImportError: LocalizedError, Equatable {
     case noAudioTrack(String)
     case emptyAudio(String)
     case busy(String)
+    /// Longer than a stream holds; `hours` nil when only the write found it out.
+    case tooLong(String, hours: Double?)
+    case notEnoughSpace(String, neededMB: Int, freeMB: Int)
+    /// The disk refused a write: the import is not kept short.
+    case writeFailed(String)
+    /// The file (or its drive or share) stopped answering.
+    case notAnswering(String)
+
+    /// The longest file Parley transcribes, in hours (single stream, 48 kHz).
+    public static var maxHours: Double { ImportLimits.maxSeconds(streamRate: Double(ImportedRecording.singleStreamRate)) / 3600 }
+
+    /// A split's failure, said about the user's file.
+    init(_ error: AudioSourceResolverError, name: String) {
+        switch error {
+        case .noAudioFiles: self = .noAudioTrack(name)
+        case .decodeFailed(_, let reason): self = .unreadable(name, reason: reason)
+        case .writeFailed: self = .writeFailed(name)
+        }
+    }
 
     public var errorDescription: String? {
+        let most = String(format: "%.1f", Self.maxHours)
         switch self {
         case .notFound(let name): return "“\(name)” could not be found."
         case .unreadable(let name, let reason): return "“\(name)” could not be read as audio or video (\(reason))."
         case .noAudioTrack(let name): return "“\(name)” has no audio track, so there is nothing to transcribe."
         case .emptyAudio(let name): return "“\(name)” has an audio track with no sound in it, so there is nothing to transcribe."
         case .busy(let reason): return "A file can't be transcribed right now: \(reason.prefix(1).lowercased() + reason.dropFirst())."
+        case .tooLong(let name, let hours?):
+            return "“\(name)” is \(String(format: "%.1f", hours)) hours long; Parley transcribes files of up to \(most) hours. Split it into shorter files first."
+        case .tooLong(let name, nil):
+            return "“\(name)” is longer than Parley can transcribe (up to \(most) hours). Split it into shorter files first."
+        case .notEnoughSpace(let name, let needed, let free):
+            return "Only \(free) MB free where recordings are kept; transcribing “\(name)” needs about \(needed) MB. Free some space and try again."
+        case .writeFailed(let name):
+            return "“\(name)” could not be written to the recordings folder — the disk may be full or unavailable. Nothing was kept."
+        case .notAnswering(let name):
+            return "“\(name)” stopped answering — is the drive or network share it is on still available?"
         }
     }
 }

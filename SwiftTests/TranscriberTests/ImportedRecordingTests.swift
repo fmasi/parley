@@ -43,16 +43,24 @@ enum ImportFixtures {
             kCVPixelBufferHeightKey as String: 64,
         ])
         writer.add(input)
-        writer.startWriting()
+        try #require(writer.startWriting(), "the movie writer did not start: \(String(describing: writer.error))")
         writer.startSession(atSourceTime: .zero)
+        let pool = try #require(adaptor.pixelBufferPool, "no pixel buffer pool once writing started")
         for frame in 0..<4 {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            // Bounded: a writer that never asks for more fails the test, it never hangs CI.
+            var waited = 0
+            while !input.isReadyForMoreMediaData {
+                try #require(waited < 400, "the movie writer never became ready (2 s)")
+                try await Task.sleep(for: .milliseconds(5))
+                waited += 1
+            }
             var pixel: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pixel)
-            adaptor.append(pixel!, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 2))
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel)
+            try #require(adaptor.append(try #require(pixel), withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 2)))
         }
         input.markAsFinished()
         await writer.finishWriting()
+        try #require(writer.status == .completed, "the movie was not written: \(String(describing: writer.error))")
         guard let audio else { return }
         defer { try? FileManager.default.removeItem(at: videoOnly) }
         let composition = AVMutableComposition()
@@ -68,6 +76,26 @@ enum ImportFixtures {
         try await export.export(to: url, as: .mov)
     }
 
+    /// A movie with two audio tracks: the first silent, the voice (a tone) on the second — as a screen recording with a
+    /// separate mic track, or a dub, holds them.
+    static func writeTwoTrackMovie(at url: URL) async throws {
+        let dir = url.deletingLastPathComponent()
+        let silent = dir.appendingPathComponent("silent-\(UUID().uuidString).wav"), tone = dir.appendingPathComponent("tone-\(UUID().uuidString).wav")
+        defer { for f in [silent, tone] { try? FileManager.default.removeItem(at: f) } }
+        try writeTone(at: silent, amplitudes: [0])
+        try writeTone(at: tone, amplitudes: [0.4])
+        let composition = AVMutableComposition()
+        for file in [silent, tone] {
+            let asset = AVURLAsset(url: file)
+            let track = try await asset.loadTracks(withMediaType: .audio)[0]
+            try #require(composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
+                .insertTimeRange(CMTimeRange(start: .zero, duration: try await asset.load(.duration)), of: track, at: .zero)
+        }
+        let export = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        try await export.export(to: url, as: .mov)
+        try #require(try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).count == 2)
+    }
+
     /// RMS of a mono WAV's samples, and its frame count and rate.
     static func measure(_ url: URL) throws -> (rms: Float, frames: Int, rate: Double, channels: Int) {
         let file = try AVAudioFile(forReading: url)
@@ -81,6 +109,239 @@ enum ImportFixtures {
 }
 
 @Suite struct ImportedRecordingTests {
+
+    @Test func probeCountsEveryAudioTrack() async throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let movie = dir.appendingPathComponent("screen.mov")
+        try await ImportFixtures.writeTwoTrackMovie(at: movie)
+        let probe = try await ImportedRecording.probe(movie)
+        #expect(probe.audioTrackCount == 2)
+        #expect(abs((probe.durationSeconds ?? 0) - 2) < 0.1)
+        #expect(probe.sampleRate == 48_000)
+    }
+
+    @Test func aVoiceOnTheSecondAudioTrackIsImported() async throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let movie = dir.appendingPathComponent("screen.mov"), out = dir.appendingPathComponent("out.wav")
+        try await ImportFixtures.writeTwoTrackMovie(at: movie)
+        try await ImportedRecording.extractMono(from: movie, to: out)
+        let m = try ImportFixtures.measure(out)
+        #expect(m.rms > 0.05, "the second track's voice is in the mix, never only the silent first track")
+        #expect(abs(m.frames - 96_000) < 2_000)
+    }
+
+    @Test func noAudioTrackIsToldFromNoMediaAtAll() {
+        #expect(ImportedRecording.noAudioVerdict(name: "a.mov", readable: false, hasAnyTrack: false)
+                == .unreadable("a.mov", reason: "not a format macOS can read"))
+        #expect(ImportedRecording.noAudioVerdict(name: "a.mov", readable: false, hasAnyTrack: true) == .noAudioTrack("a.mov"))
+        #expect(ImportedRecording.noAudioVerdict(name: "a.mov", readable: true, hasAnyTrack: false) == .noAudioTrack("a.mov"))
+    }
+
+    // MARK: The decode-and-write: never a shorter file that looks complete
+
+    /// A source that hands out `buffers`, then stops — completed, or failed with `failure`.
+    private func source(_ buffers: [[Int16]], starts: Bool = true, failure: String? = nil,
+                        onNext: @escaping (Int) -> Void = { _ in }) -> PCMSource {
+        var left = buffers[...], served = 0
+        return PCMSource(start: { starts }, next: {
+            guard let next = left.popFirst() else { return nil }
+            served += 1
+            onNext(served)
+            return next
+        }, failure: { failure })
+    }
+
+    private let tone: [Int16] = (0..<4_800).map { Int16(truncatingIfNeeded: $0 * 7) }
+
+    @Test func aReaderThatDoesNotStartIsRefused() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: ImportError.unreadable("a.mov", reason: "damaged")) {
+            try ImportedRecording.writeMono(source([tone], starts: false, failure: "damaged"), to: dir.appendingPathComponent("o.wav"),
+                                            sampleRate: 48_000, name: "a.mov", token: ImportToken())
+        }
+    }
+
+    @Test func aDecodeThatStopsPartWayIsRefused() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: ImportError.unreadable("a.mov", reason: "truncated")) {
+            try ImportedRecording.writeMono(source([tone, tone], failure: "truncated"), to: dir.appendingPathComponent("o.wav"),
+                                            sampleRate: 48_000, name: "a.mov", token: ImportToken())
+        }
+    }
+
+    @Test func noSamplesAtAllIsEmptyAudio() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: ImportError.emptyAudio("a.mov")) {
+            try ImportedRecording.writeMono(source([]), to: dir.appendingPathComponent("o.wav"), sampleRate: 48_000, name: "a.mov",
+                                            token: ImportToken())
+        }
+    }
+
+    @Test func aWriteTheDiskRefusedIsRefused() throws {
+        struct DiskFull: Error {}
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        var writer: WavFileWriter?
+        // The second buffer's write fails, as on a full disk.
+        let failing = source([tone, tone, tone], onNext: { n in if n == 2 { writer?.noteWriteFailure(DiskFull(), context: "test") } })
+        #expect(throws: ImportError.writeFailed("a.mov")) {
+            try ImportedRecording.writeMono(failing, to: dir.appendingPathComponent("o.wav"), sampleRate: 48_000, name: "a.mov",
+                                            token: ImportToken(), configureWriter: { writer = $0 })
+        }
+    }
+
+    @Test func moreThanTheWAVHoldsIsRefusedNotClamped() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        // A writer that holds 1 000 samples, handed 9 600: written, it would be a shorter recording that looks complete.
+        #expect(throws: ImportError.tooLong("a.mov", hours: nil)) {
+            try ImportedRecording.writeMono(source([tone, tone]), to: dir.appendingPathComponent("o.wav"), sampleRate: 48_000,
+                                            name: "a.mov", token: ImportToken(), configureWriter: { $0.dataCapacityBytes = 2_000 })
+        }
+        let ok = try ImportedRecording.writeMono(source([tone, tone]), to: dir.appendingPathComponent("p.wav"), sampleRate: 48_000,
+                                                 name: "a.mov", token: ImportToken())
+        #expect(ok == 9_600)
+        #expect(try ImportFixtures.measure(dir.appendingPathComponent("p.wav")).frames == 9_600)
+    }
+
+    @Test func aStoppedImportStopsAtItsNextBuffer() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let token = ImportToken()
+        #expect(throws: ImportCancelled.self) {
+            try ImportedRecording.writeMono(source([tone, tone, tone], onNext: { n in if n == 2 { token.cancel() } }),
+                                            to: dir.appendingPathComponent("o.wav"), sampleRate: 48_000, name: "a.mov", token: token)
+        }
+    }
+
+    @Test func aFileThatStopsAnsweringIsNamedAndStopped() async throws {
+        let token = ImportToken()
+        let started = ContinuousClock.now
+        await #expect(throws: ImportError.notAnswering("a.mov")) {
+            try await ImportedRecording.watched("a.mov", token: token, stallSeconds: 0.3) {
+                try? await Task.sleep(for: .seconds(20))   // a read that never returns
+                return 1
+            }
+        }
+        #expect(started.duration(to: .now) < .seconds(5))
+        #expect(token.isCancelled, "the abandoned extraction stops at its next buffer")
+        // Progress keeps it going: a body that keeps reporting runs past the stall bound.
+        let busy = ImportToken()
+        let value = try await ImportedRecording.watched("b.mov", token: busy, stallSeconds: 0.3) {
+            for _ in 0..<10 { busy.noteProgress(); try await Task.sleep(for: .milliseconds(80)) }
+            return 7
+        }
+        #expect(value == 7 && !busy.isCancelled)
+    }
+
+    // MARK: The archive split: never a damaged archive split short
+
+    private func stereo(_ frames: Int) -> [Int16] { (0..<frames * 2).map { Int16(truncatingIfNeeded: $0) } }
+
+    @Test func aDamagedArchiveIsNeverSplitShort() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: AudioSourceResolverError.decodeFailed(fileName: "101500-x.m4a", reason: "no start")) {
+            try AudioSourceResolver.split(source([stereo(100)], starts: false, failure: "no start"), fileName: "101500-x.m4a",
+                                          sampleRate: 48_000, outputDirectory: dir, wantLocal: true, wantRemote: true)
+        }
+        #expect(throws: AudioSourceResolverError.decodeFailed(fileName: "101500-x.m4a", reason: "truncated")) {
+            try AudioSourceResolver.split(source([stereo(100), stereo(100)], failure: "truncated"), fileName: "101500-x.m4a",
+                                          sampleRate: 48_000, outputDirectory: dir, wantLocal: true, wantRemote: true)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty, "no split file left of a failed split")
+        let split = try AudioSourceResolver.split(source([stereo(100), stereo(50)]), fileName: "101500-x.m4a", sampleRate: 48_000,
+                                                  outputDirectory: dir, wantLocal: true, wantRemote: true)
+        #expect(try ImportFixtures.measure(try #require(split.local)).frames == 150)
+        #expect(try ImportFixtures.measure(try #require(split.remote)).frames == 150)
+    }
+
+    @Test func aStoppedSplitLeavesNothing() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        var calls = 0
+        #expect(throws: CancellationError.self) {
+            try AudioSourceResolver.split(source([stereo(100), stereo(100)]), fileName: "101500-x.m4a", sampleRate: 48_000,
+                                          outputDirectory: dir, wantLocal: true, wantRemote: true, onBuffer: { calls += 1; return calls < 2 })
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+
+    @Test func aSplitTheWAVCannotHoldIsRefused() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: AudioSourceResolverError.writeFailed(fileName: "101500-x.m4a")) {
+            try AudioSourceResolver.split(source([stereo(100), stereo(100)]), fileName: "101500-x.m4a", sampleRate: 48_000,
+                                          outputDirectory: dir, wantLocal: true, wantRemote: true,
+                                          configureWriter: { $0.dataCapacityBytes = 100 })
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+
+    // MARK: Work files
+
+    @Test func aThrowAfterTheStreamsWereWrittenLeavesNothing() async throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("101500-standup.m4a")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.2, 0.4], aac: true)
+        let plan = ImportPlan.make(source: source, recordingRoot: dir.appendingPathComponent("rec"), now: Date(),
+                                   mode: .parleyArchive, existingNames: [])
+        // The mic stream's name is taken by a folder: the split succeeds, the second move fails.
+        try FileManager.default.createDirectory(at: plan.micWAV, withIntermediateDirectories: true)
+        await #expect(throws: (any Error).self) { try await ImportedRecording.writeStreams(for: plan) }
+        let left = try FileManager.default.contentsOfDirectory(atPath: plan.dayFolder.path)
+        #expect(left.isEmpty, "left behind: \(left)")
+        #expect(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    @Test func theWorkFilesGoTheirIntermediatesTooButNeverTheSource() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let day = dir.appendingPathComponent("2026-03-04")
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        let plan = ImportPlan(source: dir.appendingPathComponent("101500-call.m4a"), dayFolder: day, baseName: "090807-call",
+                              mode: .parleyArchive)
+        let names = ["090807-call.wav", "090807-call_mic.wav", "101500-call_split_mic.wav", "101500-call_split_system.wav",
+                     "090807-call.json", "090807-call.m4a"]
+        for name in names { try Data("x".utf8).write(to: day.appendingPathComponent(name)) }
+        ImportedRecording.removeWorkFiles(of: plan)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: day.path).sorted() == ["090807-call.json", "090807-call.m4a"],
+                "a transcript and an archive are never work files")
+
+        // A source that happens to carry a work file's name (it sits in the day folder) is never removed.
+        let own = ImportPlan(source: day.appendingPathComponent("090807-call.wav"), dayFolder: day, baseName: "090807-call",
+                             mode: .singleStream)
+        try Data("the user's".utf8).write(to: own.source)
+        ImportedRecording.removeWorkFiles(of: own)
+        #expect(FileManager.default.fileExists(atPath: own.source.path))
+    }
+
+    // MARK: The launch's sweep of an import left in flight
+
+    @Test func theSweepRemovesAnUnfinishedImportsFilesOnly() throws {
+        #expect(ImportRecord.sweepAction(transcriptExists: false) == .removeWorkFiles)
+        #expect(ImportRecord.sweepAction(transcriptExists: true) == .keepWorkFiles)
+
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let day = dir.appendingPathComponent("2026-03-04")
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        let plan = ImportPlan(source: dir.appendingPathComponent("call.mp3"), dayFolder: day, baseName: "090807-call", mode: .singleStream)
+        try ImportRecord.write(ImportRecord(plan: plan), directory: dir)
+        #expect(ImportRecord.read(directory: dir) == ImportRecord(plan: plan))
+        try Data("x".utf8).write(to: plan.systemWAV)
+        #expect(ImportRecord(plan: plan).sweep() == .removeWorkFiles)
+        #expect(!FileManager.default.fileExists(atPath: plan.systemWAV.path))
+
+        try Data("x".utf8).write(to: plan.systemWAV)
+        try Data("{}".utf8).write(to: plan.transcript)
+        #expect(ImportRecord(plan: plan).sweep() == .keepWorkFiles)
+        #expect(FileManager.default.fileExists(atPath: plan.systemWAV.path), "a transcript names it")
+        ImportRecord.delete(directory: dir)
+        #expect(ImportRecord.read(directory: dir) == nil)
+    }
+
+    @Test func theSummaryDatesAnImportByTheFilesOwnDate() {
+        let path = URL(fileURLWithPath: "/nonexistent/x.json")
+        let date = MeetingSummarizer.resolveRecordingDate(
+            metadata: ["recorded_at": "2026-12-16T10:00:00Z", "import": ["source_created": "2025-02-03T04:05:06Z"]], transcriptPath: path)
+        #expect(date == ISO8601DateFormatter().date(from: "2025-02-03T04:05:06Z"))
+        let recorded = MeetingSummarizer.resolveRecordingDate(metadata: ["recorded_at": "2026-12-16T10:00:00Z", "import": [:]],
+                                                              transcriptPath: path)
+        #expect(recorded == ISO8601DateFormatter().date(from: "2026-12-16T10:00:00Z"))
+    }
 
     @Test func probeReadsTheFirstAudioTrack() async throws {
         let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
@@ -169,6 +430,7 @@ enum ImportFixtures {
         #expect(entry["source_modified"] == nil, "a date the file system did not give is left out")
         #expect(entry["imported_at"] as? String == "1970-01-02T00:00:00Z")
         #expect(entry["source_channels"] as? Int == 2)
+        #expect(entry["source_audio_tracks"] as? Int == 1)
     }
 }
 
@@ -262,9 +524,251 @@ enum ImportFixtures {
             #expect(await h.coordinator.importRecording(from: source) == nil)
             #expect(h.appState.phase == phase, "a refusal never touches the phase")
         }
+        #expect(h.notified.value.count == 2, "each refusal is said")
         #expect(h.notified.value.allSatisfy { $0.title.contains("Couldn") })
         #expect(!FileManager.default.fileExists(atPath: dayFolder(h).path))
         h.appState.phase = .idle
         #expect(h.coordinator.importBlockedReason == nil)
     }
+
+    @Test func aStartInFlightTheRecoveryAndTheNamingDialogEachBlockAnImport() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        h.coordinator.announceStart()
+        #expect(h.coordinator.importBlockedReason == "Not while recording")
+        #expect(await h.coordinator.importRecording(from: source) == nil)
+
+        let r = try Harness(launchRecoveryPending: true); defer { try? FileManager.default.removeItem(at: r.tmp) }
+        #expect(r.coordinator.importBlockedReason?.contains("recovered") == true)
+        #expect(await r.coordinator.importRecording(from: source) == nil)
+
+        // Item 6: a Record being named would stop the import it let start.
+        let n = try Harness(); defer { try? FileManager.default.removeItem(at: n.tmp) }
+        n.coordinator.isNamingRecording = { true }
+        #expect(n.coordinator.importBlockedReason == "Not while a recording is being named")
+        #expect(await n.coordinator.importRecording(from: source) == nil)
+        #expect(n.notified.value.count == 1 && n.notified.value[0].body.contains("named"))
+        #expect(n.appState.isIdle)
+    }
+
+    @Test func thePhaseIsTakenBeforeTheFirstAwait() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let gate = ImportGate()
+        h.coordinator.importProbe = { _ in await gate.wait(); throw ImportError.noAudioTrack("x.wav") }
+        let task = Task { await h.coordinator.importRecording(from: h.tmp.appendingPathComponent("x.wav")) }
+        await Harness.until { h.coordinator.isImporting }
+        #expect(h.coordinator.isImporting)
+        #expect(h.appState.isTranscribing, "taken before the probe's await: no Start gets in meanwhile")
+        #expect(h.coordinator.importBlockedReason != nil)
+        await gate.open()
+        #expect(await task.value == nil)
+        #expect(h.appState.isIdle && !h.coordinator.isImporting)
+    }
+
+    @Test func aFileThatDoesNotAnswerIsRefusedAsSuch() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.coordinator.importProbeBound = .milliseconds(200)
+        h.coordinator.importProbe = { _ in try await Task.sleep(for: .seconds(30)); throw ImportError.noAudioTrack("x") }
+        #expect(await h.coordinator.importRecording(from: h.tmp.appendingPathComponent("far away.wav")) == nil)
+        #expect(h.appState.errorMessage == ImportError.notAnswering("far away.wav").localizedDescription)
+        #expect(h.appState.isIdle)
+    }
+
+    @Test func aRecordingFolderThatDoesNotAnswerIsRefused() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        h.coordinator.folderReadDeadline = .milliseconds(200)
+        h.diskReadHook.value = { Thread.sleep(forTimeInterval: 1.5) }
+        #expect(await h.coordinator.importRecording(from: source) == nil)
+        #expect(h.appState.errorMessage?.contains("isn’t answering") == true)
+        #expect(h.presented.value.isEmpty)
+        h.diskReadHook.value = nil
+        try? await Task.sleep(for: .seconds(1.6))   // the hung read ends before the folder is looked at
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: dayFolder(h).path)) ?? []).isEmpty)
+    }
+
+    @Test func notEnoughSpaceAndTooLongAreRefusedBeforeAnythingIsWritten() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        h.freeBytes.value = 50_000_000
+        #expect(await h.coordinator.importRecording(from: source) == nil)
+        #expect(h.appState.errorMessage?.contains("MB free") == true)
+
+        h.freeBytes.value = Int.max
+        let real = try await ImportedRecording.probe(source)
+        h.coordinator.importProbe = { _ in
+            ImportedRecording.Probe(channelCount: 1, isAAC: false, created: nil, modified: nil, audioTrackCount: 1,
+                                    durationSeconds: 13 * 3600, sampleRate: real.sampleRate)
+        }
+        #expect(await h.coordinator.importRecording(from: source) == nil)
+        #expect(h.appState.errorMessage?.contains("13.0 hours long") == true)
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: dayFolder(h).path)) ?? []).isEmpty)
+    }
+
+    @Test func aTwoTrackVideoImportsBothTracks() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        let movie = h.tmp.appendingPathComponent("screen.mov")
+        try await ImportFixtures.writeTwoTrackMovie(at: movie)
+        let json = try #require(await h.coordinator.importRecording(from: movie))
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
+        let stamp = try #require((root["metadata"] as? [String: Any])?["import"] as? [String: Any])
+        #expect(stamp["source_audio_tracks"] as? Int == 2)
+        #expect(stamp["mode"] as? String == "single_stream")
+        #expect(h.runner.folderReads === h.coordinator.folderReads, "the transcript's reads and writes go through the coordinator's reader")
+        #expect(ImportRecord.read(directory: h.tmp) == nil, "the import's record is gone once it ended")
+    }
+
+    @Test func workFilesAreKeptOnceATranscriptNamesThem() async throws {
+        struct LateFailure: Error {}
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let now = Date()
+        let day = dayFolder(h), base = ImportPlan.dayAndTime(now).time + "-call"
+        // The run fails after its transcript landed (a write past its bound): the transcript names the WAV.
+        h.runner.engineFactoryForTesting = { _ in
+            try Data("{}".utf8).write(to: day.appendingPathComponent(base + ".json"))
+            throw LateFailure()
+        }
+        #expect(await h.coordinator.importRecording(from: source, now: now) == nil)
+        #expect(FileManager.default.fileExists(atPath: day.appendingPathComponent(base + ".wav").path))
+    }
+
+    @Test func theStorageLimitRunsAfterASingleStreamImport() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        h.config.update { $0.audioArchiveLimitHours = 1 }
+        let root = URL(fileURLWithPath: h.config.config.recordingDirectory)
+        let oldDay = root.appendingPathComponent("2020-01-01")
+        try FileManager.default.createDirectory(at: oldDay, withIntermediateDirectories: true)
+        let old = oldDay.appendingPathComponent("101500-old.m4a")
+        FileManager.default.createFile(atPath: old.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: old)
+        try handle.truncate(atOffset: 60_000_000)   // two hours at 64 kbit/s, sparse
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: old.path)
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+
+        let json = try #require(await h.coordinator.importRecording(from: source))
+        await Harness.until(within: 5) { !FileManager.default.fileExists(atPath: old.path) }
+        #expect(!FileManager.default.fileExists(atPath: old.path), "the oldest archive goes, as after a recording")
+        #expect(FileManager.default.fileExists(atPath: json.deletingPathExtension().path + ".m4a"), "never the import's own")
+    }
+
+    // MARK: A meeting comes first
+
+    @Test func aRecordStopsAnImportStillPreparingAndSaysSo() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        h.coordinator.importStopBound = .milliseconds(300)
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let gate = ImportGate()
+        h.coordinator.importProbe = { url in await gate.wait(); return try await ImportedRecording.probe(url) }
+        let task = Task { await h.coordinator.importRecording(from: source) }
+        await Harness.until { h.coordinator.isImporting }
+
+        #expect(await h.coordinator.startRecording(sessionName: "Standup", microphoneDeviceId: "mic-1"), "the recording starts")
+        #expect(h.appState.isRecording)
+        #expect(h.notified.value.contains { $0.title == "File Transcription Stopped" && $0.body.contains("call.wav") })
+        await gate.open()
+        #expect(await task.value == nil)
+        #expect(h.appState.isRecording, "the stopped import never touches the recording's phase")
+        #expect(!h.notified.value.contains { $0.title.contains("Couldn") }, "stopped on purpose, never a failure")
+        #expect(!(try FileManager.default.contentsOfDirectory(atPath: dayFolder(h).path)).contains { $0.contains("-call") })
+        #expect(h.presented.value.isEmpty)
+    }
+
+    @Test func aRecordLetsAnImportAlreadyTranscribingFinishInTheBackground() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let gate = ImportGate()
+        h.runner.engineFactoryForTesting = { _ in (ImportHeldEngine(gate: gate), FakeDiarizer()) }
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let task = Task { await h.coordinator.importRecording(from: source) }
+        await Harness.until(within: 5) { h.appState.phase == .transcribing(progress: "Transcribing…") }
+
+        #expect(await h.coordinator.startRecording(sessionName: "Standup", microphoneDeviceId: "mic-1"))
+        #expect(h.notified.value.contains { $0.title == "Still Transcribing the File" })
+        await gate.open()
+        let json = try #require(await task.value, "its transcript is kept")
+        #expect(FileManager.default.fileExists(atPath: json.path))
+        #expect(h.appState.isRecording, "never the phase of the recording that took over")
+        #expect(h.presented.value.isEmpty, "no rename dialog over the live recording")
+        #expect(h.appState.lastJsonPath == json.path)
+        #expect(ImportRecord.read(directory: h.tmp) == nil)
+    }
+
+    @Test func quitAsksThenStopsAnImportAndLeavesNoWorkFiles() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        h.coordinator.importStopBound = .milliseconds(300)
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let gate = ImportGate()
+        h.coordinator.importProbe = { url in await gate.wait(); return try await ImportedRecording.probe(url) }
+        let task = Task { await h.coordinator.importRecording(from: source) }
+        await Harness.until { h.coordinator.isImporting }
+
+        var asked = 0
+        #expect(await h.coordinator.prepareForQuit(confirm: { Issue.record("not a recording"); return true },
+                                                   confirmImport: { asked += 1; return false }) == false, "Cancel: Parley stays")
+        #expect(asked == 1 && h.coordinator.isImporting)
+        #expect(await h.coordinator.prepareForQuit(confirm: { true }, confirmImport: { asked += 1; return true }))
+        #expect(asked == 2 && !h.coordinator.isImporting && h.appState.isIdle)
+        await gate.open()
+        #expect(await task.value == nil)
+        #expect(!h.notified.value.contains { $0.title.contains("Couldn") })
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: dayFolder(h).path)) ?? []).isEmpty)
+    }
+
+    @Test func theLaunchSweepsAnImportTheLastRunLeft() async throws {
+        let h = try Harness(launchRecoveryPending: true); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let day = dayFolder(h)
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        let left = ImportPlan(source: h.tmp.appendingPathComponent("call.mp3"), dayFolder: day, baseName: "090807-call", mode: .singleStream)
+        try ImportRecord.write(ImportRecord(plan: left), directory: h.tmp)
+        try Data("x".utf8).write(to: left.systemWAV)
+        let finished = ImportPlan(source: h.tmp.appendingPathComponent("b.mp3"), dayFolder: day, baseName: "090808-b", mode: .singleStream)
+        try Data("x".utf8).write(to: finished.systemWAV)   // a recording's, no record: never touched
+
+        await h.coordinator.recoverAtLaunch()
+        #expect(!FileManager.default.fileExists(atPath: left.systemWAV.path))
+        #expect(FileManager.default.fileExists(atPath: finished.systemWAV.path))
+        #expect(ImportRecord.read(directory: h.tmp) == nil)
+    }
+}
+
+/// Opens once: everything waiting on it, and every later wait, goes on.
+actor ImportGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
+/// `FakeEngine`, held until its gate opens: an import caught in its transcription.
+struct ImportHeldEngine: TranscriptionEngine {
+    let gate: ImportGate
+    let name = "Gated"
+    func transcribe(audioPath: URL, language: String?, audioSource: AudioSourceType) async throws -> [TranscriptSegment] {
+        await gate.wait()
+        return [TranscriptSegment(start: 0, end: 5, text: "hello", language: "en")]
+    }
+    func isReady() -> Bool { true }
+    func prepare() async throws {}
 }

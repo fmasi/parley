@@ -29,6 +29,8 @@ import Testing
         #expect(ImportMode.decide(fileName: "101500-standup.m4a", channelCount: nil, isAAC: true) == .singleStream)
         #expect(ImportMode.decide(fileName: "101500-standup.mp4", channelCount: 2, isAAC: true) == .singleStream)
         #expect(ImportMode.decide(fileName: "1015-standup.m4a", channelCount: 2, isAAC: true) == .singleStream)
+        #expect(ImportMode.decide(fileName: "101500-standup.m4a", channelCount: 2, isAAC: true, audioTrackCount: 2) == .singleStream,
+                "an archive has one track: a second one is mixed in, never dropped")
     }
 
     // MARK: Name
@@ -45,6 +47,23 @@ import Testing
         let plan = ImportPlan.make(source: URL(fileURLWithPath: "/x/Interview-2.mp3"), recordingRoot: root, now: now,
                                    mode: .singleStream, existingNames: [])
         #expect(stripSegmentSuffix(plan.baseName) == plan.baseName)
+    }
+
+    @Test func noNameEverEndsAsASegmentSuffix() {
+        // Each of these left a base `HHmmss-…` that `stripSegmentSuffix` cut (review item 8).
+        for (file, mode, expected) in [("2024.wav", ImportMode.singleStream, "Imported 2024"), ("001.WAV", .singleStream, "Imported 001"),
+                                       ("Interview-2 .wav", .singleStream, "Interview 2"), ("101500-2.m4a", .parleyArchive, ""),
+                                       ("101500-call-2-3.m4a", .parleyArchive, "call 2"), ("x-12 -3.wav", .singleStream, "x-12  3")] {
+            #expect(ImportPlan.recordingName(fileName: file, mode: mode) == expected, "\(file)")
+            let plan = ImportPlan.make(source: URL(fileURLWithPath: "/x/" + file), recordingRoot: root, now: now, mode: mode, existingNames: [])
+            #expect(stripSegmentSuffix(plan.baseName) == plan.baseName, "\(file) → \(plan.baseName)")
+        }
+        // Fitting a long name cuts it: never back to a `-<digits>` end.
+        let long = String(repeating: "a", count: 230) + "-" + String(repeating: "1", count: 40) + ".wav"
+        let plan = ImportPlan.make(source: URL(fileURLWithPath: "/x/" + long), recordingRoot: root, now: now, mode: .singleStream,
+                                   existingNames: [])
+        #expect(stripSegmentSuffix(plan.baseName) == plan.baseName)
+        #expect(plan.baseName.utf8.count <= maxSessionIdBytes - 4)
     }
 
     @Test func aParleyArchiveLosesItsOwnTimeAndChunkSuffix() {
@@ -114,10 +133,39 @@ import Testing
             .contains("transcription") == true)
         #expect(ImportAvailability.blockedReason(isRecording: false, isTranscribing: false, startInFlight: false, recoveryRunning: true)?
             .contains("recovered") == true)
+        #expect(ImportAvailability.blockedReason(isRecording: false, isTranscribing: false, startInFlight: false, recoveryRunning: false,
+                                                 namingRecording: true) == "Not while a recording is being named")
+    }
+
+    @Test func onlyWhatTheDiskAndAWAVHoldIsImported() {
+        let maxHours = ImportLimits.maxSeconds(streamRate: 48_000) / 3600
+        #expect(abs(maxHours - 12.43) < 0.01)
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3600, mode: .singleStream, sourceRate: 44_100, freeBytes: .max) == nil)
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 13 * 3600, mode: .singleStream, sourceRate: nil, freeBytes: .max)
+                == .tooLong("a.mov", hours: 13))
+        // An archive's streams are written at its own rate: 96 kHz halves what fits.
+        #expect(ImportLimits.refusal(fileName: "101500.m4a", seconds: 7 * 3600, mode: .parleyArchive, sourceRate: 96_000, freeBytes: .max)
+                == .tooLong("101500.m4a", hours: 7))
+        #expect(ImportLimits.refusal(fileName: "101500.m4a", seconds: 7 * 3600, mode: .singleStream, sourceRate: 96_000, freeBytes: .max) == nil)
+        // One hour: 345.6 MB of WAV, 115.2 MB of archive at most, 200 MB headroom.
+        #expect(ImportLimits.bytesNeeded(seconds: 3600, streamRate: 48_000, streams: 1) == 345_600_000 + 115_200_000 + 200_000_000)
+        #expect(ImportLimits.bytesNeeded(seconds: 3600, streamRate: 48_000, streams: 2) == 2 * 345_600_000 + 115_200_000 + 200_000_000)
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3600, mode: .singleStream, sourceRate: nil, freeBytes: 660_799_999)
+                == .notEnoughSpace("a.mov", neededMB: 660, freeMB: 660))
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3600, mode: .singleStream, sourceRate: nil, freeBytes: 660_800_000) == nil)
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3600, mode: .parleyArchive, sourceRate: 48_000, freeBytes: 660_800_000) != nil)
+        // Unknown length or free space: the write's own checks stand.
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: nil, mode: .singleStream, sourceRate: nil, freeBytes: 0) == nil)
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3600, mode: .singleStream, sourceRate: nil, freeBytes: nil) == nil)
     }
 
     @Test func everyRefusalNamesTheFile() {
-        for error in [ImportError.notFound("a.mov"), .noAudioTrack("a.mov"), .emptyAudio("a.mov"), .unreadable("a.mov", reason: "x")] {
+        #expect(ImportError.tooLong("a.mov", hours: 13).localizedDescription.contains("13.0 hours long"))
+        #expect(ImportError.tooLong("a.mov", hours: 13).localizedDescription.contains("12.4 hours"))
+        #expect(ImportError.notEnoughSpace("a.mov", neededMB: 660, freeMB: 12).localizedDescription.contains("Only 12 MB free"))
+        for error in [ImportError.notFound("a.mov"), .noAudioTrack("a.mov"), .emptyAudio("a.mov"), .unreadable("a.mov", reason: "x"),
+                      .tooLong("a.mov", hours: nil), .writeFailed("a.mov"), .notAnswering("a.mov"),
+                      .notEnoughSpace("a.mov", neededMB: 1, freeMB: 0)] {
             #expect(error.localizedDescription.contains("a.mov"))
         }
         #expect(ImportError.noAudioTrack("a.mov").localizedDescription.contains("no audio track"))
