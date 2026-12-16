@@ -16,6 +16,19 @@ public enum SystemAudioSource: String, Codable, Equatable, Sendable {
     case coreAudioTap = "core_audio_tap"
 }
 
+/// Whether AI agents on this Mac may read the meetings through Parley's MCP server (#152): `read` lets them search and
+/// read every transcript and summary, never change one; `off` (the default) answers every call with how to turn it on.
+/// Decode-tolerant: anything but exactly `"read"` — an unknown word, another type, `null` — is `off`, and never stops
+/// the rest of config.json from loading. Fail closed: access is granted only by the one value that says so.
+public enum AgentAccessMode: String, Codable, Equatable, Sendable {
+    case off
+    case read
+
+    public init(from decoder: Decoder) throws {
+        self = (try? decoder.singleValueContainer().decode(String.self)).flatMap(AgentAccessMode.init(rawValue:)) ?? .off
+    }
+}
+
 public struct SummaryConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var provider: SummaryProviderType
@@ -196,6 +209,8 @@ public struct Config: Codable, Equatable, Sendable {
     /// copy of each chunk's mic that ASR and diarization read; the raw mic stays the recording.
     /// Default `.off` until the device test.
     public var micEchoCancel: MicEchoCancelMode
+    /// Agent access (#152): whether the MCP server may answer AI agents' reads. Default `.off`; no Settings UI yet.
+    public var agentAccess: AgentAccessMode
     public var summary: SummaryConfig?
 
     /// Returns `chunkDurationMinutes` clamped to a minimum of 10.
@@ -250,6 +265,7 @@ public struct Config: Codable, Equatable, Sendable {
         calendarLookaheadMinutes: 10,
         meetingSensing: .prompt,
         micEchoCancel: .off,
+        agentAccess: .off,
         summary: nil
     )
 
@@ -288,6 +304,7 @@ public struct Config: Codable, Equatable, Sendable {
         calendarLookaheadMinutes: Int = 10,
         meetingSensing: MeetingSenseMode = .prompt,
         micEchoCancel: MicEchoCancelMode = .off,
+        agentAccess: AgentAccessMode = .off,
         summary: SummaryConfig? = nil
     ) {
         self.recordingDirectory = recordingDirectory
@@ -324,6 +341,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.calendarLookaheadMinutes = calendarLookaheadMinutes
         self.meetingSensing = meetingSensing
         self.micEchoCancel = micEchoCancel
+        self.agentAccess = agentAccess
         self.summary = summary
     }
 
@@ -362,6 +380,7 @@ public struct Config: Codable, Equatable, Sendable {
         case calendarLookaheadMinutes = "calendar_lookahead_minutes"
         case meetingSensing = "meeting_sensing"
         case micEchoCancel = "mic_echo_cancel"
+        case agentAccess = "agent_access"
         case summary
     }
 
@@ -404,6 +423,8 @@ public struct Config: Codable, Equatable, Sendable {
         calendarLookaheadMinutes = try c.decodeIfPresent(Int.self, forKey: .calendarLookaheadMinutes) ?? 10
         meetingSensing = try c.decodeIfPresent(MeetingSenseMode.self, forKey: .meetingSensing) ?? .prompt
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
+        // A value of the wrong type is off, never a config that fails to load (`AgentAccessMode.init(from:)`).
+        agentAccess = try c.decodeIfPresent(AgentAccessMode.self, forKey: .agentAccess) ?? .off
         summary = try c.decodeIfPresent(SummaryConfig.self, forKey: .summary)
     }
 }
