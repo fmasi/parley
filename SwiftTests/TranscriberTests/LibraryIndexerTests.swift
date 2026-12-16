@@ -272,7 +272,7 @@ import Testing
         try three(h)
         let folder = h.folder
         let changed = try F.data(F.transcript([F.line("Ana", "rewritten under the read", at: 0)]))
-        let once = OnceFlag()
+        let once = LibraryTestOnce()
         folder.beforeContents = { path in
             guard path.hasSuffix("100000-weekly.json"), once.take() else { return }
             folder.put("2026-01-05/100000-weekly.json", changed)
@@ -431,7 +431,7 @@ import Testing
 }
 
 /// True once.
-final class OnceFlag: @unchecked Sendable {
+final class LibraryTestOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var taken = false
     func take() -> Bool { lock.withLock { if taken { return false }; taken = true; return true } }

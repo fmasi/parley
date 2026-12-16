@@ -213,7 +213,7 @@ import Testing
         let reader = LibraryReader(url: LibraryDatabase.url(in: scratch))
         let indexer = LibraryIndexer(index: index, reads: LibraryFolderReads(folder: folder, calendar: F.utc), gate: gate)
         let coordinator = coordinator(indexer, gate: gate)
-        let started = OnceFlag()
+        let started = LibraryTestOnce()
         folder.beforeContents = { _ in if started.take() { coordinator.setIdle(false) } }
 
         coordinator.request(.all)

@@ -146,7 +146,7 @@ import Testing
         let library = try await library()
         let reader = library.reader
         let with = try #require(try await reader.summary(of: try F.key(weekly)).value)
-        #expect(with.hasSummary && with.markdown == "# Weekly\nApproved." && with.source?.size == 17 && with.key.rawValue == weekly)
+        #expect(with.hasSummary && with.markdown == "# Weekly\nApproved." && with.source?.size == 18 && with.key.rawValue == weekly)
         let without = try #require(try await reader.summary(of: try F.key(review)).value)
         #expect(without == MeetingSummaryText(key: try F.key(review), hasSummary: false, source: nil, markdown: nil))
         await close(library)

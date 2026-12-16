@@ -25,7 +25,9 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 "CLocalVQE",
             ],
-            path: "TranscriberCore"
+            path: "TranscriberCore",
+            // The library index (#152) is SQLite FTS5 from the system: no new dependency, no bundled SQLite.
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .executableTarget(
             name: "TranscriberApp",
