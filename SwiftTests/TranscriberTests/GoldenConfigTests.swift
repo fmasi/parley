@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import FluidAudio
 @testable import TranscriberCore
 
 /// Golden snapshot of the fully-resolved effective configuration (#137, item 5).
@@ -68,6 +69,13 @@ import Testing
         let parts = version.split(separator: ".")
         try #require(parts.count == 3, "an x.y.z version, got \(version)")
         #expect(FluidAudioEngine.sdkLabel == "FluidAudio \(parts[0]).\(parts[1]).x")
+    }
+
+    /// FluidAudio 0.18.4 (its #1134) made the resampler a setting. Parley's 48 kHz chunks reach ASR
+    /// through it, and up to 0.18.3 a file over 30 s went through `.fast`. `.balanced` is kept for
+    /// accuracy (gotcha 107); this names the choice where the golden line alone would not explain it.
+    @Test func asrResamplesParleysChunksAtBalancedQuality() {
+        #expect(FluidAudioEngine.makeAsrConfig().resamplerQuality == .balanced)
     }
 
     // MARK: - Rendering

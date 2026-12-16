@@ -107,10 +107,7 @@ import Testing
     /// So this test now pins the fixed clustering: at the legacy cut both settings find the four
     /// people. If excludeOverlap=false collapses here again, FluidAudio's VBx scaling regressed. That
     /// excludeOverlap stays TRUE by default is guarded without models by `DiarizationDefaultsTests`.
-    ///
-    /// RED-FIRST-EXEMPT: the documented diarization-fixture gap (test.yml, `red-first`): CI's red-first
-    /// job has no AMI fixture, so this suite skips at the merge base. Run locally at the merge base
-    /// (FluidAudio 0.18.3) it is RED: excludeOverlap=false gives 1 speaker.
+    /// Run at FluidAudio 0.18.3 it is RED: excludeOverlap=false gives 1 speaker.
     @Test(.enabled(if: DiarizationRegressionTests.canRun))
     func overlapBlendedEmbeddingsNoLongerCollapseAtTheLegacyCut() async throws {
         let fixture = try #require(Self.amiFixture, "AMI fixture missing — run scripts/fetch-diarization-fixtures.sh")
