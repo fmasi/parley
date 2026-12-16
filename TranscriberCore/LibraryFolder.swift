@@ -51,6 +51,8 @@ public struct LibraryFolderReads: Sendable {
     public static let listDeadlineSeconds: Double = 10
     /// How long reading and parsing one transcript may take.
     public static let parseDeadlineSeconds: Double = 10
+    /// A `.json` larger than this is not read into memory (an hour of meeting is under 1 MB): listed as unreadable.
+    public static let maximumTranscriptBytes: Int64 = 256 << 20
 
     let folder: any LibraryFolder
     let reads: FolderReads
@@ -58,6 +60,7 @@ public struct LibraryFolderReads: Sendable {
     let parseSeconds: Double
     /// Dates a transcript with no `recorded_at` (`MeetingRecord.startedAt`). Tests pin it.
     let calendar: Calendar
+    let maximumBytes: Int64
 
     /// The recordings folder on disk.
     public init() {
@@ -66,12 +69,13 @@ public struct LibraryFolderReads: Sendable {
 
     init(folder: any LibraryFolder, reads: FolderReads = FolderReads(label: "eu.fmasi.parley.library-reads"),
          listSeconds: Double = LibraryFolderReads.listDeadlineSeconds, parseSeconds: Double = LibraryFolderReads.parseDeadlineSeconds,
-         calendar: Calendar = .current) {
+         calendar: Calendar = .current, maximumBytes: Int64 = LibraryFolderReads.maximumTranscriptBytes) {
         self.folder = folder
         self.reads = reads
         self.listSeconds = listSeconds
         self.parseSeconds = parseSeconds
         self.calendar = calendar
+        self.maximumBytes = maximumBytes
     }
 
     /// The root's day folders; `.answered(nil)` when the root cannot be listed.
@@ -100,25 +104,28 @@ public struct LibraryFolderReads: Sendable {
 
     /// One transcript and its summary, read and parsed.
     func load(_ key: MeetingKey, in root: URL) async -> Answer<LibraryLoad> {
-        let folder = folder, calendar = calendar
+        let folder = folder, calendar = calendar, maximumBytes = maximumBytes
         let transcript = key.transcript(in: root)
         return Self.answer(await reads.outcome("library: transcript", folder: transcript.deletingLastPathComponent().path,
                                                key: "library: transcript \(transcript.path)", seconds: parseSeconds) {
-            Self.load(key, in: root, folder: folder, calendar: calendar)
+            Self.load(key, in: root, folder: folder, calendar: calendar, maximumBytes: maximumBytes)
         })
     }
 
     /// Stat, read, parse, stat again. Every transcript write is an atomic replace, so the bytes read are a whole file;
     /// the second stat says whether they are still THE file. No lock is taken (`TranscriptWrites` is never the indexer's).
-    static func load(_ key: MeetingKey, in root: URL, folder: any LibraryFolder, calendar: Calendar) -> LibraryLoad {
+    static func load(_ key: MeetingKey, in root: URL, folder: any LibraryFolder, calendar: Calendar,
+                     maximumBytes: Int64 = LibraryFolderReads.maximumTranscriptBytes) -> LibraryLoad {
         let transcript = key.transcript(in: root), summaryFile = key.summary(in: root)
         guard let stamp = folder.stamp(of: transcript) else { return .gone }
+        // Not a transcript's size: never read into memory.
+        guard stamp.size <= maximumBytes else { return .failure(.unreadable, stamp) }
         let summaryStamp = folder.stamp(of: summaryFile)
         let data = folder.contents(of: transcript)
         // A summary that is there and cannot be read is left out: the row's summary stamp then differs from the file's,
         // and the next pass reads the meeting again.
         let summary = summaryStamp.flatMap { stamp in
-            folder.contents(of: summaryFile).map { LibraryEntry.Summary(stamp: stamp, markdown: String(decoding: $0, as: UTF8.self)) }
+            stamp.size > maximumBytes ? nil : folder.contents(of: summaryFile).map { LibraryEntry.Summary(stamp: stamp, markdown: String(decoding: $0, as: UTF8.self)) }
         }
 
         let result: LibraryLoad

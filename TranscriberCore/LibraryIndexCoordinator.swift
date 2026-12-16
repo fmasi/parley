@@ -1,8 +1,9 @@
 import Foundation
 
 /// The app's gate on the library index (#152): open only while Parley is idle. It starts CLOSED — until the app says it
-/// is idle, it is not, and the index never scans on a guess. The app flips it from `AppState`'s phase (a later PR wires
-/// that); the indexer only reads it.
+/// is idle, it is not, and the index never scans on a guess. The app flips it through
+/// `LibraryIndexCoordinator.setIdle` from `AppState`'s phase (a later PR wires that), which is also what runs the
+/// reconcile on the return to idle; the indexer only reads it.
 public final class LibraryIndexGate: LibraryIndexGating, @unchecked Sendable {
     private let lock = NSLock()
     private var idle: Bool
@@ -52,7 +53,7 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// A day folder (or everything) may have changed.
     public func request(_ scope: LibraryReconcile.Scope = .all) {
         lock.withLock { pending = pending?.union(scope) ?? scope }
-        startIfPossible()
+        advance()
     }
 
     /// Parley became idle, or stopped being idle. The return to idle runs one full reconcile.
@@ -72,36 +73,32 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
         }
     }
 
-    private func startIfPossible() {
+    /// The one place a pass ends and the next is decided, under one lock: there is never a moment where a finished pass
+    /// has a follow-up waiting and the coordinator looks settled.
+    private func advance(finished: Bool = false) {
+        var settledWaiters: [CheckedContinuation<Void, Never>] = []
         let start = lock.withLock { () -> (URL, LibraryReconcile.Scope)? in
-            guard !running, let scope = pending, gate.mayIndex else { return nil }
-            pending = nil
-            // No recordings folder: there is nothing to reconcile, and nothing to keep asking about.
-            guard let root = root() else { return nil }
-            running = true
-            return (root, scope)
-        }
-        guard let (root, scope) = start else {
-            wakeIfSettled()
-            return
-        }
-        Task.detached(priority: .utility) { [self] in
-            let outcome = await indexer.reconcile(root: root, scope: scope)
-            lock.withLock {
-                running = false
-                // Stopped by a recording: what it was asked stays asked, for the return to idle.
-                if outcome.end == .paused { pending = pending?.union(scope) ?? scope }
+            // A pass a recording stopped (`.paused`) asks for nothing here: the return to idle reconciles everything.
+            if finished { running = false }
+            guard !running else { return nil }
+            if let scope = pending, gate.mayIndex {
+                pending = nil
+                // No recordings folder: nothing to reconcile, and nothing to keep asking about. (`root` is the app's
+                // closure, called under the lock: it must not call back into the coordinator.)
+                if let root = root() {
+                    running = true
+                    return (root, scope)
+                }
             }
-            startIfPossible()
+            settledWaiters = waiters
+            waiters = []
+            return nil
         }
-    }
-
-    private func wakeIfSettled() {
-        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            guard !running else { return [] }
-            defer { waiters = [] }
-            return waiters
+        settledWaiters.forEach { $0.resume() }
+        guard let (root, scope) = start else { return }
+        Task.detached(priority: .utility) { [self] in
+            _ = await indexer.reconcile(root: root, scope: scope)
+            advance(finished: true)
         }
-        waiting.forEach { $0.resume() }
     }
 }

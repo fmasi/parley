@@ -93,7 +93,9 @@ public final class LibraryIndexer: LibraryIndexing {
                 return Outcome(end: .unreachable)
             }
 
-            // 2. Another root is another library — now that it has listed.
+            // 2. Another root is another library — now that it has listed. (The gate again before each write: the
+            //    listing above can take seconds, and a recording may have started.)
+            guard gate.mayIndex else { return Outcome(end: .paused) }
             let rootPath = root.path
             try await index.perform { database in
                 let indexedRoot = try database.meta(.root)
@@ -114,6 +116,7 @@ public final class LibraryIndexer: LibraryIndexing {
             }
 
             // 4. The plan, and everything in it that needs no file read: removals and the folders' counts.
+            guard gate.mayIndex else { return Outcome(end: .paused) }
             let listing = LibraryReconcile.Listing(dayFolders: dayFolders, days: scanned)
             let listedDays = scanned
             let rulesVersion = rulesVersion
@@ -179,12 +182,17 @@ public final class LibraryIndexer: LibraryIndexing {
             }
 
             // 6. What the pass found.
+            guard gate.mayIndex else {
+                outcome.end = .paused
+                return outcome
+            }
             let unreachable = plan.unreachable
+            let checkedAt = now()
             try await index.perform { database in
                 try database.transaction {
                     try database.setMeta(.state, (unreachable ? LibraryStatus.State.folderUnreachable : .current).rawValue)
                     // The time of the last check that listed everything it asked about.
-                    if !unreachable { try database.setMeta(.checkedAt, String(at: self.now())) }
+                    if !unreachable { try database.setMeta(.checkedAt, String(checkedAt.timeIntervalSince1970)) }
                 }
             }
             outcome.end = unreachable ? .unreachable : .finished
@@ -198,17 +206,14 @@ public final class LibraryIndexer: LibraryIndexing {
         }
     }
 
-    /// The folder did not answer: the rows stay, and the index says so. `checked_at` keeps the last good check.
+    /// The folder did not answer: the rows stay, and the index says so. `checked_at` keeps the last good check. Not while
+    /// a recording runs: the read may have timed out long after one started.
     private func markUnreachable() async throws {
+        guard gate.mayIndex else { return }
         try await index.perform { try $0.setMeta(.state, LibraryStatus.State.folderUnreachable.rawValue) }
         Self.log.notice("Library reconcile: the recordings folder could not be listed or did not answer; nothing was removed")
     }
 
     /// The library's log category (counts and states `.public`; ids, names and queries `.private`; paths `.sensitive`).
     static let log = Logger(subsystem: "eu.fmasi.parley", category: "library")
-}
-
-private extension String {
-    /// A date as the index's meta table keeps it: seconds since 1970.
-    init(at date: Date) { self = String(date.timeIntervalSince1970) }
 }

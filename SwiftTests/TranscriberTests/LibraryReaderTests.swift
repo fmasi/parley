@@ -250,6 +250,28 @@ import Testing
         await reader.close()
     }
 
+    /// The writer threw a corrupt index away and started another: the window's open reader must not go on reading the
+    /// deleted file for ever.
+    @Test func aKeptReaderFollowsAnIndexThatWasStartedAgain() async throws {
+        let folder = try F.temporaryFolder("library-reader-replaced")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = LibraryDatabase.url(in: folder)
+        let first = LibraryIndexConnection(url: url, mode: .writer)
+        let old = try F.entry(weekly, [F.line("Ana", "the old index", at: 0)])
+        try await first.perform { try $0.replace(old, indexedAt: LibraryFixture.indexedAt) }
+        let reader = LibraryReader(url: url)
+        #expect(try await reader.list(MeetingListRequest()).meetings.map(\.key.rawValue) == [weekly])
+        await first.close()
+
+        LibraryDatabase.deleteFiles(at: url)
+        let second = LibraryIndexConnection(url: url, mode: .writer)
+        let new = try F.entry(review, [F.line("Ana", "the new index", at: 0)])
+        try await second.perform { try $0.replace(new, indexedAt: LibraryFixture.indexedAt) }
+        #expect(try await reader.list(MeetingListRequest()).meetings.map(\.key.rawValue) == [review])
+        await second.close()
+        await reader.close()
+    }
+
     @Test func aReaderOpenedPerCallSeesAnIndexFromANewerParley() async throws {
         let folder = try F.temporaryFolder("library-reader-updated")
         defer { try? FileManager.default.removeItem(at: folder) }

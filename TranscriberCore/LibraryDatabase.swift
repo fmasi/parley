@@ -83,6 +83,10 @@ public final class LibraryDatabase {
             if case .sqlite(let code, _) = self { return [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF) }
             return false
         }
+
+        /// The file itself is the problem, and starting a new one is the way out. Never a busy or locked database, a full
+        /// disk or a permission: those pass, and the index they would cost is every transcript read again.
+        var fileIsUnusable: Bool { isCorruption }
     }
 
     public enum Value {
@@ -121,11 +125,11 @@ public final class LibraryDatabase {
 
     /// `schemaVersion` and `hasFTS5` are for tests: another build's schema, a system SQLite without FTS5.
     init(url: URL, access: Access, schemaVersion: Int = LibraryDatabase.schemaVersion,
-         hasFTS5: ((LibraryDatabase) -> Bool)? = nil) throws {
+         hasFTS5: ((LibraryDatabase) -> Bool)? = nil, busyTimeoutMilliseconds: Int32 = LibraryDatabase.busyTimeoutMilliseconds) throws {
         self.url = url
         self.access = access
         do {
-            try open()
+            try open(busyTimeoutMilliseconds: busyTimeoutMilliseconds)
             try configure(schemaVersion: schemaVersion, hasFTS5: hasFTS5 ?? { $0.probeFTS5() })
         } catch {
             close()
@@ -135,16 +139,23 @@ public final class LibraryDatabase {
 
     deinit { close() }
 
-    /// The app's way in: opens the index for writing, and when the file cannot be opened or set up at all (not a database,
-    /// corrupt, an FTS table this SQLite cannot drop) deletes it and starts a new one. The index is a cache; the recordings
-    /// folder is the record. `replacedFile` says a file was thrown away.
+    /// The app's way in: opens the index for writing, and when the FILE is unusable (not a database, corrupt) deletes it
+    /// and starts a new one. The index is a cache; the recordings folder is the
+    /// record. Any other failure — a database another connection holds, a full disk — is thrown and the file kept.
+    /// `replacedFile` says a file was thrown away.
     static func openForWriting(url: URL, schemaVersion: Int = LibraryDatabase.schemaVersion,
-                               hasFTS5: ((LibraryDatabase) -> Bool)? = nil) throws -> (database: LibraryDatabase, replacedFile: Bool) {
+                               hasFTS5: ((LibraryDatabase) -> Bool)? = nil,
+                               busyTimeoutMilliseconds: Int32 = LibraryDatabase.busyTimeoutMilliseconds)
+        throws -> (database: LibraryDatabase, replacedFile: Bool) {
+        func open() throws -> LibraryDatabase {
+            try LibraryDatabase(url: url, access: .readWrite, schemaVersion: schemaVersion, hasFTS5: hasFTS5,
+                                busyTimeoutMilliseconds: busyTimeoutMilliseconds)
+        }
         do {
-            return (try LibraryDatabase(url: url, access: .readWrite, schemaVersion: schemaVersion, hasFTS5: hasFTS5), false)
-        } catch {
+            return (try open(), false)
+        } catch let failure as Failure where failure.fileIsUnusable {
             deleteFiles(at: url)
-            return (try LibraryDatabase(url: url, access: .readWrite, schemaVersion: schemaVersion, hasFTS5: hasFTS5), true)
+            return (try open(), true)
         }
     }
 
@@ -159,7 +170,7 @@ public final class LibraryDatabase {
         handle = nil
     }
 
-    private func open() throws {
+    private func open(busyTimeoutMilliseconds: Int32) throws {
         let path = url.path
         let flags: Int32
         switch access {
@@ -181,7 +192,7 @@ public final class LibraryDatabase {
         let code = sqlite3_open_v2(path, &opened, flags, nil)
         handle = opened
         guard code == SQLITE_OK else { throw failure(code) }
-        sqlite3_busy_timeout(opened, Self.busyTimeoutMilliseconds)
+        sqlite3_busy_timeout(opened, busyTimeoutMilliseconds)
     }
 
     private func configure(schemaVersion: Int, hasFTS5: (LibraryDatabase) -> Bool) throws {

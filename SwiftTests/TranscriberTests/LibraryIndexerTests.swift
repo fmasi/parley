@@ -301,6 +301,19 @@ import Testing
         await h.close()
     }
 
+    /// A `.json` far too large to be a transcript is never read into memory: listed, and tried again when it changes.
+    @Test func aFileTooLargeToBeATranscriptIsNotRead() async throws {
+        let h = try Harness()
+        try three(h)
+        h.folder.put("2026-01-06/100000-huge.json", Data(repeating: 0x20, count: 5_000))
+        let indexer = h.indexer(reads: LibraryFolderReads(folder: h.folder, calendar: F.utc, maximumBytes: 4_096))
+        #expect(await indexer.reconcile(root: FakeLibraryFolder.root, scope: .all) == LibraryIndexer.Outcome(end: .finished, read: 3, failed: 1))
+        #expect(!h.folder.read.contains("2026-01-06/100000-huge.json"))
+        let failure = try #require(try await h.reader.failures().first)
+        #expect(failure.key.rawValue == "2026-01-06/100000-huge" && failure.reason == .unreadable)
+        await h.close()
+    }
+
     // MARK: - Versions
 
     /// Rows made under older rules are read again: a row never keeps a rule that no longer holds.

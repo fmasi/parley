@@ -64,7 +64,7 @@ public final class LibraryIndexConnection: @unchecked Sendable {
             // Corrupt under a pass: the writer throws the file away, and the next pass builds a new index. Any other
             // SQLite error drops the connection, so the next call starts from a fresh open.
             drop()
-            if mode == .writer, failure.isCorruption { LibraryDatabase.deleteFiles(at: url) }
+            if mode == .writer, failure.fileIsUnusable { LibraryDatabase.deleteFiles(at: url) }
             throw failure
         }
     }
@@ -74,9 +74,14 @@ public final class LibraryIndexConnection: @unchecked Sendable {
             guard mode == .reader, fileIdentity() != openedFile else { return database }
             drop()   // the index at the path is another file now
         }
-        let fresh = mode == .writer
-            ? try LibraryDatabase.openForWriting(url: url).database
-            : try LibraryDatabase(url: url, access: .readOnly)
+        let fresh: LibraryDatabase
+        if mode == .writer {
+            let opened = try LibraryDatabase.openForWriting(url: url)
+            if opened.replacedFile { LibraryIndexer.log.notice("The library index could not be used and was started again; the next pass reads every recording") }
+            fresh = opened.database
+        } else {
+            fresh = try LibraryDatabase(url: url, access: .readOnly)
+        }
         database = fresh
         openedFile = fileIdentity()
         return fresh

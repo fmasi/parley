@@ -188,6 +188,27 @@ import Testing
         #expect(try LibraryDatabase.openForWriting(url: url).replacedFile == false, "a good file is kept")
     }
 
+    /// Busy is not broken: an index another connection is writing to is left alone, never deleted for it. (Deleting it
+    /// would cost every transcript read again — and here, the other connection's file.)
+    @Test func aBusyIndexIsNotThrownAway() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = LibraryDatabase.url(in: folder)
+        let holder = try LibraryDatabase(url: url, access: .readWrite)
+        try holder.replace(try F.entry("2026-01-05/100000-weekly", call()), indexedAt: F.indexedAt)
+        try holder.transaction {
+            try holder.run("UPDATE meetings SET name = 'held'")
+            // Another schema version would rebuild — a write, which the open transaction refuses.
+            #expect(throws: LibraryDatabase.Failure.self) {
+                try LibraryDatabase.openForWriting(url: url, schemaVersion: LibraryDatabase.schemaVersion + 1, busyTimeoutMilliseconds: 50)
+            }
+        }
+        #expect(try holder.query("SELECT name FROM meetings") { $0.text(0) } == ["held"])
+        holder.close()
+        let reader = try LibraryDatabase(url: url, access: .readOnly)
+        #expect(try reader.query("SELECT name FROM meetings") { $0.text(0) } == ["held"], "the file is the one that was written")
+    }
+
     @Test func aReaderNeverCreatesTheIndex() throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }
