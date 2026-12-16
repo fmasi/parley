@@ -152,7 +152,9 @@ public enum ImportedRecording {
     /// cancelled. On a throw the WAV may be left: the caller removes its work files.
     /// `configureWriter`: the tests' hold on the writer (a lower capacity, a write failure).
     static func writeMono(_ source: PCMSource, to output: URL, sampleRate: Int, name: String, token: ImportToken,
-                          configureWriter: (WavFileWriter) -> Void = { _ in }) throws -> Int {
+                          maxSamples: Int? = nil, configureWriter: (WavFileWriter) -> Void = { _ in }) throws -> Int {
+        // A file whose length was not known up front is stopped at the limit here, never transcribed past it.
+        let most = maxSamples ?? Int(ImportLimits.maxImportHours * 3600) * sampleRate
         guard source.start() else {
             throw ImportError.unreadable(name, reason: source.failure() ?? "the audio could not be decoded")
         }
@@ -170,10 +172,11 @@ public enum ImportedRecording {
                 samples.withUnsafeBufferPointer { writer.appendInt16($0) }
                 decoded += samples.count
                 if writeFailed { break }
+                guard decoded <= most else { throw ImportError.tooLong(name, hours: nil) }
             }
         } catch {
             writer.finalize()
-            if error is ImportCancelled { throw error }
+            if error is ImportCancelled || error is ImportError { throw error }
             throw ImportError.unreadable(name, reason: error.localizedDescription)
         }
         writer.finalize()   // its header write and close fail through `onWriteFailure` too

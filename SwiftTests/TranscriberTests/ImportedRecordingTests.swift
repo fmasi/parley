@@ -188,6 +188,16 @@ enum ImportFixtures {
         }
     }
 
+    @Test func aFileOfUnknownLengthIsStoppedAtTheLimit() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: ImportError.tooLong("a.mov", hours: nil)) {
+            try ImportedRecording.writeMono(source([tone, tone, tone]), to: dir.appendingPathComponent("o.wav"), sampleRate: 48_000,
+                                            name: "a.mov", token: ImportToken(), maxSamples: 2 * 4_800)
+        }
+        #expect(try ImportedRecording.writeMono(source([tone, tone]), to: dir.appendingPathComponent("p.wav"), sampleRate: 48_000,
+                                                name: "a.mov", token: ImportToken(), maxSamples: 2 * 4_800) == 2 * 4_800)
+    }
+
     @Test func noSamplesAtAllIsEmptyAudio() throws {
         let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
         #expect(throws: ImportError.emptyAudio("a.mov")) {

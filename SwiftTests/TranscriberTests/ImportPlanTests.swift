@@ -139,15 +139,21 @@ import Testing
     }
 
     @Test func onlyWhatTheDiskAndAWAVHoldIsImported() {
-        let maxHours = ImportLimits.maxSeconds(streamRate: 48_000) / 3600
-        #expect(abs(maxHours - 12.43) < 0.01)
+        // Three hours: an import is one run through the pipeline, its memory growing with the file.
+        #expect(ImportLimits.maxImportHours == 3)
+        #expect(ImportLimits.maxSeconds(streamRate: 48_000) == 3 * 3600)
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3 * 3600, mode: .singleStream, sourceRate: nil, freeBytes: .max) == nil)
+        #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3.5 * 3600, mode: .singleStream, sourceRate: nil, freeBytes: .max)
+                == .tooLong("a.mov", hours: 3.5))
+        // A WAV at a rate that holds less than three hours is the lower limit (a 384 kHz archive: 1.55 h).
+        #expect(abs(ImportLimits.maxSeconds(streamRate: 384_000) / 3600 - 1.554) < 0.01)
         #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 3600, mode: .singleStream, sourceRate: 44_100, freeBytes: .max) == nil)
         #expect(ImportLimits.refusal(fileName: "a.mov", seconds: 13 * 3600, mode: .singleStream, sourceRate: nil, freeBytes: .max)
                 == .tooLong("a.mov", hours: 13))
-        // An archive's streams are written at its own rate: 96 kHz halves what fits.
-        #expect(ImportLimits.refusal(fileName: "101500.m4a", seconds: 7 * 3600, mode: .parleyArchive, sourceRate: 96_000, freeBytes: .max)
-                == .tooLong("101500.m4a", hours: 7))
-        #expect(ImportLimits.refusal(fileName: "101500.m4a", seconds: 7 * 3600, mode: .singleStream, sourceRate: 96_000, freeBytes: .max) == nil)
+        // An archive's streams are written at its own rate: at 384 kHz two hours do not fit, written at 48 kHz they do.
+        #expect(ImportLimits.refusal(fileName: "101500.m4a", seconds: 2 * 3600, mode: .parleyArchive, sourceRate: 384_000, freeBytes: .max)
+                == .tooLong("101500.m4a", hours: 2))
+        #expect(ImportLimits.refusal(fileName: "101500.m4a", seconds: 2 * 3600, mode: .singleStream, sourceRate: 384_000, freeBytes: .max) == nil)
         // One hour: 345.6 MB of WAV, 115.2 MB of archive at most, 200 MB headroom.
         #expect(ImportLimits.bytesNeeded(seconds: 3600, streamRate: 48_000, streams: 1) == 345_600_000 + 115_200_000 + 200_000_000)
         #expect(ImportLimits.bytesNeeded(seconds: 3600, streamRate: 48_000, streams: 2) == 2 * 345_600_000 + 115_200_000 + 200_000_000)
@@ -162,7 +168,8 @@ import Testing
 
     @Test func everyRefusalNamesTheFile() {
         #expect(ImportError.tooLong("a.mov", hours: 13).localizedDescription.contains("13.0 hours long"))
-        #expect(ImportError.tooLong("a.mov", hours: 13).localizedDescription.contains("12.4 hours"))
+        #expect(ImportError.tooLong("a.mov", hours: 13).localizedDescription.contains("up to 3 hours"))
+        #expect(ImportError.tooLong("a.mov", hours: nil).localizedDescription.contains("up to 3 hours"))
         #expect(ImportError.notEnoughSpace("a.mov", neededMB: 660, freeMB: 12).localizedDescription.contains("Only 12 MB free"))
         for error in [ImportError.notFound("a.mov"), .noAudioTrack("a.mov"), .emptyAudio("a.mov"), .unreadable("a.mov", reason: "x"),
                       .tooLong("a.mov", hours: nil), .writeFailed("a.mov"), .notAnswering("a.mov"),

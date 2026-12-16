@@ -127,11 +127,20 @@ public enum ImportAvailability {
 /// format's 32-bit sizes: about 12.4 hours at 48 kHz) — written, it would be clamped and transcribed short — and no
 /// import onto a disk that cannot hold its streams and archive with a recording's headroom.
 public enum ImportLimits {
+    /// The longest file Parley imports, in hours (docs/parameters.md). An import goes through the pipeline as ONE run, and
+    /// its memory grows with the file (about 1 GB per hour of audio): past this a long file could take the Mac's memory.
+    /// Refused before any work starts when the file's length is known, and at the decode otherwise. A chunked import,
+    /// which would lift it, is a follow-up.
+    public static let maxImportHours: Double = 3
+
     /// The sample bytes one stream's WAV holds.
     static let streamCapacityBytes = Double(WavFileWriter.maxDataBytes)
 
-    /// The longest file whose streams fit, at the rate they are written (16-bit mono).
-    public static func maxSeconds(streamRate: Double) -> Double { streamCapacityBytes / (streamRate * 2) }
+    /// The longest file imported at `streamRate` (16-bit mono streams): `maxImportHours`, or less when a WAV of that rate
+    /// holds less.
+    public static func maxSeconds(streamRate: Double) -> Double {
+        min(maxImportHours * 3600, streamCapacityBytes / (streamRate * 2))
+    }
 
     /// The bytes an import of `seconds` writes: its WAV streams (16-bit mono at `streamRate`) and an archive of at most
     /// 256 kbit/s, plus `DiskSpaceCheck`'s headroom.
@@ -170,7 +179,7 @@ public enum ImportError: LocalizedError, Equatable {
     case notAnswering(String)
 
     /// The longest file Parley transcribes, in hours (single stream, 48 kHz).
-    public static var maxHours: Double { ImportLimits.maxSeconds(streamRate: Double(ImportedRecording.singleStreamRate)) / 3600 }
+    public static var maxHours: Double { ImportLimits.maxImportHours }
 
     /// A split's failure, said about the user's file.
     init(_ error: AudioSourceResolverError, name: String) {
@@ -182,7 +191,7 @@ public enum ImportError: LocalizedError, Equatable {
     }
 
     public var errorDescription: String? {
-        let most = String(format: "%.1f", Self.maxHours)
+        let most = String(format: "%g", Self.maxHours)
         switch self {
         case .notFound(let name): return "“\(name)” could not be found."
         case .unreadable(let name, let reason): return "“\(name)” could not be read as audio or video (\(reason))."
