@@ -130,7 +130,7 @@ import Testing
     @Test func theHeaderSaysWhoWhenHowLongAndWhatIsHidden() throws {
         let shown = MeetingDetailPresentation.make(try content(), indexed: nil, locale: gb, timeZone: utc)
         #expect(shown.title == "weekly")
-        #expect(shown.date == "Wednesday 16 December 2026 at 14:22")
+        #expect(shown.date == "Wednesday, 16 December 2026 at 14:22")
         #expect(shown.duration == "under 1 min")
         #expect(shown.people == "Ana, Marc")
         #expect(shown.hiddenLines == "1 line hidden: echo, noise, repeats")

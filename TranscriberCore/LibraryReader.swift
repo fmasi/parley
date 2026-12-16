@@ -134,7 +134,7 @@ public struct LibraryReader: MeetingLibraryReading {
 
     public func close() async { await connection.close() }
 
-    private func read<T: Sendable>(_ work: @escaping @Sendable (LibraryDatabase) throws -> T) async throws -> T {
+    func read<T: Sendable>(_ work: @escaping @Sendable (LibraryDatabase) throws -> T) async throws -> T {
         do {
             return try await connection.perform(work)
         } catch let error as MeetingLibraryError {

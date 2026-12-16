@@ -1,0 +1,363 @@
+import Foundation
+import Observation
+
+/// Plays a meeting's audio for the Meetings window: the app's `LibraryPlayer` (AVQueuePlayer); tests use a fake.
+@MainActor public protocol LibraryAudioPlaying: AnyObject {
+    /// Plays `items` in order, from each one's offset, replacing whatever was playing.
+    func play(_ items: [LibraryPlayback.Item])
+    func stop()
+}
+
+/// What the detail pane shows.
+public enum LibraryDetailState: Equatable {
+    case none
+    case loading(MeetingKey)
+    case loaded(MeetingDetailPresentation, MeetingDetailContent)
+    /// Why the selected meeting is not shown (the folder does not answer, the file is gone, …).
+    case message(MeetingKey, String)
+}
+
+/// The Meetings window's state (#152, spec §4.5): the list and the search from the index, the selected meeting from
+/// disk, playback, and what the window says about the index and the folder. Every decision is here or in
+/// `LibraryWindowState`, tested against fakes; the views only draw it.
+///
+/// - The main actor never waits on the index or the folder: every read is an `await` on a reader that runs on its own
+///   queue (`LibraryReader`, `MeetingDetailReader`), bounded where it touches the folder.
+/// - While Parley records or transcribes (`setActivity`), the index does not update: the window still shows the last
+///   index and says it is paused; playback stops and stays off.
+/// - Read-only: the model asks the index to look at a folder again (`Sources.reconcile`) and never writes anything.
+@MainActor @Observable public final class LibraryModel {
+    /// Rows read from the index at a time.
+    nonisolated public static let pageSize = 100
+    /// Meetings a search lists; a full page says there may be more.
+    nonisolated public static let searchLimit = 50
+    nonisolated public static let hitsPerMeeting = 3
+    /// The pause in typing before a search runs.
+    nonisolated public static let searchDelay: Duration = .milliseconds(150)
+    /// While the index is being built and the window is open, how often it reads the index's progress again. Only then:
+    /// no timer runs while the window is closed, Parley records, or the index is current.
+    nonisolated public static let buildingRefresh: Duration = .seconds(1)
+
+    /// What the model reads and asks, injected.
+    public struct Sources {
+        public let library: any LibraryWindowReading
+        public let details: any MeetingDetailReading
+        public let player: any LibraryAudioPlaying
+        /// Asks the index to look at a folder again (`LibraryIndexCoordinator.request`): it runs once Parley is idle.
+        public let reconcile: @MainActor (LibraryReconcile.Scope) -> Void
+        /// Returns once no index pass is running (`LibraryIndexCoordinator.settled`).
+        public let settled: @Sendable () async -> Void
+        public let sleep: @Sendable (Duration) async throws -> Void
+
+        public init(library: any LibraryWindowReading, details: any MeetingDetailReading, player: any LibraryAudioPlaying,
+                    reconcile: @escaping @MainActor (LibraryReconcile.Scope) -> Void, settled: @escaping @Sendable () async -> Void,
+                    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+            self.library = library
+            self.details = details
+            self.player = player
+            self.reconcile = reconcile
+            self.settled = settled
+            self.sleep = sleep
+        }
+    }
+
+    @ObservationIgnored private let sources: Sources
+    @ObservationIgnored private let locale: Locale
+    @ObservationIgnored private let timeZone: TimeZone
+
+    public private(set) var root: URL?
+    public private(set) var status: LibraryStatus?
+    public private(set) var statusError: MeetingLibraryError?
+    public private(set) var pause: LibraryPause?
+    /// When the recording in progress started (the "Recording now" row); nil when Parley is not recording.
+    public private(set) var recordingSince: Date?
+    public private(set) var probe: LibraryRootProbe?
+    public private(set) var rows: [MeetingListing] = []
+    /// Meetings in the index (the list's total, before paging).
+    public private(set) var total = 0
+    public private(set) var query = ""
+    public private(set) var search: LibrarySearchPhase = .idle
+    public private(set) var failures: [LibraryFailure] = []
+    public private(set) var skippedFiles: [LibrarySkippedFile] = []
+    public private(set) var selection: LibrarySelection?
+    public private(set) var detail: LibraryDetailState = .none
+    public private(set) var isPlaying = false
+    public private(set) var playbackMessage: String?
+
+    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var loadingMore = false
+    @ObservationIgnored private var searchGeneration = 0
+    @ObservationIgnored private var detailGeneration = 0
+    /// Waits for the index pass the window asked for, then reads the index again.
+    @ObservationIgnored var followTask: Task<Void, Never>?
+    /// The debounced search being typed.
+    @ObservationIgnored var pendingSearch: Task<Void, Never>?
+    /// The next read of the index's progress during a build.
+    @ObservationIgnored var buildingTask: Task<Void, Never>?
+
+    public init(sources: Sources, locale: Locale = .current, timeZone: TimeZone = .current) {
+        self.sources = sources
+        self.locale = locale
+        self.timeZone = timeZone
+    }
+
+    // MARK: - What the window shows
+
+    public var listContent: LibraryListContent {
+        LibraryWindowState.listContent(status: status, error: statusError, pause: pause, probe: probe, rows: rows, query: query,
+                                       search: search, failures: failures.count, locale: locale)
+    }
+
+    public var banners: [LibraryBanner] {
+        LibraryWindowState.banners(status: status, pause: pause, probe: probe, rootPath: root.map { abbreviatedDisplayPath($0.path) } ?? "",
+                                   failures: failures.count, skipped: skippedFiles.count)
+    }
+
+    public var footer: String { LibraryWindowState.footer(status: status, error: statusError, pause: pause) }
+
+    public var problems: [LibraryProblem] { LibraryWindowState.problems(failures: failures, skipped: skippedFiles) }
+
+    public func playDecision(audio: RecordingAudioAvailability) -> LibraryPlayback.Decision {
+        LibraryPlayback.decision(isIdle: pause == nil, audio: audio)
+    }
+
+    public func rowDate(_ listing: MeetingListing) -> String { LibraryWindowText.rowDate(listing.startedAt, locale: locale, timeZone: timeZone) }
+    public func lastReadBody(_ lastRead: Date?) -> String {
+        LibraryWindowText.folderNotAnsweringBody(lastRead: lastRead, locale: locale, timeZone: timeZone)
+    }
+
+    // MARK: - Opening
+
+    /// The window opened over the recordings folder `root`: the last index is shown at once, a full reconcile is asked
+    /// for (it runs once Parley is idle), and the index is read again when it is done.
+    public func open(root: URL) async {
+        isOpen = true
+        self.root = root
+        sources.reconcile(.all)
+        probe = await sources.details.probe(root: root)
+        await refresh()
+        follow()
+    }
+
+    /// [Try Again]: the folder and the index, asked again.
+    public func tryAgain() async {
+        guard let root else { return }
+        sources.reconcile(.all)
+        probe = await sources.details.probe(root: root)
+        await refresh()
+        follow()
+    }
+
+    /// The window was closed: nothing follows the index any more, playback stops.
+    public func close() {
+        isOpen = false
+        followTask?.cancel()
+        pendingSearch?.cancel()
+        buildingTask?.cancel()
+        followTask = nil
+        pendingSearch = nil
+        buildingTask = nil
+        stopPlayback()
+    }
+
+    /// The window came back to the front (a rename dialog may have changed the selected meeting): its folder is queued,
+    /// and the list and the meeting are read again.
+    public func windowBecameKey() async {
+        if let key = selection?.key { sources.reconcile(.days([key.day])) }
+        await refresh()
+        await loadDetail()
+        follow()
+    }
+
+    private func follow() {
+        followTask?.cancel()
+        let settled = sources.settled
+        followTask = Task { [weak self] in
+            await settled()
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
+    }
+
+    // MARK: - Reading the index
+
+    /// Reads the index's state, its failures and the rows paged in so far, and runs the search again if there is one.
+    public func refresh() async {
+        guard root != nil else { return }
+        do {
+            status = try await sources.library.status()
+            statusError = nil
+        } catch {
+            status = nil
+            statusError = error as? MeetingLibraryError ?? .indexUnreadable
+        }
+        failures = (try? await sources.library.failures()) ?? []
+        skippedFiles = (try? await sources.library.skipped()) ?? []
+        if let page = try? await sources.library.list(MeetingListRequest(limit: max(Self.pageSize, rows.count), offset: 0)) {
+            rows = page.meetings
+            total = page.total
+        } else {
+            rows = []
+            total = 0
+        }
+        if let selected = selection, let followed = LibraryWindowState.follow(selected.key, among: rows.map(\.key)),
+           followed != selected.key {
+            selection = LibrarySelection(key: followed)
+            await loadDetail()
+        }
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            searchGeneration += 1
+            await runSearch(searchGeneration)
+        }
+        scheduleBuildingRefresh()
+    }
+
+    /// The next page of rows, when there is one.
+    public func loadMore() async {
+        guard !loadingMore, rows.count < total else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        guard let page = try? await sources.library.list(MeetingListRequest(limit: Self.pageSize, offset: rows.count)) else { return }
+        let known = Set(rows.map(\.key))
+        rows += page.meetings.filter { !known.contains($0.key) }
+        total = page.total
+    }
+
+    /// During a build, while the window is open and Parley idle: the index's progress, read again in a moment.
+    private func scheduleBuildingRefresh() {
+        guard isOpen, pause == nil, status?.state == .building, buildingTask == nil else { return }
+        let sleep = sources.sleep
+        buildingTask = Task { [weak self] in
+            do { try await sleep(Self.buildingRefresh) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.buildingTask = nil
+            await self.refresh()
+        }
+    }
+
+    // MARK: - Search
+
+    /// The search field changed: the search runs after a pause in typing, the word being typed read as a prefix. Results
+    /// that come back for an older query are dropped.
+    public func setQuery(_ text: String) {
+        query = text
+        pendingSearch?.cancel()
+        searchGeneration += 1
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            pendingSearch = nil
+            search = .idle
+            return
+        }
+        if case .done = search {} else { search = .running }
+        let generation = searchGeneration, sleep = sources.sleep
+        pendingSearch = Task { [weak self] in
+            do { try await sleep(Self.searchDelay) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.runSearch(generation)
+        }
+    }
+
+    private func runSearch(_ generation: Int) async {
+        guard generation == searchGeneration else { return }
+        let request = MeetingSearchRequest(query: query, limit: Self.searchLimit, hitsPerMeeting: Self.hitsPerMeeting,
+                                           prefixLastWord: true)
+        let phase: LibrarySearchPhase
+        do {
+            phase = .done(try await sources.library.search(request))
+        } catch {
+            phase = .failed(error as? MeetingLibraryError ?? .indexUnreadable)
+        }
+        guard generation == searchGeneration else { return }
+        search = phase
+    }
+
+    // MARK: - Selection and the detail
+
+    /// Shows `key`, read from disk. From a search hit: `line` is scrolled to and `highlights` marked in it.
+    public func select(_ key: MeetingKey, line: Int? = nil, highlights: [Range<Int>] = []) async {
+        selection = LibrarySelection(key: key, line: line, highlights: highlights)
+        await loadDetail()
+    }
+
+    /// The selected meeting, read from disk (bounded, off the main thread) and compared with what the index holds: a
+    /// file the index has not read yet is said, and its folder queued. Only the latest selection is shown.
+    private func loadDetail() async {
+        guard let root, let key = selection?.key else {
+            detail = .none
+            return
+        }
+        detailGeneration += 1
+        let generation = detailGeneration
+        detail = .loading(key)
+        let loaded = await sources.details.load(key, in: root)
+        let indexed = try? await sources.library.meeting(key)
+        guard generation == detailGeneration else { return }
+        switch loaded {
+        case .loaded(let content):
+            let shown = MeetingDetailPresentation.make(content, indexed: indexed, locale: locale, timeZone: timeZone)
+            detail = .loaded(shown, content)
+            if shown.changedSinceRead { sources.reconcile(.days([key.day])) }
+        case .gone:
+            detail = .message(key, LibraryWindowText.detailGone)
+        case .notAnswering:
+            detail = .message(key, LibraryWindowText.detailNotAnswering)
+        case .unreadable(let reason):
+            detail = .message(key, LibraryWindowText.detailUnreadable(reason))
+        case .changing:
+            detail = .message(key, LibraryWindowText.detailChanging)
+        }
+    }
+
+    // MARK: - Parley's activity and playback
+
+    /// Parley's phase: not idle, the index is paused (said in the footer) and playback stops and stays off.
+    public func setActivity(_ phase: AppState.Phase) {
+        let next = LibraryPause(phase)
+        if case .recording(let since) = phase { recordingSince = since } else { recordingSince = nil }
+        let resumed = pause != nil && next == nil
+        pause = next
+        if next != nil {
+            stopPlayback()
+            buildingTask?.cancel()
+            buildingTask = nil
+        } else if resumed, isOpen {
+            // The return to idle reconciles everything (the coordinator does); the window reads the index once it has.
+            sources.reconcile(.all)
+            follow()
+        }
+    }
+
+    /// Plays the meeting from `start` seconds: refused while Parley is not idle, and checked again once the plan is made
+    /// (a recording may have started meanwhile).
+    public func play(from start: TimeInterval, timeline: LibraryPlaybackTimeline, audio: RecordingAudioAvailability) async {
+        playbackMessage = nil
+        if case .disabled(let why) = playDecision(audio: audio) {
+            playbackMessage = why
+            return
+        }
+        let plan = await sources.details.playbackPlan(from: start, timeline: timeline)
+        guard pause == nil else {
+            playbackMessage = LibraryWindowText.playOffWhileRecording
+            return
+        }
+        switch plan {
+        case .items(let items):
+            sources.player.play(items)
+            isPlaying = true
+        case .nothingHere:
+            playbackMessage = LibraryWindowText.noAudioHere
+        case .notAnswering:
+            playbackMessage = LibraryWindowText.audioNotAnswering
+        }
+    }
+
+    public func stopPlayback() {
+        sources.player.stop()
+        isPlaying = false
+    }
+
+    /// The player reached the end of what it was given.
+    public func playbackEnded() {
+        isPlaying = false
+    }
+}

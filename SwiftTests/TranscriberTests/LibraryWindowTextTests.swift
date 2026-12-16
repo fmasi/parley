@@ -125,9 +125,9 @@ import Testing
         let date = Date(timeIntervalSince1970: 1_797_430_920)   // Wed 16 Dec 2026, 14:22 UTC
         #expect(T.monthTitle(day: "2026-12-16", locale: gb) == "December 2026")
         #expect(T.monthTitle(day: "not-a-day", locale: gb) == "not-a-day")
-        #expect(T.rowDate(date, locale: gb, timeZone: utc) == "Wed 16 Dec 2026 · 14:22")
+        #expect(T.rowDate(date, locale: gb, timeZone: utc) == "Wed, 16 Dec 2026 · 14:22")
         #expect(T.rowDate(nil, locale: gb, timeZone: utc) == "Date unknown")
-        #expect(T.detailDate(date, locale: gb, timeZone: utc) == "Wednesday 16 December 2026 at 14:22")
+        #expect(T.detailDate(date, locale: gb, timeZone: utc) == "Wednesday, 16 December 2026 at 14:22")
         #expect(T.lineTime(754) == "12:34")
         #expect(T.lineTime(3_723) == "1:02:03")
         #expect(T.lineTime(-3) == "00:00")

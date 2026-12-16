@@ -11,7 +11,7 @@ import Testing
 
     // MARK: - Harness
 
-    private final class Harness {
+    @MainActor private final class Harness {
         let library = FakeWindowLibrary()
         let details = FakeDetails()
         let player = FakePlayer()
@@ -31,16 +31,16 @@ import Testing
         }
     }
 
-    private static func listing(_ raw: String, title: String = "weekly") -> MeetingListing {
+    private nonisolated static func listing(_ raw: String, title: String = "weekly") -> MeetingListing {
         MeetingListing(key: MeetingKey(rawValue: raw)!, title: title, startedAt: nil, durationSeconds: 60, people: [],
                        hasSummary: false, lineCount: 2)
     }
 
-    private static func meetings(_ count: Int) -> [MeetingListing] {
+    private nonisolated static func meetings(_ count: Int) -> [MeetingListing] {
         (0..<count).map { listing(String(format: "2026-12-16/%06d", 235959 - $0)) }
     }
 
-    private static func status(_ state: LibraryStatus.State = .current, meetings: Int) -> LibraryStatus {
+    private nonisolated static func status(_ state: LibraryStatus.State = .current, meetings: Int) -> LibraryStatus {
         LibraryStatus(state: state, meetings: meetings, onDisk: meetings, newestMeetingAt: nil, checkedAt: nil,
                       unreadRecordings: 0, searchAvailable: true)
     }
@@ -94,6 +94,7 @@ import Testing
         h.library.meetings = Self.meetings(3)
         h.library.currentStatus = Self.status(meetings: 3)
         await h.model.open(root: Self.root)
+        await h.model.followTask?.value
         h.model.setQuery("b")
         h.model.setQuery("bu")
         h.model.setQuery("bud")
@@ -116,6 +117,7 @@ import Testing
             [MeetingSearchResult(meeting: Self.listing("2026-12-16/140000-\(request.query)"), matchedIn: [.title], hits: [], summaryExcerpt: nil)]
         }
         await h.model.open(root: Self.root)
+        await h.model.followTask?.value
         h.model.setQuery("old")
         await eventually { h.library.searchRequests.count == 1 }
         let older = h.model.pendingSearch
