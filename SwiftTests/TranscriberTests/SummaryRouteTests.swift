@@ -161,7 +161,8 @@ import Testing
         var config = Config(summary: Self.endpointBlock)
         config.summaryModel = .off
         let outcome = await MeetingSummarizer.summarizeIfConfigured(
-            transcriptPath: URL(fileURLWithPath: "/nonexistent/route-off.json"), config: config)
+            transcriptPath: URL(fileURLWithPath: "/nonexistent/route-off.json"), config: config,
+            keychain: FakeKeychainStore())
         #expect(outcome == .skipped)
     }
 }
