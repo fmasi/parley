@@ -60,7 +60,7 @@ public final class ModelDownloadGate: Sendable {
 
     /// Runs `body` inside a download scope and hands it the proof (`DownloadScope`).
     public func withScope<T>(_ body: (DownloadScope) async throws -> T) async rethrows -> T {
-        try await body(DownloadScope())
+        try await allowing { try await body(DownloadScope()) }
     }
 
     public func allowing<T>(_ body: () async throws -> T) async rethrows -> T {

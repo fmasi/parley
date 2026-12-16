@@ -5,6 +5,7 @@ import Foundation
 /// hold no download state of their own. An event that does not fit the current state is ignored.
 public enum ModelInstallState: Equatable, Sendable {
     /// Which step failed, so Retry repeats that step.
+    /// `redownload`: a re-download of a ready model failed. It is staged, so the old model is still in place.
     public enum Stage: Equatable, Sendable { case download, prepare, redownload }
 
     public enum Event: Equatable, Sendable {
@@ -25,6 +26,7 @@ public enum ModelInstallState: Equatable, Sendable {
 
     case absent
     case downloading(fraction: Double?)
+    /// A ready model being downloaded again (#349). Staged (`ModelRedownload`): the old one keeps working.
     case redownloading(fraction: Double?)
     /// The one-time Core ML / Neural Engine compile, paid in Setup rather than in the first meeting.
     case preparing
@@ -35,7 +37,7 @@ public enum ModelInstallState: Equatable, Sendable {
     public func reduced(by event: Event) -> ModelInstallState {
         switch (self, event) {
         // A scan or a disk check only touches an idle row.
-        case (.downloading, .discovered), (.preparing, .discovered):
+        case (.downloading, .discovered), (.redownloading, .discovered), (.preparing, .discovered):
             return self
         case (_, .discovered(let installed)):
             return installed ? .ready : .absent
@@ -45,12 +47,21 @@ public enum ModelInstallState: Equatable, Sendable {
         case (.blocked, .diskEnough):
             return .absent
 
-        case (.absent, .downloadStarted), (.ready, .downloadStarted), (.failed, .downloadStarted):
+        case (.ready, .downloadStarted), (.failed(_, .redownload), .downloadStarted):
+            return .redownloading(fraction: nil)
+        case (.absent, .downloadStarted), (.failed, .downloadStarted):
             return .downloading(fraction: nil)
         case (.downloading(let current), .progress(let reported)):
             return .downloading(fraction: Self.merge(current, reported))
-        case (.downloading, .downloadFinished):
+        case (.redownloading(let current), .progress(let reported)):
+            return .redownloading(fraction: Self.merge(current, reported))
+        case (.downloading, .downloadFinished), (.redownloading, .downloadFinished):
             return .preparing
+        case (.redownloading, .failed(let reason)):
+            return .failed(reason: reason, stage: .redownload)
+        case (.redownloading, .cancelled):
+            // Staged: the swap never happened, the old model is still in place.
+            return .ready
         case (.downloading, .failed(let reason)):
             return .failed(reason: reason, stage: .download)
         case (.downloading, .cancelled):
@@ -69,6 +80,8 @@ public enum ModelInstallState: Equatable, Sendable {
             return .downloading(fraction: nil)
         case (.failed(_, .prepare), .retry):
             return .preparing
+        case (.failed(_, .redownload), .retry):
+            return .redownloading(fraction: nil)
 
         case (.ready, .deleted), (.failed, .deleted), (.blocked, .deleted):
             return .absent

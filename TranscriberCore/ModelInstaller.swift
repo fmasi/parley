@@ -9,8 +9,10 @@ public protocol ModelInstaller: Sendable {
     func isInstalled() async -> Bool
     /// Bytes Delete would free.
     func sizeOnDisk() async -> Int64
-    /// Fetches what is missing, staged where the model is replaced, inside
-    /// `FluidAudioRuntime.allowingDownloads`. `progress` gets the overall fraction, or nil when unknown.
+    /// Fetches what is missing, or with `replacing` every part again (#349: an update, or a model that
+    /// failed verification), staged where a model is replaced. Every part runs inside a download scope
+    /// (`ModelDownloadGate.withScope`, #351): a part needs the `DownloadScope` only the gate makes.
+    /// `progress` gets the overall fraction, or nil when unknown.
     func download(replacing: Bool, progress: @escaping @Sendable (Double?) -> Void) async throws
     /// Runs the model once, so the Core ML / Neural Engine compile is paid here, not in the first meeting.
     func prepare() async throws
@@ -103,7 +105,7 @@ public struct PartedModelInstaller: ModelInstaller {
         let weights = WeightedProgress(weights: parts.map(\.bytes))
         for (index, part) in parts.enumerated() {
             try Task.checkCancellation()
-            guard !part.isInstalled() else { continue }
+            guard replacing || !part.isInstalled() else { continue }
             try await gate.withScope { scope in
                 try await part.download(scope) { fraction in progress(weights.overall(part: index, fraction: fraction)) }
             }
@@ -122,6 +124,10 @@ public struct PartedModelInstaller: ModelInstaller {
         let fm = FileManager.default
         for folder in ownedFolders where fm.fileExists(atPath: folder.path) {
             try fm.removeItem(at: folder)
+        }
+        // So the manifest never vouches for a model that is no longer on disk.
+        for repo in manifestRepos {
+            try await manifests.removeManifest(for: repo)
         }
     }
 
