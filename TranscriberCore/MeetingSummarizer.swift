@@ -290,7 +290,10 @@ public enum MeetingSummarizer {
     /// - one whose label is a name the user also gave to a speaker that is not an echo voice. Those
     ///   lines cannot be told apart from that person's, and taking the name off all of them would
     ///   remove someone who attended.
-    private static func promptSpeaker(_ speaker: String, source: String, echo: EchoNotice.Findings) -> String {
+    ///
+    /// Internal, not private: `MeetingRecord` shows a line under the speaker it reaches the model under (#152), by
+    /// calling this — one rule.
+    static func promptSpeaker(_ speaker: String, source: String, echo: EchoNotice.Findings) -> String {
         guard let voice = echo.voice(forRow: speaker), voice.track == source,
               !echo.names.contains(where: { $0.value == speaker && echo.voice(forRow: $0.key) == nil })
         else { return speaker }
@@ -359,8 +362,9 @@ public enum MeetingSummarizer {
         return Date()
     }
 
-    /// Parse an ISO8601 timestamp, tolerating both fractional-second and plain forms.
-    private static func parseISODate(_ raw: String) -> Date? {
+    /// Parse an ISO8601 timestamp, tolerating both fractional-second and plain forms. Internal: `MeetingRecord` reads
+    /// `recorded_at` with it.
+    static func parseISODate(_ raw: String) -> Date? {
         let withFractional = ISO8601DateFormatter()
         withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = withFractional.date(from: raw) { return d }
