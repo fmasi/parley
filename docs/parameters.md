@@ -27,6 +27,12 @@ All parameters are set in `~/Library/Application Support/Parley/config.json` usi
 | Output format | `output_format` | `"txt"` | Transcript file format. Values: `"txt"`, `"json"`, `"srt"`. |
 | VAD speech threshold | `vad_speech_threshold` | `0.5` | Minimum VAD probability (0–1) to classify a frame as speech. Higher values are stricter and discard more uncertain frames. Applies to `VadSpeechMap` quality filtering in speaker assignment. |
 
+Fixed, not configurable via `config.json` (set in `FluidAudioEngine.makeAsrConfig`, snapshotted by `GoldenConfigTests`): FluidAudio's `ASRConfig` defaults, with the two long-form seam values named in `seamOverrides` (gotcha 103).
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `resamplerQuality` | `.balanced` (FluidAudio's default since 0.18.4) | The resampler that brings Parley's 48 kHz chunks to the model's 16 kHz. Up to FluidAudio 0.18.3 a file over 30 s went through `.fast` (aliasing above 6 kHz). AMI ES2004a at 48 kHz, M5 Pro under load, 2026-12-16: `.fast` WER 15.64%, 14.6–15.0 s; `.balanced` 15.37%, 22.8–23.0 s; `.best` 15.33%. Kept for accuracy, at about 8 s more per 17.5 min of audio; `.fast` is the one-line way back (gotcha 107). |
+
 ---
 
 ## Echo Deduplication
@@ -112,7 +118,7 @@ Diarization is performed by `FluidAudioDiarizer` (pyannote segmentation + WeSpea
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `diarization_exclude_overlap` | bool | `true` | Exclude overlapped speech when computing speaker embeddings. **Do not set this to `false`.** Including overlap makes each embedding a blend of the voices present, so they all converge and every speaker collapses into one cluster. Measured on AMI ES2004a (4-speaker reference meeting): `false` → **1 speaker**, `true` → **4 speakers**. The app logs a warning if you set it explicitly to `false`. |
+| `diarization_exclude_overlap` | bool | `true` | Exclude overlapped speech when computing speaker embeddings. **Do not set this to `false`.** Including overlap makes each embedding a blend of the voices present, so they all converge and every speaker collapses into one cluster. Measured on AMI ES2004a (4-speaker reference meeting): `false` → **1 speaker**, `true` → **4 speakers**. (That was before FluidAudio 0.16 fixed its inverted threshold. Since FluidAudio 0.18.7 fixed VBx, that file no longer separates the two settings at any cut (gotcha 107). Keep it `true`: it is pyannote's and FluidAudio's default, and other audio has not been measured.) The app logs a warning if you set it explicitly to `false`. |
 | `diarization_compute_units` | string | `"all"` | Where the diarizer's segmentation, embedding and PLDA models run. `"all"` lets Core ML choose: on Apple silicon the GPU, the fastest and the largest footprint. `"neural_engine"` gave identical speakers at about half the diarizer's memory (30-min chunk, whole pipeline, M5 Pro: peak footprint 1.41 → 0.88 GB, 35 → 38 s); `"cpu_only"` about the Neural Engine's memory at twice its diarizer time (three times the GPU's). An unknown value reads as `"all"`, with a warning in the log. Applies to recording, crash recovery, the CLI and Re-detect. A trade-off to measure per Mac (the M1 Air's Neural Engine is older): no Settings UI. |
 | `diarization_clustering_threshold` | float | `0.6` (FluidAudio) | Euclidean distance threshold for unit-normalized embeddings. **Lower** = stricter = more speakers kept apart; **higher** = more merging. Before FluidAudio 0.16 the library applied it inverted (the default 0.6 cut at an effective 0.894); since 0.16 it is applied as documented, so the same number now splits more. FluidAudio 0.16 also assigns embeddings with `constrainedAssignment` (default on). |
 | `diarization_max_speakers` | int | unset | Upper bound on speakers per stream, passed to VBx. Leave unset unless the true count is known. A value of `0` or `1` will collapse every speaker into one. In practice this behaves as a **target**, not a ceiling: on a file whose unbounded default yields 1 speaker, values of 2/3/4 yield exactly 2/3/4. This is the knob the rename dialog's per-channel speaker count writes to. |

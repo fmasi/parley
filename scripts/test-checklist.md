@@ -1755,3 +1755,17 @@ Activity Monitor's Memory column on Parley open, and `log stream --predicate 'su
 - [ ] **RA-05 Cancel mid-analysis.** Start a Re-detect, press the row's Cancel during "Detecting
       speakers…", then close the dialog. PASS: nothing rewritten, and the log ends with the
       analysis released (or never kept), not "kept for the dialog" after the close.
+
+## FluidAudio 0.18.7 (gotcha 107) — added 2026-12-16
+
+- [ ] **FA-01 No download after the update.** Install over a 0.18.3 build with models cached. PASS: no
+      Setup window at launch, `ls -la ~/Library/Application\ Support/FluidAudio/Models/*/` dates
+      unchanged after a recording, and the diarizer's `.fluidaudio-revision` still reads `df2625ac…`.
+- [ ] **FA-02 A real call, both sides.** Record a 10+ minute call with two or more remote speakers.
+      PASS: the transcript looks as complete as before (no missing stretch at chunk ends), remote
+      speakers are separated as usual. Note the "FluidAudio complete: … in Ns" line per chunk: up to
+      about half again 0.18.3's time is expected (the 48 kHz resampler is slower now); more is a finding,
+      above all on the M1 Air.
+- [ ] **FA-03 Re-detect.** On that recording, Re-detect "Other side" at its count, then one more.
+      PASS: both re-detects finish (no "prepared with different settings" error) and the second is
+      the fast clustering-only pass.
