@@ -267,7 +267,8 @@ import Foundation
             ("empty", json([])),
             ("named people", json([line("Ana", "remote", "the plan", at: 0, for: 3), line("Marc", "local", "agreed", at: 4),
                                    line("Local Speaker 1", "local", "me too", at: 7), line("Ana", "remote", "good", at: 10, for: 1.5)],
-                                  ["capture_provenance": provenance, "language": "en", "dual_stream": true])),
+                                  ["capture_provenance": provenance, "language": "en", "dual_stream": true,
+                                   "recorded_at": "2026-01-05T09:58:30Z"])),
             ("capture compromised", json([line("Ana", "", "hi", at: 0)], ["capture_provenance": [
                 "quality_anomaly_count": 2, "remote_coverage": ["status": "compromised"]]])),
             ("older transcript", ["metadata": ["language": "de", "audio_paths": ["/r/2026-01-05/100000-weekly.m4a", "/r/gone.m4a"]],
@@ -328,7 +329,22 @@ import Foundation
         }.joined(separator: "\n")
         let recorded: [Int: String] = [
             1: """
-            PENDING
+            single stream: [0:Alice,1:Bob,2:Alice] [Alice+@4.0,Bob+@2.0] hidden=0 duration=8.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
+            flags: [0:Alice,5:Bob] [Alice+@2.0,Bob+@2.0] hidden=4 duration=12.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
+            untimed: [0:Alice] [Alice+@2.0] hidden=3 duration=6.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
+            echo voice: [0:Remote Speaker 1,2:Local Speaker 1,3:Local Unknown] [Remote Speaker 1-remote@4.0,Local Speaker 1-local@3.0] hidden=1 duration=12.0 start=1767607200.0 language=nil quality=It looks like part of the other side's voice came through your microphone, and 1 line is marked as echo (headphones avoid this); capture quality not recorded audio=not_listed: disclosure=nil
+            echo voice and unknowns: [0:Remote Speaker 1,2:Local Speaker 1,3:Local Unknown,4:Local Unknown,5:Remote Unknown] [Remote Speaker 1-remote@4.0,Local Speaker 1-local@3.0] hidden=1 duration=25.0 start=1767607200.0 language=nil quality=It looks like part of the other side's voice came through your microphone, and 1 line is marked as echo (headphones avoid this); capture quality not recorded audio=not_listed: disclosure=nil
+            renamed echo voice: [0:Remote Speaker 1,2:Local Speaker 1,3:Local Unknown] [Remote Speaker 1-remote@4.0,Local Speaker 1-local@3.0] hidden=1 duration=12.0 start=1767607200.0 language=nil quality=It looks like part of the other side's voice came through your microphone, and 1 line is marked as echo (headphones avoid this); capture quality not recorded audio=not_listed: disclosure=nil
+            echo voice named like a person: [0:Remote Speaker 1,2:Robin,3:Robin] [Remote Speaker 1-remote@4.0,Robin+local@6.0] hidden=1 duration=12.0 start=1767607200.0 language=nil quality=It looks like part of the other side's voice came through your microphone, and 1 line is marked as echo (headphones avoid this); capture quality not recorded audio=not_listed: disclosure=nil
+            echo voice on the other channel: [0:Remote Speaker 1,2:Local Speaker 1,3:Local Unknown,4:Local Speaker 2] [Remote Speaker 1-remote@4.0,Local Speaker 1-local@3.0,Local Speaker 2-remote@2.0] hidden=1 duration=22.0 start=1767607200.0 language=nil quality=It looks like part of the other side's voice came through your microphone, and 1 line is marked as echo (headphones avoid this); capture quality not recorded audio=not_listed: disclosure=nil
+            kept cluster: [0:Remote Speaker 1,2:Local Speaker 1,3:Local Speaker 2] [Remote Speaker 1-remote@4.0,Local Speaker 1-local@3.0,Local Speaker 2-local@3.0] hidden=1 duration=12.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
+            unknowns only: [0:Unknown,1:,2:] [] hidden=0 duration=5.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
+            nothing visible: [] [] hidden=1 duration=2.0 start=1767607200.0 language=nil quality=No speech was transcribed; capture quality not recorded audio=not_listed: disclosure=nil
+            empty: [] [] hidden=0 duration=0.0 start=1767607200.0 language=nil quality=No speech was transcribed; capture quality not recorded audio=not_listed: disclosure=nil
+            named people: [0:Ana,1:Marc,2:Local Speaker 1,3:Ana] [Ana+remote@4.5,Marc+local@2.0,Local Speaker 1-local@2.0] hidden=0 duration=11.5 start=1767607110.0 language=en quality=nil audio=not_listed: disclosure=nil
+            capture compromised: [0:Ana] [Ana+@2.0] hidden=0 duration=2.0 start=1767607200.0 language=nil quality=Remote audio partly captured; 2 capture anomalies recorded; audio may be affected audio=not_listed: disclosure=nil
+            older transcript: [0:Ana,1:Bo] [Ana+@2.0,Bo+@2.0] hidden=0 duration=5.0 start=1767607200.0 language=de quality=Capture quality not recorded audio=missing_part: disclosure=nil
+            audio removed: [0:Ana] [Ana+@2.0] hidden=0 duration=2.0 start=1767607200.0 language=nil quality=nil audio=removed_all: disclosure={"summary_generated":true,"transcript_transmitted":true,"transcript_transmitted_to":["remote (example.com)"]}
             """,
         ]
         #expect(snapshot == recorded[MeetingRecord.rulesVersion],

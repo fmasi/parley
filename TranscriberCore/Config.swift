@@ -25,7 +25,20 @@ public enum AgentAccessMode: String, Codable, Equatable, Sendable {
     case read
 
     public init(from decoder: Decoder) throws {
-        self = (try? decoder.singleValueContainer().decode(String.self)).flatMap(AgentAccessMode.init(rawValue:)) ?? .off
+        self = AgentAccessMode(configValue: try? decoder.singleValueContainer().decode(String.self))
+    }
+
+    /// The one rule: exactly the string `"read"` is `.read`; anything else, of any type, or nothing, is `.off`.
+    public init(configValue: Any?) {
+        self = (configValue as? String).flatMap(AgentAccessMode.init(rawValue:)) ?? .off
+    }
+
+    /// `agent_access` read straight from config.json's bytes, by the same rule as the decode: what the MCP process uses,
+    /// which must not go through `ConfigManager` (it migrates the Keychain on every load). Not JSON, not an object, or
+    /// no such top-level key: `.off`.
+    public init(configJSON data: Data) {
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        self.init(configValue: root?[Config.CodingKeys.agentAccess.rawValue])
     }
 }
 

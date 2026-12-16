@@ -5,8 +5,13 @@ import Foundation
 /// or the index.
 ///
 /// Every line number is a `MeetingRecord.Line.ordinal` (the line's index in the transcript JSON), so a citation reads
-/// the same in the window, in a search hit and in a transcript page. A synchronous implementation satisfies these
-/// `async` requirements; callers on the main actor always `await` them, so the main thread never waits on the database.
+/// the same in the window, in a search hit and in a transcript page.
+///
+/// The requirements are `async` so no caller waits in place, but `async` alone moves nothing off a thread: a synchronous
+/// witness runs on its caller's executor. An implementation that blocks (SQLite, a file) must hop off the cooperative
+/// pool itself — onto its own serial queue (the index's `eu.fmasi.parley.library-db`), resuming the caller when done —
+/// so neither the main actor nor the pool's few threads ever wait on the database. A fake that only reads memory may
+/// answer in place.
 public protocol MeetingLibraryReading: Sendable {
     /// The index's state: what the MCP server's `index` envelope and the window's footer say.
     func status() async throws -> LibraryStatus
@@ -23,6 +28,71 @@ public protocol MeetingLibraryReading: Sendable {
     func summary(of key: MeetingKey) async throws -> MeetingLookup<MeetingSummaryText>
     /// The people across meetings, most recent first, at most `limit`.
     func people(limit: Int) async throws -> [PersonListing]
+    /// The recordings the index could not read, each with its file and why (the window's "Show…", the count's detail).
+    func failures() async throws -> [LibraryFailure]
+}
+
+/// A file's stamp: its size and its modification time to the nanosecond, read by path (`stat`, never through a cached
+/// `URL`: gotcha 106). The index compares it to decide whether a transcript or summary changed since it was read; the
+/// window and the MCP server report it with what they show, so a citation names the version it quotes.
+public struct SourceStamp: Hashable, Sendable {
+    public let size: Int64
+    /// `st_mtimespec`, in nanoseconds since 1970.
+    public let modifiedNanoseconds: Int64
+
+    public init(size: Int64, modifiedNanoseconds: Int64) {
+        self.size = size
+        self.modifiedNanoseconds = modifiedNanoseconds
+    }
+
+    /// As a `Date` (to Double's precision: about a microsecond today). Compare stamps, never dates.
+    public var modifiedAt: Date {
+        let (seconds, nanoseconds) = modifiedNanoseconds.quotientAndRemainder(dividingBy: 1_000_000_000)
+        return Date(timeIntervalSince1970: Double(seconds) + Double(nanoseconds) / 1e9)
+    }
+
+    /// The stamp of the regular file at `path`; nil when there is none (missing, a folder, unreadable). Blocks on the
+    /// file system: off the main thread, through the caller's bounded folder read.
+    public static func read(path: String) -> SourceStamp? {
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return SourceStamp(size: Int64(info.st_size),
+                           modifiedNanoseconds: Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec))
+    }
+}
+
+/// A recording the index could not read: which, and why. Listed in the window and counted in `unreadRecordings`; kept
+/// out of search, visibly.
+public struct LibraryFailure: Equatable, Sendable {
+    public enum Reason: String, CaseIterable, Equatable, Sendable {
+        /// The file could not be read (permissions, a read error, a read that did not answer in time).
+        case unreadable
+        /// Its bytes are not JSON.
+        case notJSON = "not_json"
+        /// JSON, but not a transcript (`MeetingRecord.ReadError.notATranscript`).
+        case notATranscript = "not_a_transcript"
+        /// Read up to the index's line limit; the lines after it are not searchable.
+        case partlyRead = "partly_read"
+    }
+
+    public let key: MeetingKey
+    public let reason: Reason
+    /// The file's stamp when it failed: a new stamp is read again.
+    public let source: SourceStamp?
+    public let seenAt: Date?
+
+    public init(key: MeetingKey, reason: Reason, source: SourceStamp?, seenAt: Date?) {
+        self.key = key
+        self.reason = reason
+        self.source = source
+        self.seenAt = seenAt
+    }
+
+    /// `<day>/<sessionId>.json`, under the recordings folder.
+    public var relativePath: String { "\(key.day)/\(key.sessionId).json" }
+
+    /// The transcript under the recordings folder `root`.
+    public func transcript(in root: URL) -> URL { key.transcript(in: root) }
 }
 
 /// What stops the library answering at all (§5 of the spec). Not found is not here: it is a `MeetingLookup`.
@@ -135,30 +205,31 @@ public struct MeetingDetail: Equatable, Sendable {
     public let hiddenLines: Int
     /// `MeetingRecord.qualityLine`.
     public let quality: String?
+    /// Stored and reported as `RecordingAudioAvailability.storageForm`.
     public let audio: RecordingAudioAvailability
     /// `MeetingRecord.disclosure`.
     public let disclosure: String?
-    /// The transcript file's modification time when it was read; nil when unknown.
-    public let sourceModifiedAt: Date?
+    /// The transcript file's stamp when it was read; nil when unknown.
+    public let source: SourceStamp?
     /// When the index read it; nil for a record read straight from disk.
     public let indexedAt: Date?
 
     public init(listing: MeetingListing, language: String?, hiddenLines: Int, quality: String?, audio: RecordingAudioAvailability,
-                disclosure: String?, sourceModifiedAt: Date?, indexedAt: Date?) {
+                disclosure: String?, source: SourceStamp?, indexedAt: Date?) {
         self.listing = listing
         self.language = language
         self.hiddenLines = hiddenLines
         self.quality = quality
         self.audio = audio
         self.disclosure = disclosure
-        self.sourceModifiedAt = sourceModifiedAt
+        self.source = source
         self.indexedAt = indexedAt
     }
 
-    public init(_ record: MeetingRecord, hasSummary: Bool, sourceModifiedAt: Date?, indexedAt: Date?) {
+    public init(_ record: MeetingRecord, hasSummary: Bool, source: SourceStamp?, indexedAt: Date?) {
         self.init(listing: MeetingListing(record, hasSummary: hasSummary), language: record.language,
                   hiddenLines: record.hiddenLineCount, quality: record.qualityLine, audio: record.audio,
-                  disclosure: record.disclosure, sourceModifiedAt: sourceModifiedAt, indexedAt: indexedAt)
+                  disclosure: record.disclosure, source: source, indexedAt: indexedAt)
     }
 }
 
@@ -277,30 +348,32 @@ public struct MeetingLinesPage: Equatable, Sendable {
     /// The `fromLine` of the next page; nil on the last one.
     public let nextFromLine: Int?
     public let hiddenLines: Int
-    public let sourceModifiedAt: Date?
+    /// The transcript's stamp the lines were read from: their ordinals hold for that version.
+    public let source: SourceStamp?
 
     public init(key: MeetingKey, totalLines: Int, lines: [MeetingRecord.Line], nextFromLine: Int?, hiddenLines: Int,
-                sourceModifiedAt: Date?) {
+                source: SourceStamp?) {
         self.key = key
         self.totalLines = totalLines
         self.lines = lines
         self.nextFromLine = nextFromLine
         self.hiddenLines = hiddenLines
-        self.sourceModifiedAt = sourceModifiedAt
+        self.source = source
     }
 }
 
 public struct MeetingSummaryText: Equatable, Sendable {
     public let key: MeetingKey
     public let hasSummary: Bool
-    public let modifiedAt: Date?
+    /// The summary file's stamp; nil when there is none.
+    public let source: SourceStamp?
     /// The summary's Markdown; nil when there is none.
     public let markdown: String?
 
-    public init(key: MeetingKey, hasSummary: Bool, modifiedAt: Date?, markdown: String?) {
+    public init(key: MeetingKey, hasSummary: Bool, source: SourceStamp?, markdown: String?) {
         self.key = key
         self.hasSummary = hasSummary
-        self.modifiedAt = modifiedAt
+        self.source = source
         self.markdown = markdown
     }
 }

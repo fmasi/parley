@@ -370,6 +370,9 @@ public enum CaptureQualityNotice {
         public let echoNotRemovedChunks: Int
         public let recognitionFailedChunks: Int
         public let otherProblemChunks: Int
+        /// Whether the transcript has a capture record (`metadata.capture_provenance`). An older build's or the CLI's
+        /// has none: nothing says how its audio was captured.
+        public let captureRecorded: Bool
 
         public init(json root: [String: Any]) {
             let sides = CaptureQualityNotice.sideStatuses(json: root)
@@ -384,6 +387,7 @@ public enum CaptureQualityNotice {
             echoNotRemovedChunks = CaptureQualityNotice.echoNotRemovedChunkCount(json: root)
             recognitionFailedChunks = CaptureQualityNotice.recognitionFailedChunkCount(json: root)
             otherProblemChunks = CaptureQualityNotice.otherProblemChunkCount(json: root)
+            captureRecorded = (root["metadata"] as? [String: Any])?["capture_provenance"] is [String: Any]
         }
 
         /// `completionTitle` of these facts.
@@ -405,19 +409,25 @@ public enum CaptureQualityNotice {
                 otherProblemChunks: otherProblemChunks)
         }
 
-        /// The body's words after the file name, as one line starting with a capital; nil for a clean record — exactly
-        /// when the title is a plain "Transcription Complete".
+        /// The body's words after the file name, as one line starting with a capital; nil for a clean record — the title a
+        /// plain "Transcription Complete" and a capture record present. A transcript with no capture record says so
+        /// (`notRecorded`), last: nil would read as clean, and nothing vouches for its audio. The completion notice does not
+        /// say it (it is posted for the app's own recordings, which always have one).
         public var qualityLine: String? {
-            let parts = CaptureQualityNotice.recordParts(
+            var parts = CaptureQualityNotice.recordParts(
                 anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
                 remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
                 remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
                 echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
                 otherProblemChunks: otherProblemChunks)
+            if !captureRecorded, parts != [CaptureQualityNotice.couldNotCheck] { parts.append(CaptureQualityNotice.notRecorded) }
             guard let first = parts.first?.first else { return nil }
             return first.uppercased() + String(parts.joined(separator: "; ").dropFirst())
         }
     }
+
+    /// The quality line's part for a transcript with no capture record.
+    static let notRecorded = "capture quality not recorded"
 
     /// The one line a meeting's header shows about its record (#152): what the completion notice's body says, nil when it
     /// has nothing to say. From an already parsed transcript; no file access.

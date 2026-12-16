@@ -58,6 +58,22 @@ public struct RecordingAudioAvailability: Equatable, Sendable {
         of(metadata: json["metadata"] as? [String: Any], fileExists: { FileManager.default.fileExists(atPath: $0) })
     }
 
+    // MARK: - Stored and wire form (#152)
+
+    /// `<status code>:<channels>` — the code (`Status.code`) and the redetectable channels, sorted, comma-separated
+    /// (`"missing_part:remote"`, `"not_listed:"`). What the library index stores and the MCP server reports: fixed words,
+    /// never renamed, since rows and agents keep them.
+    public var storageForm: String { "\(status.code):\(redetectable.sorted().joined(separator: ","))" }
+
+    /// From `storageForm`; nil for anything it does not write (an unknown code, an unknown or repeated channel).
+    public init?(storageForm: String) {
+        let parts = storageForm.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let status = Status(code: String(parts[0])) else { return nil }
+        let channels = parts[1].isEmpty ? [] : parts[1].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        guard channels.allSatisfy(["local", "remote"].contains), Set(channels).count == channels.count else { return nil }
+        self.init(status: status, redetectable: Set(channels))
+    }
+
     /// Whether Re-detect can run on `channel` (`"local"` / `"remote"`).
     public func allowsRedetect(on channel: String) -> Bool { redetectable.contains(channel) }
 
@@ -86,5 +102,28 @@ public struct RecordingAudioAvailability: Equatable, Sendable {
         case .notListed:
             return "This transcript lists no audio, so samples can’t be played or speakers re-detected. Names can still be changed."
         }
+    }
+}
+
+extension RecordingAudioAvailability.Status {
+    /// The status as one fixed word (#152): `available`, `removed_all`, `removed_part`, `missing_all`, `missing_part`,
+    /// `not_listed`.
+    public var code: String {
+        switch self {
+        case .available: return "available"
+        case .removedByStorageLimit(all: true): return "removed_all"
+        case .removedByStorageLimit(all: false): return "removed_part"
+        case .missing(all: true): return "missing_all"
+        case .missing(all: false): return "missing_part"
+        case .notListed: return "not_listed"
+        }
+    }
+
+    /// From `code`; nil for a word it does not write.
+    public init?(code: String) {
+        let all: [Self] = [.available, .removedByStorageLimit(all: true), .removedByStorageLimit(all: false),
+                           .missing(all: true), .missing(all: false), .notListed]
+        guard let status = all.first(where: { $0.code == code }) else { return nil }
+        self = status
     }
 }

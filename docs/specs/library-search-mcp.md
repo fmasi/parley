@@ -118,7 +118,9 @@ recordings folder (canonical) ──MeetingRecord──▶ LibraryIndexer ──
 
 ### 4.1 `MeetingRecord`: the read model (Core, pure)
 
-`MeetingRecord.make(json: [String: Any], transcript: URL) -> MeetingRecord`, no file access inside. Fields:
+`MeetingRecord.make(json: [String: Any], transcript: URL, fileExists: (String) -> Bool, calendar: Calendar = .current) throws -> MeetingRecord`
+(throws `notARecording` / `notATranscript`), no file access inside: `fileExists` answers for the listed audio files,
+`calendar` dates a transcript with no `recorded_at`. Fields:
 - `key: MeetingKey` = `"<yyyy-MM-dd>/<HHMMSS[-name]>"` (day folder + `SessionRenamer.sessionId`), the id everywhere.
 - `name` (`SessionRenamer.sessionName`), `startedAt` (`recorded_at`, else day + time via `PastRecording.startDate`;
   never "now"), `durationSeconds` (latest finite `end` over all segments), `language`.
@@ -128,8 +130,9 @@ recordings folder (canonical) ──MeetingRecord──▶ LibraryIndexer ──
 - `hiddenLineCount`; `people: [Person]` (`label`, `isNamed`, `source`, `seconds`), people only: no `Unknown`, no echo
   voice; `qualityLine: String?` (`CaptureQualityNotice`, through a new JSON-taking overload so the file is parsed
   once); `audio` (`RecordingAudioAvailability`); `disclosure` (the block as stored).
-- `static let rulesVersion = 1`: bumped whenever what is visible or who is a person changes; the index re-reads
-  rows made by an older version.
+- `static let rulesVersion = 1`: bumped whenever anything `make` derives changes (lines, speakers, people, duration,
+  start, language, quality line, audio, disclosure, and the rules it calls); the index re-reads rows made by an older
+  version. A snapshot of every derived field over the fixture matrix pins it.
 
 One test holds this and `MeetingSummarizer.parseTranscriptForTesting` to the same lines, speakers and participants
 over a fixture matrix (flags, echo voice, renamed echo voice, unknowns, untimed, single stream). The summarizer

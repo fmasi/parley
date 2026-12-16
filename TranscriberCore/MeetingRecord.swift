@@ -14,9 +14,12 @@ import Foundation
 /// participants and duration over a fixture matrix. Pure: `make` touches no file — the audio check is injected.
 public struct MeetingRecord: Equatable, Sendable {
 
-    /// The version of the rules above — what is visible, under which speaker, and who is a person. Bump it whenever they
-    /// change: the index re-reads every meeting it read under an older version. `MeetingRecordTests` snapshots the rules
-    /// under this number and fails when they change without a bump.
+    /// The version of every rule `make` applies — what is visible, under which speaker, who is a person, the duration, the
+    /// start, the language, the quality line, the audio and the disclosure, including the rules it calls
+    /// (`MeetingSummarizer.promptSpeaker`, `CaptureQualityNotice`, `RecordingAudioAvailability`). Bump it whenever any of
+    /// them changes what a record holds: the index re-reads every meeting it read under an older version, so a row never
+    /// keeps a rule that no longer holds. `MeetingRecordTests` snapshots every derived field over its fixture matrix under
+    /// this number and fails when they change without a bump.
     public static let rulesVersion = 1
 
     /// One visible line.
@@ -60,17 +63,30 @@ public struct MeetingRecord: Equatable, Sendable {
             self.seconds = seconds
         }
 
-        /// Whether `person` names them: their label, whatever the case, accents or surrounding spaces — never a part of
-        /// it. The person filter of the library's list and search.
+        /// Whether `person` names them: their label and `person` fold (`fold`) to the same, non-empty text — never a part
+        /// of it. The person filter of the library's list and search.
         public func matches(person: String) -> Bool {
-            let wanted = Self.folded(person)
-            return !wanted.isEmpty && Self.folded(label) == wanted
+            let wanted = Self.fold(person)
+            return !wanted.isEmpty && Self.fold(label) == wanted
         }
 
-        static func folded(_ name: String) -> String {
-            name.trimmingCharacters(in: .whitespacesAndNewlines)
-                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        /// A name as the person filter compares it, and as the index stores it beside each label: lower case, no accents,
+        /// half-width; every run of white space (no-break and thin spaces included) one space, none at the ends; and the
+        /// letters that carry no combining accent to drop spelled as a plain keyboard would (ø o, ł l, đ ð d, þ th, æ ae,
+        /// œ oe, ß ss). The index stores it: changing it means rebuilding the stored folds.
+        public static func fold(_ name: String) -> String {
+            let folded = name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            var plain = ""
+            for scalar in folded.unicodeScalars {
+                plain += plainLetters[scalar] ?? String(scalar)
+            }
+            return plain.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         }
+
+        /// Letters `folding` keeps (a stroke or a ligature is not a combining accent), after case folding.
+        private static let plainLetters: [Unicode.Scalar: String] = [
+            "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "æ": "ae", "œ": "oe", "ß": "ss", "ħ": "h", "ı": "i",
+        ]
     }
 
     /// Why a JSON document gives no record.
@@ -84,13 +100,19 @@ public struct MeetingRecord: Equatable, Sendable {
     public let key: MeetingKey
     /// The name part of the session id; `""` for a recording started without one.
     public let name: String
-    /// `metadata.recorded_at`, else the day folder and the timestamp in the file name, in the calendar's time zone (the
-    /// recording's own); nil when neither is a real date — never the file's date or "now".
+    /// `metadata.recorded_at`, else the day folder and the timestamp in the file name, read as a wall-clock time in
+    /// `make`'s `calendar` time zone (production passes `.current`). The day folder and the timestamp are the recording
+    /// Mac's local time when it started (`RecordingCoordinator.startNaming`), and record no zone: an older transcript read
+    /// in another time zone is dated off by the difference. nil when neither is a real date — never the file's date or
+    /// "now".
     public let startedAt: Date?
     /// The latest finite `end` of any line, flagged or not: the meeting lasted until its last recorded moment.
     public let durationSeconds: Double
     /// `metadata.language`; nil when absent or empty.
     public let language: String?
+    /// The visible lines, under the summarizer's speaker. Not what TXT/SRT show: they hide the same flagged lines but
+    /// print each visible line under its own label, so an echo voice's leftover lines read "Local Speaker 2" (or the name
+    /// it was given) there and the channel's unattributed label ("Local Unknown") here.
     public let lines: [Line]
     /// The lines kept in the record but not shown.
     public let hiddenLineCount: Int
@@ -108,7 +130,8 @@ public struct MeetingRecord: Equatable, Sendable {
 
     /// The record of the transcript at `transcript`, parsed as `json`. No file access: `fileExists` answers for the
     /// audio files the transcript lists (`RecordingAudioAvailability.of(metadata:fileExists:)`), `calendar` dates a
-    /// transcript with no `recorded_at`.
+    /// transcript with no `recorded_at` (`startedAt`). Its lines are the summary's, not TXT/SRT's: an echo voice's
+    /// leftover lines are under the channel's unattributed label (`lines`).
     public static func make(json: [String: Any], transcript: URL, fileExists: (String) -> Bool,
                             calendar: Calendar = .current) throws -> MeetingRecord {
         guard let key = MeetingKey(transcript: transcript) else { throw ReadError.notARecording }
