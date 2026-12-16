@@ -183,6 +183,30 @@ import Testing
         #expect(h.details.loadedKeys == [key])
     }
 
+    @Test func aChangedRecordingIsReadAgainOnceTheIndexCaughtUp() async throws {
+        let h = Harness()
+        let key = try F.key("2026-12-16/140000-weekly")
+        let record = try F.record(key.rawValue, [F.line("Ana", "hello", at: 0)])
+        let onDisk = SourceStamp(size: 9, modifiedNanoseconds: 9)
+        h.library.meetings = [MeetingListing(record, hasSummary: false)]
+        h.library.currentStatus = Self.status(meetings: 1)
+        h.library.details[key] = MeetingDetail(record, hasSummary: false, source: SourceStamp(size: 1, modifiedNanoseconds: 1), indexedAt: nil)
+        h.details.loads[key] = .loaded(MeetingDetailContent(record: record, source: onDisk, summary: nil, summarySource: nil,
+                                                            timeline: LibraryPlaybackTimeline(metadata: nil)))
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        await h.model.select(key)
+        // The pass the window asked for reads the file: the index now holds what is on disk.
+        h.library.details[key] = MeetingDetail(record, hasSummary: false, source: onDisk, indexedAt: nil)
+        await h.model.followTask?.value
+        guard case .loaded(let shown, _) = h.model.detail else {
+            Issue.record("expected the detail")
+            return
+        }
+        #expect(!shown.changedSinceRead, "the notice goes once the index caught up")
+        #expect(h.details.loadedKeys == [key, key], "read again once, never in a loop")
+    }
+
     @Test func theDetailSaysWhenTheFolderDoesNotAnswerOrTheFileIsGone() async throws {
         let h = Harness()
         let key = try F.key("2026-12-16/140000-weekly")

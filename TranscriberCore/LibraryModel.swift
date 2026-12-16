@@ -280,8 +280,9 @@ public enum LibraryDetailState: Equatable {
     }
 
     /// The selected meeting, read from disk (bounded, off the main thread) and compared with what the index holds: a
-    /// file the index has not read yet is said, and its folder queued. Only the latest selection is shown.
-    private func loadDetail() async {
+    /// file the index has not read yet is said, its folder queued, and the meeting read again — once — when that pass is
+    /// done, so the notice goes once the index caught up. Only the latest selection is shown.
+    private func loadDetail(followChange: Bool = true) async {
         guard let root, let key = selection?.key else {
             detail = .none
             return
@@ -296,7 +297,18 @@ public enum LibraryDetailState: Equatable {
         case .loaded(let content):
             let shown = MeetingDetailPresentation.make(content, indexed: indexed, locale: locale, timeZone: timeZone)
             detail = .loaded(shown, content)
-            if shown.changedSinceRead { sources.reconcile(.days([key.day])) }
+            if shown.changedSinceRead, followChange {
+                sources.reconcile(.days([key.day]))
+                followTask?.cancel()
+                let settled = sources.settled
+                followTask = Task { [weak self] in
+                    await settled()
+                    guard !Task.isCancelled, let self else { return }
+                    await self.refresh()
+                    guard self.selection?.key == key else { return }
+                    await self.loadDetail(followChange: false)
+                }
+            }
         case .gone:
             detail = .message(key, LibraryWindowText.detailGone)
         case .notAnswering:
