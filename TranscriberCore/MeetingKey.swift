@@ -13,9 +13,11 @@ public struct MeetingKey: Hashable, Comparable, Sendable, Codable, CustomStringC
     /// The transcript's file name without `.json`: `HHMMSS` or `HHMMSS-<name>`.
     public let sessionId: String
 
-    /// nil unless `day` is a day folder's name and `sessionId` a recording's session id.
+    /// nil unless `day` is a day folder's name and `sessionId` a recording's session id. The id must read back as itself
+    /// from a file name: that refuses a `/` (only the last path component would read back) and a hidden name (an id
+    /// starts with six digits).
     public init?(day: String, sessionId: String) {
-        guard StorageManager.isDayFolderName(day), !sessionId.contains("/"), !sessionId.hasPrefix("."),
+        guard StorageManager.isDayFolderName(day),
               SessionRenamer.sessionId(ofTranscript: URL(fileURLWithPath: sessionId + ".json", isDirectory: false)) == sessionId,
               !PastRecordings.isSidecar(sessionId)
         else { return nil }

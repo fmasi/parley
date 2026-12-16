@@ -68,9 +68,10 @@ import Foundation
     }
 
     @Test func keysOrderByDayThenTimeThenName() throws {
-        let raw = ["2026-01-05/093000-b", "2026-01-04/235959", "2026-01-05/093000-a", "2026-01-05/080000"]
+        let raw = ["2026-01-05/093000-b", "2026-01-04/235959", "2026-01-05/093000-a", "2026-01-05/080000-zeta", "2026-01-05/080000"]
         let sorted = try raw.map { try #require(MeetingKey(rawValue: $0)) }.sorted()
-        #expect(sorted.map(\.rawValue) == ["2026-01-04/235959", "2026-01-05/080000", "2026-01-05/093000-a", "2026-01-05/093000-b"])
+        #expect(sorted.map(\.rawValue) == ["2026-01-04/235959", "2026-01-05/080000", "2026-01-05/080000-zeta",
+                                           "2026-01-05/093000-a", "2026-01-05/093000-b"])
     }
 
     @Test func aKeyEncodesAsItsRawValue() throws {

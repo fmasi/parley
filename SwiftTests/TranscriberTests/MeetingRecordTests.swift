@@ -119,6 +119,10 @@ import Foundation
                                     ["start": NSNull(), "end": NSNull(), "speaker": "A", "text": "x", "time_unknown": true]]))
         #expect(record.durationSeconds == 64)
         #expect(try make(json([])).durationSeconds == 0)
+        // Handed a dictionary, not parsed text: a non-finite end is hidden and says nothing about the duration.
+        let infinite = try make(json([line("A", "", "a", at: 0, for: 5), ["start": 6.0, "end": Double.infinity, "speaker": "A", "text": "x"]]))
+        #expect(infinite.durationSeconds == 5)
+        #expect(infinite.hiddenLineCount == 1)
     }
 
     // MARK: - People
@@ -197,10 +201,12 @@ import Foundation
         #expect(try make(assembled).disclosure
                 == #"{"summary_generated":false,"transcript_transmitted":false,"transcript_transmitted_to":[]}"#)
         var metadata = assembled["metadata"] as? [String: Any] ?? [:]
-        metadata["disclosure"] = ["transcript_transmitted": true, "agent_access": ["clients": ["Claude Desktop"]]]
+        metadata["disclosure"] = ["transcript_transmitted": true, "agent_access": ["clients": ["Claude Desktop", "a/b"]]]
         #expect(try make(["metadata": metadata, "segments": []]).disclosure
-                == #"{"agent_access":{"clients":["Claude Desktop"]},"transcript_transmitted":true}"#)
+                == #"{"agent_access":{"clients":["Claude Desktop","a/b"]},"transcript_transmitted":true}"#)
         #expect(try make(["metadata": ["disclosure": "yes"], "segments": []]).disclosure == nil)
+        // A block no JSON can hold (only a dictionary handed in can) is left out, never a crash.
+        #expect(try make(["metadata": ["disclosure": ["at": Date()]], "segments": []]).disclosure == nil)
         #expect(try make(["segments": []]).disclosure == nil)
     }
 

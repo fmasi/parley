@@ -118,10 +118,10 @@ public struct MeetingRecord: Equatable, Sendable {
         let echo = EchoNotice.Findings(json: json)
         var lines: [Line] = []
         for (ordinal, segment) in segments.enumerated() where !TranscriptAssembler.isFlagged(segment) {
-            // Not flagged, so `start` and `end` are finite Doubles (`TranscriptAssembler.hasUsableTime`).
-            guard let start = segment["start"] as? Double, let end = segment["end"] as? Double else { continue }
             let source = segment["source"] as? String ?? ""
-            lines.append(Line(ordinal: ordinal, start: start, end: end,
+            // Not flagged, so `start` and `end` are finite Doubles (`TranscriptAssembler.hasUsableTime`): the fallback is
+            // unreachable, as in the summarizer.
+            lines.append(Line(ordinal: ordinal, start: segment["start"] as? Double ?? .nan, end: segment["end"] as? Double ?? .nan,
                               speaker: MeetingSummarizer.promptSpeaker(segment["speaker"] as? String ?? "", source: source, echo: echo),
                               source: source, text: segment["text"] as? String ?? ""))
         }

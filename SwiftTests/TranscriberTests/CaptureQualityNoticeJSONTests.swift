@@ -75,7 +75,17 @@ import Foundation
                 echoNotRemovedChunks: CaptureQualityNotice.echoNotRemovedChunkCount(json: document),
                 recognitionFailedChunks: CaptureQualityNotice.recognitionFailedChunkCount(json: document))
             #expect(facts.title == title)
-            #expect(facts.body(fileName: "m.json").hasPrefix("m.json"))
+            let sides = CaptureQualityNotice.sideStatuses(json: document)
+            let body = CaptureQualityNotice.completionBody(
+                fileName: "m.json", anomalyCount: CaptureQualityNotice.anomalyCount(json: document),
+                problemChunkCount: CaptureQualityNotice.problemChunkCount(json: document),
+                segmentCount: CaptureQualityNotice.segmentCount(json: document), remoteStatus: sides.remote, localStatus: sides.local,
+                echoLines: echoLines, removedRecordings: 2, remoteUncertainSeconds: sides.remoteUncertainSeconds,
+                remoteUncertainIsLowerBound: sides.remoteUncertainIsLowerBound,
+                echoNotRemovedChunks: CaptureQualityNotice.echoNotRemovedChunkCount(json: document),
+                recognitionFailedChunks: CaptureQualityNotice.recognitionFailedChunkCount(json: document),
+                otherProblemChunks: CaptureQualityNotice.otherProblemChunkCount(json: document))
+            #expect(facts.body(fileName: "m.json", removedRecordings: 2) == body)
         }
     }
 

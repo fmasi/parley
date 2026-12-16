@@ -97,6 +97,9 @@ import Foundation
         #expect(person.matches(person: "  JOSÉ ÁLVAREZ "))
         #expect(!person.matches(person: "José"))
         #expect(!person.matches(person: ""))
+        #expect(MeetingRecord.Person(label: "ＡＮＡ", isNamed: true, source: "", seconds: 1).matches(person: "ana"), "full-width letters")
+        #expect(!MeetingRecord.Person(label: " ", isNamed: true, source: "", seconds: 1).matches(person: ""),
+                "an empty filter names nobody, even a blank label")
         #expect(MeetingListing(try! record(), hasSummary: false).includes(person: "ana"))
         #expect(!MeetingListing(try! record(), hasSummary: false).includes(person: "Marc"))
     }
