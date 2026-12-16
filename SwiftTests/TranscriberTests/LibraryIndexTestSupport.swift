@@ -173,7 +173,10 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
         }
     }
 
-    func fileExists(_ path: String) -> Bool { lock.withLock { files[path] != nil } }
+    /// A file, or a folder (one that holds something, or was added empty) — as `FileManager.fileExists` answers.
+    func fileExists(_ path: String) -> Bool {
+        lock.withLock { files[path] != nil || emptyFolders.contains(path) || files.keys.contains { $0.hasPrefix(path + "/") } }
+    }
 }
 
 /// The gate the indexer and the coordinator ask before scanning or writing: open while Parley is idle.
