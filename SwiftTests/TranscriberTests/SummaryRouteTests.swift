@@ -165,4 +165,45 @@ import Testing
             keychain: FakeKeychainStore())
         #expect(outcome == .skipped)
     }
+
+    // MARK: - what Settings saves (the contract PR 2's Save calls)
+
+    private static let edited = SummaryConfig(enabled: false, provider: .openai, endpoint: "https://api.example.com/v1",
+                                              model: "gpt", requestTimeoutSeconds: 900)
+
+    @Test func savingWithAppleIntelligenceKeepsTheEndpointDisabled() {
+        let saved = SummaryRoute.savedSummaryConfig(Self.edited, summaryModel: .appleIntelligence, endpointWanted: false)
+        #expect(saved?.enabled == false)
+        #expect(saved?.endpoint == Self.edited.endpoint)
+        #expect(saved?.model == "gpt")
+        #expect(saved?.requestTimeoutSeconds == 900)
+    }
+
+    @Test func savingWithTheToggleOffKeepsTheBlockDisabledNotNil() {
+        for choice: SummaryModelChoice? in [nil, .off, .ownEndpoint, .appleIntelligence] {
+            let saved = SummaryRoute.savedSummaryConfig(Self.edited, summaryModel: choice, endpointWanted: false)
+            #expect(saved?.enabled == false, "\(String(describing: choice))")
+            #expect(saved?.endpoint == Self.edited.endpoint)
+        }
+    }
+
+    @Test func savingTheEndpointWantedEnablesItOnlyOnTheEndpointRoute() {
+        #expect(SummaryRoute.savedSummaryConfig(Self.edited, summaryModel: nil, endpointWanted: true)?.enabled == true)
+        #expect(SummaryRoute.savedSummaryConfig(Self.edited, summaryModel: .ownEndpoint, endpointWanted: true)?.enabled == true)
+        #expect(SummaryRoute.savedSummaryConfig(Self.edited, summaryModel: .appleIntelligence, endpointWanted: true)?.enabled == false)
+        #expect(SummaryRoute.savedSummaryConfig(Self.edited, summaryModel: .off, endpointWanted: true)?.enabled == false)
+    }
+
+    @Test func anEndpointWantedButMissingIsSavedDisabled() {
+        var blank = Self.edited
+        blank.endpoint = "  "
+        let saved = SummaryRoute.savedSummaryConfig(blank, summaryModel: .ownEndpoint, endpointWanted: true)
+        #expect(saved?.enabled == false)
+        #expect(saved?.model == "gpt")
+    }
+
+    @Test func nothingTypedSavesNoBlock() {
+        let empty = SummaryConfig(enabled: false, endpoint: " ", model: "")
+        #expect(SummaryRoute.savedSummaryConfig(empty, summaryModel: .appleIntelligence, endpointWanted: false) == nil)
+    }
 }

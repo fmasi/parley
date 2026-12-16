@@ -46,6 +46,27 @@ public enum SummaryRoute: Equatable, Sendable {
         }
     }
 
+    /// The `summary` block Settings saves (the contract PR 2's Save calls; today's Save writes nil when its
+    /// toggle is off, which would drop the endpoint the route moved away from). `edited` is the block as
+    /// the form holds it; `endpointWanted` is the form's "summarise with my endpoint" toggle.
+    ///
+    /// - Enabled only when the endpoint is wanted, typed, and the route is the endpoint's (`summaryModel`
+    ///   nil or `.ownEndpoint`): an older build reads only this block, so it must never send transcripts
+    ///   for a user who chose Apple Intelligence or Off.
+    /// - Otherwise kept, disabled: the endpoint, model and config-only keys (`request_timeout_seconds`)
+    ///   survive, so switching back to the endpoint needs no retyping.
+    /// - nil only when nothing was typed: no endpoint and no model.
+    public static func savedSummaryConfig(_ edited: SummaryConfig, summaryModel: SummaryModelChoice?,
+                                          endpointWanted: Bool) -> SummaryConfig? {
+        let endpoint = edited.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = edited.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !endpoint.isEmpty || !model.isEmpty else { return nil }
+        var out = edited
+        let endpointRoute = summaryModel == nil || summaryModel == .ownEndpoint
+        out.enabled = endpointWanted && endpointRoute && !endpoint.isEmpty
+        return out
+    }
+
     /// `config` with `choice` made. Moving away from the endpoint also saves `summary.enabled = false`
     /// (endpoint and model kept), so an older build, which reads only the `summary` block, cannot resume
     /// sending transcripts to an endpoint the user moved away from. Choosing the endpoint turns it back on.
