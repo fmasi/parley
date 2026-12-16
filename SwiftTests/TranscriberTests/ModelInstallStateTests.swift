@@ -56,6 +56,14 @@ struct ModelInstallStateTests {
         #expect(blocked.reduced(by: .diskEnough) == .absent)
     }
 
+    @Test func aFailedDownloadShortOfDiskIsBlockedButAFailedPrepareIsNot() {
+        // Retry would only fail again for want of space; a failed preparation has its download on disk.
+        let failedDownload = ModelInstallState.failed(reason: "offline", stage: .download)
+        #expect(failedDownload.reduced(by: .diskShort(neededBytes: 2, freeBytes: 1)) == .blocked(neededBytes: 2, freeBytes: 1))
+        let failedPrepare = ModelInstallState.failed(reason: "compile", stage: .prepare)
+        #expect(failedPrepare.reduced(by: .diskShort(neededBytes: 2, freeBytes: 1)) == failedPrepare)
+    }
+
     @Test func diskEventsDoNotTouchABusyOrReadyRow() {
         let downloading = run([.downloadStarted, .progress(0.5)])
         #expect(downloading.reduced(by: .diskShort(neededBytes: 2, freeBytes: 1)) == downloading)
