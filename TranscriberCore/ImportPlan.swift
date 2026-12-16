@@ -9,7 +9,7 @@ import Foundation
 /// the file's: a file's creation date is whatever the last copy, download or AirDrop made it, so it would file a meeting
 /// under a day it never happened on, silently; the import time is true, and puts the recording at the top of the
 /// picker, where the user looks next. The file's own dates are kept in the transcript (`metadata.import`).
-public enum ImportMode: String, Sendable, Equatable {
+public enum ImportMode: String, Sendable, Equatable, Codable {
     /// Any audio or video: its audio mixed to one stream, transcribed and diarized as the remote ("system") side —
     /// exactly what a recording with no mic stream is. Never guessed into two sides.
     case singleStream = "single_stream"

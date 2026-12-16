@@ -37,6 +37,23 @@ extension RecordingCoordinator {
 
     /// An import holds the phase: Record is offered (and stops it), the menu shows its progress.
     public var isImporting: Bool { ownsPhaseForImport }
+
+    /// Work an exit would cut short that the phase does not show (`TranscriberApp.isBusy`): a recording start in flight
+    /// (the phase is `.idle` while the helper starts), and an import — one finishing in the background behind a
+    /// recording included.
+    public var holdsWorkThePhaseDoesNotShow: Bool { isStartInFlight || importJob != nil }
+
+    /// Whether `transcript` is the one an import in flight is writing (`isSessionInFlight`): its files are still being
+    /// made, so its session is not renamed now.
+    func isImportWriting(transcript: URL) -> Bool {
+        guard let plan = importJob?.plan else { return false }
+        return plan.transcript.standardized.path == transcript.standardized.path
+    }
+
+    /// The completion notice's extra line for an import that finished behind a recording: no rename dialog opened and no
+    /// summary was made (the auto-summary runs from the rename dialog's close).
+    static let backgroundImportNote = "It finished while you were recording, so no summary was made and no rename dialog opened."
+
     var ownsPhaseForImport: Bool { importJob?.ownsPhase == true }
 
     /// Imports `source`: probes it, writes its audio into today's day folder, transcribes it, archives it, stamps where
@@ -131,8 +148,8 @@ extension RecordingCoordinator {
                 await presentCompletedTranscription(result)
                 if case .transcribing = appState.phase, job.ownsPhase { appState.phase = .idle }
             } else {
-                // A recording took the phase meanwhile: said, never a dialog over it.
-                await presentCompletedTranscription(result, ours: false)
+                // A recording took the phase meanwhile: said, never a dialog over it — nor its summary, which follows the dialog.
+                await presentCompletedTranscription(result, ours: false, note: Self.backgroundImportNote)
             }
             return result.jsonPath
         } catch {

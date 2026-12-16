@@ -249,6 +249,16 @@ enum ImportFixtures {
         #expect(token.awakeSecondsSinceProgress() < 0.3, "the last buffer was noted")
     }
 
+    @Test func theStallWindowStartsWithTheWatchNotBeforeIt() async throws {
+        let token = ImportToken()
+        try await Task.sleep(for: .milliseconds(400))   // the probe and the folder read took this long
+        let value = try await ImportedRecording.watched("a.mov", token: token, stallSeconds: 0.3) {
+            try await Task.sleep(for: .milliseconds(100))
+            return 3
+        }
+        #expect(value == 3 && !token.isCancelled)
+    }
+
     @Test func aFileThatStopsAnsweringIsNamedAndStopped() async throws {
         let token = ImportToken()
         let started = ContinuousClock.now
@@ -395,12 +405,24 @@ enum ImportFixtures {
         try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
         let plan = ImportPlan(source: dir.appendingPathComponent("101500-call.m4a"), dayFolder: day, baseName: "090807-call",
                               mode: .parleyArchive)
-        let names = ["090807-call.wav", "090807-call_mic.wav", "101500-call_split_mic.wav", "101500-call_split_system.wav",
-                     "090807-call.json", "090807-call.m4a"]
+        // The split's intermediates carry the import's own name; the source's stem names someone else's file.
+        let names = ["090807-call.wav", "090807-call_mic.wav", "090807-call_split_mic.wav", "090807-call_split_system.wav",
+                     "101500-call_split_mic.wav", "090807-call.json", "090807-call.m4a"]
         for name in names { try Data("x".utf8).write(to: day.appendingPathComponent(name)) }
         ImportedRecording.removeWorkFiles(of: plan)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: day.path).sorted() == ["090807-call.json", "090807-call.m4a"],
-                "a transcript and an archive are never work files")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: day.path).sorted()
+                == ["090807-call.json", "090807-call.m4a", "101500-call_split_mic.wav"],
+                "a transcript, an archive and a file this import never named are not work files")
+
+        // A single stream writes one WAV: a mic WAV under its name is not its own.
+        let single = ImportPlan(source: dir.appendingPathComponent("x.mp3"), dayFolder: day, baseName: "090900-x", mode: .singleStream)
+        for name in ["090900-x.wav", "090900-x_mic.wav", "090900-x_split_mic.wav"] {
+            try Data("x".utf8).write(to: day.appendingPathComponent(name))
+        }
+        ImportedRecording.removeWorkFiles(of: single)
+        #expect(!FileManager.default.fileExists(atPath: single.systemWAV.path))
+        #expect(FileManager.default.fileExists(atPath: single.micWAV.path))
+        #expect(FileManager.default.fileExists(atPath: day.appendingPathComponent("090900-x_split_mic.wav").path))
 
         // A source that happens to carry a work file's name (it sits in the day folder) is never removed.
         let own = ImportPlan(source: day.appendingPathComponent("090807-call.wav"), dayFolder: day, baseName: "090807-call",
@@ -422,6 +444,15 @@ enum ImportFixtures {
         let plan = ImportPlan(source: dir.appendingPathComponent("call.mp3"), dayFolder: day, baseName: "090807-call", mode: .singleStream)
         try ImportRecord.write(ImportRecord(plan: plan), directory: dir)
         #expect(ImportRecord.read(directory: dir) == ImportRecord(plan: plan))
+        #expect(ImportRecord.read(directory: dir)?.plan.mode == .singleStream)
+        // An archive's record sweeps the archive's work files: the mode is recorded, not assumed.
+        let archive = ImportPlan(source: dir.appendingPathComponent("101500-c.m4a"), dayFolder: day, baseName: "090808-c",
+                                 mode: .parleyArchive)
+        try ImportRecord.write(ImportRecord(plan: archive), directory: dir)
+        try Data("x".utf8).write(to: archive.micWAV)
+        #expect(ImportRecord.read(directory: dir)?.sweep() == .removeWorkFiles)
+        #expect(!FileManager.default.fileExists(atPath: archive.micWAV.path))
+        try ImportRecord.write(ImportRecord(plan: plan), directory: dir)
         try Data("x".utf8).write(to: plan.systemWAV)
         #expect(ImportRecord(plan: plan).sweep() == .removeWorkFiles)
         #expect(!FileManager.default.fileExists(atPath: plan.systemWAV.path))
@@ -839,13 +870,58 @@ enum ImportFixtures {
         #expect(ImportRecord.read(directory: h.tmp) != nil, "while it runs, the next launch could sweep it")
         #expect(await h.coordinator.startRecording(sessionName: "Standup", microphoneDeviceId: "mic-1"))
         #expect(h.notified.value.contains { $0.title == "Still Transcribing the File" })
+        // In the background it is still work an exit would cut short, and its transcript is not to be renamed.
+        #expect(h.coordinator.holdsWorkThePhaseDoesNotShow)
+        let writing = try #require(h.coordinator.importJob?.plan?.transcript)
+        #expect(h.coordinator.isSessionInFlight(transcript: writing))
+        #expect(!h.coordinator.isSessionInFlight(transcript: writing.deletingLastPathComponent().appendingPathComponent("000000-other.json")))
         await gate.open()
         let json = try #require(await task.value, "its transcript is kept")
+        #expect(h.notified.value.last?.body.hasSuffix("\n" + RecordingCoordinator.backgroundImportNote) == true,
+                "the notice says no summary was made: \(String(describing: h.notified.value.last))")
+        #expect(!h.coordinator.holdsWorkThePhaseDoesNotShow)
         #expect(FileManager.default.fileExists(atPath: json.path))
         #expect(h.appState.isRecording, "never the phase of the recording that took over")
         #expect(h.presented.value.isEmpty, "no rename dialog over the live recording")
         #expect(h.appState.lastJsonPath == json.path)
         #expect(ImportRecord.read(directory: h.tmp) == nil)
+    }
+
+    @Test func aRecordThePreflightRefusesLeavesTheImportRunning() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let gate = ImportGate()
+        h.coordinator.importProbe = { url in await gate.wait(); return try await ImportedRecording.probe(url) }
+        let task = Task { await h.coordinator.importRecording(from: source) }
+        await Harness.until { h.coordinator.isImporting }
+
+        h.freeBytes.value = 0   // the recording's disk check refuses
+        #expect(await h.coordinator.startRecording(sessionName: "Standup", microphoneDeviceId: "mic-1") == false)
+        #expect(h.coordinator.isImporting, "a start that never happened takes nothing from the import")
+        #expect(!h.notified.value.contains { $0.title == "File Transcription Stopped" })
+        h.freeBytes.value = .max
+        await gate.open()
+        #expect(await task.value != nil, "the import finishes")
+    }
+
+    @Test func quitWithARecordingStopsTheImportOnlyOnceConfirmed() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let gate = ImportGate()
+        h.runner.engineFactoryForTesting = { _ in (ImportHeldEngine(gate: gate), FakeDiarizer()) }
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let task = Task { await h.coordinator.importRecording(from: source) }
+        await Harness.until(within: 5) { h.appState.phase == .transcribing(progress: "Transcribing…") }
+        #expect(await h.coordinator.startRecording(sessionName: "Standup", microphoneDeviceId: "mic-1"))
+        let job = try #require(h.coordinator.importJob)
+
+        #expect(await h.coordinator.prepareForQuit(confirm: { false }, confirmImport: { Issue.record("asked with the recording"); return true })
+                == false)
+        #expect(!job.token.isCancelled && h.appState.isRecording, "Cancel keeps both")
+        await gate.open()
+        #expect(await task.value != nil)
     }
 
     @Test func quitAsksThenStopsAnImportAndLeavesNoWorkFiles() async throws {

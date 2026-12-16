@@ -200,16 +200,14 @@ extension RecordingCoordinator {
     /// from then on that capture is a recording, asked about and stopped (L review 170).
     ///
     /// An import ("Transcribe a File…") is stopped too: alone, after `confirmImport()` (false → Parley stays); beside a
-    /// recording, with it. One still preparing its audio removes its files within `importStopBound`; one transcribing
+    /// recording, with it — only once `confirm()` agreed (false keeps both). One still preparing its audio removes its files within `importStopBound`; one transcribing
     /// cannot be interrupted, ends with the process, and the next launch removes its files (`sweepImportLeftAtLaunch`).
     public func prepareForQuit(confirm: () async -> Bool, confirmImport: () async -> Bool = { true }) async -> Bool {
         exitFlushTimedOut = false   // each exit attempt says its own flush (L review 244)
         let alreadyStopping = stopInFlight || stopRequestedDuringRecovery
         let recordingToStop = appState.isRecording || userStartInFlight || alreadyStopping || relaunchFoundCapture
-        if importJob != nil {
-            if !recordingToStop {
-                guard await confirmImport() else { return false }
-            }
+        if importJob != nil, !recordingToStop {
+            guard await confirmImport() else { return false }
             await stopImportForExit()
         }
         guard recordingToStop else {
@@ -220,6 +218,7 @@ extension RecordingCoordinator {
         if !alreadyStopping {
             guard await confirm() else { return false }
         }
+        await stopImportForExit()
         isQuitting = true
         quitLeftAHeldSession = false
         defer { isQuitting = false }

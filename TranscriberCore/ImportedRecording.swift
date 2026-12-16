@@ -85,7 +85,8 @@ public enum ImportedRecording {
             case .parleyArchive:
                 let split: (local: URL, remote: URL)
                 do {
-                    split = try await AudioSourceResolver.splitChannels(stereoAac: plan.source, outputDirectory: plan.dayFolder) {
+                    split = try await AudioSourceResolver.splitChannels(stereoAac: plan.source, outputDirectory: plan.dayFolder,
+                                                                        workName: plan.baseName) {
                         token.noteProgress()
                         return !token.isCancelled
                     }
@@ -111,13 +112,18 @@ public enum ImportedRecording {
         }
     }
 
-    /// Every file an import of `plan` may have written before its transcript: what `removeWorkFiles` and the launch's
-    /// sweep (`ImportRecord`) remove.
+    /// Every file an import of `plan` may have written before its transcript, all named from its own `baseName` (unique in
+    /// its day folder): what `removeWorkFiles` and the launch's sweep (`ImportRecord`) remove. A single stream writes one
+    /// WAV; an archive's split writes its two intermediates, then the two streams.
     static func workFiles(of plan: ImportPlan) -> [URL] {
-        let stem = plan.source.deletingPathExtension().lastPathComponent
-        return [plan.systemWAV, plan.micWAV,
-                plan.dayFolder.appendingPathComponent("\(stem)_split_mic.wav"),
-                plan.dayFolder.appendingPathComponent("\(stem)_split_system.wav")]
+        switch plan.mode {
+        case .singleStream:
+            return [plan.systemWAV]
+        case .parleyArchive:
+            return [plan.systemWAV, plan.micWAV,
+                    plan.dayFolder.appendingPathComponent("\(plan.baseName)_split_mic.wav"),
+                    plan.dayFolder.appendingPathComponent("\(plan.baseName)_split_system.wav")]
+        }
     }
 
     /// Every audio track of `source` (audio or video), mixed together and to mono, as a 48 kHz 16-bit WAV. A file whose
@@ -196,6 +202,8 @@ public enum ImportedRecording {
     /// cancelled, so the body stops at its next buffer if it ever gets one. The body itself cannot be interrupted.
     static func watched<T: Sendable>(_ name: String, token: ImportToken, stallSeconds: Double,
                                      _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        // The stall window starts here: the time the probe and the folder read took before it is not the body's.
+        token.noteProgress()
         let outcome: Result<T, any Error> = await withCheckedContinuation { cont in
             let once = ResumeOnce(cont)
             let watch = Task {
@@ -294,16 +302,19 @@ public struct ImportRecord: Codable, Equatable, Sendable {
     public let baseName: String
     /// The user's file: never removed, even should a work file's name be its own.
     public let sourcePath: String
+    /// Which work files the import makes (`ImportedRecording.workFiles`): the sweep removes those and nothing else.
+    public let mode: ImportMode
 
     public init(plan: ImportPlan) {
         dayFolder = plan.dayFolder.path
         baseName = plan.baseName
         sourcePath = plan.source.path
+        mode = plan.mode
     }
 
     var plan: ImportPlan {
         ImportPlan(source: URL(fileURLWithPath: sourcePath), dayFolder: URL(fileURLWithPath: dayFolder, isDirectory: true),
-                   baseName: baseName, mode: .singleStream)
+                   baseName: baseName, mode: mode)
     }
 
     public enum SweepAction: Equatable, Sendable {

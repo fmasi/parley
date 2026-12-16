@@ -487,9 +487,6 @@ public final class RecordingCoordinator {
                 Task { await self.retryPendingSessions() }
             }
         }
-        // A meeting comes first: an import in progress is stopped (its files removed) — or, past its transcription's start,
-        // left to finish in the background — and the user told so. Before any other await, so nothing else starts meanwhile.
-        if let job = importJob, job.ownsPhase { await stopImportForRecording(job) }
         Logger.state.info("Recording started — session: \(sessionName, privacy: .sensitive)")
         appState.errorMessage = nil
         // Every await below takes what is left of this one deadline (§8.8, addendum), in awake time.
@@ -533,7 +530,7 @@ public final class RecordingCoordinator {
         // "bail if the state moved" pattern already used by the callback guards below. Checked
         // BEFORE the warning is set, so a call that loses the race never shows a banner for a
         // recording it isn't the one driving.
-        guard appState.isIdle else { return }
+        guard appState.isIdle || ownsPhaseForImport else { return }
         // A banner is about the recording that raised it (#314): one left from an earlier start — dismissed or not — must
         // not outlive it, nor the mic it was about. Only after the guard above: a start that loses the race clears nothing.
         appState.interruptionWarning = nil
@@ -572,6 +569,13 @@ public final class RecordingCoordinator {
             Logger.state.error("Recording not started: \(free / 1_000_000, privacy: .public) MB free")
             refuseStart(DiskSpaceCheck.message(freeBytes: free, chunkMinutes: config.validatedChunkDuration))
             return
+        }
+        // A meeting comes first — once its pre-flight passed, so a refused start leaves the import running: an import in
+        // progress is stopped (its files removed) or, past its transcription's start, left to finish in the background,
+        // and the user told so. Its stop releases the phase; anything else that took it meanwhile wins.
+        if let job = importJob, job.ownsPhase {
+            await stopImportForRecording(job)
+            guard appState.isIdle else { return }
         }
         if ClamshellMicGuard.shouldWarn(lidClosed: lidClosed, isBuiltInMic: isBuiltInMic) {
             appState.interruptionWarning = ClamshellMicGuard.warningMessage
@@ -3871,7 +3875,7 @@ public final class RecordingCoordinator {
     /// `.idle` once its recovery file is gone too — never before the transcript is presented, so a Quit
     /// never returns, nor a Start get in, while the session is still being finished. Internal for tests.
     /// `ours`: false when the caller does not own the phase — the notice is still posted, the rename dialog never opened.
-    func presentCompletedTranscription(_ result: TranscriptionResult, ours: Bool = true) async {
+    func presentCompletedTranscription(_ result: TranscriptionResult, ours: Bool = true, note: String? = nil) async {
         // A recovery's transcript of the recording with a pending name (#358): the dialog offers the name. The Stop's own
         // finish has applied or handed it over already.
         handPendingNameToDialog(transcript: result.jsonPath)
@@ -3942,7 +3946,7 @@ public final class RecordingCoordinator {
                 removedRecordings: removedRecordings, remoteUncertainSeconds: sides?.remoteUncertainSeconds,
                 remoteUncertainIsLowerBound: sides?.remoteUncertainIsLowerBound ?? false, echoNotRemovedChunks: echoNotRemoved,
                 recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems,
-                truncatedArchives: read?.8 ?? [])
+                truncatedArchives: read?.8 ?? []) + (note.map { "\n" + $0 } ?? "")
         )
         // Whether the session is still ours to finish — looked at here, after the last await, never before it (#321). The
         // phase is never set `.idle` in here: the caller does that once its recovery file is gone too, so no Start gets in
