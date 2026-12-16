@@ -211,6 +211,15 @@ enum ImportFixtures {
         }
     }
 
+    @Test func theWriteReportsItsProgressToTheStallWatch() throws {
+        let dir = try ImportFixtures.makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let token = ImportToken()
+        // A slow decode — each buffer 150 ms — is progress, never a stall.
+        _ = try ImportedRecording.writeMono(source([tone, tone, tone], onNext: { _ in Thread.sleep(forTimeInterval: 0.15) }),
+                                            to: dir.appendingPathComponent("o.wav"), sampleRate: 48_000, name: "a.mov", token: token)
+        #expect(token.awakeSecondsSinceProgress() < 0.3, "the last buffer was noted")
+    }
+
     @Test func aFileThatStopsAnsweringIsNamedAndStopped() async throws {
         let token = ImportToken()
         let started = ContinuousClock.now
@@ -510,6 +519,7 @@ enum ImportFixtures {
 
         #expect(await h.coordinator.importRecording(from: source) == nil)
         #expect(h.appState.isIdle && h.appState.errorMessage?.contains("call.wav") == true)
+        #expect(ImportRecord.read(directory: h.tmp) == nil, "the record goes once the failure is cleaned up")
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: dayFolder(h).path)) ?? []).isEmpty)
         #expect(FileManager.default.fileExists(atPath: source.path))
     }
@@ -550,6 +560,14 @@ enum ImportFixtures {
         #expect(await n.coordinator.importRecording(from: source) == nil)
         #expect(n.notified.value.count == 1 && n.notified.value[0].body.contains("named"))
         #expect(n.appState.isIdle)
+
+        // One import at a time: one finishing in the background behind a recording, the phase idle again, still counts.
+        let b = try Harness(); defer { try? FileManager.default.removeItem(at: b.tmp) }
+        let background = ImportJob(source: source)
+        background.ownsPhase = false
+        b.coordinator.importJob = background
+        #expect(b.appState.isIdle && !b.coordinator.isImporting)
+        #expect(b.coordinator.importBlockedReason == "Wait until the current transcription finishes")
     }
 
     @Test func thePhaseIsTakenBeforeTheFirstAwait() async throws {
@@ -695,6 +713,7 @@ enum ImportFixtures {
         let task = Task { await h.coordinator.importRecording(from: source) }
         await Harness.until(within: 5) { h.appState.phase == .transcribing(progress: "Transcribing…") }
 
+        #expect(ImportRecord.read(directory: h.tmp) != nil, "while it runs, the next launch could sweep it")
         #expect(await h.coordinator.startRecording(sessionName: "Standup", microphoneDeviceId: "mic-1"))
         #expect(h.notified.value.contains { $0.title == "Still Transcribing the File" })
         await gate.open()
@@ -726,6 +745,23 @@ enum ImportFixtures {
         await gate.open()
         #expect(await task.value == nil)
         #expect(!h.notified.value.contains { $0.title.contains("Couldn") })
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: dayFolder(h).path)) ?? []).isEmpty)
+    }
+
+    @Test func anOutsideQuitStopsAnImport() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        h.runner.engineFactoryForTesting = { _ in (FakeEngine(), FakeDiarizer()) }
+        h.coordinator.importStopBound = .milliseconds(300)
+        let source = h.tmp.appendingPathComponent("call.wav")
+        try ImportFixtures.writeTone(at: source, amplitudes: [0.3])
+        let gate = ImportGate()
+        h.coordinator.importProbe = { url in await gate.wait(); return try await ImportedRecording.probe(url) }
+        let task = Task { await h.coordinator.importRecording(from: source) }
+        await Harness.until { h.coordinator.isImporting }
+        await h.coordinator.prepareForTermination(bound: .seconds(2))
+        #expect(!h.coordinator.isImporting && h.appState.isIdle)
+        await gate.open()
+        #expect(await task.value == nil)
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: dayFolder(h).path)) ?? []).isEmpty)
     }
 
