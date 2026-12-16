@@ -133,7 +133,9 @@ import Testing
             if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue ? "true" : "false" }
             return "\(n)"
         }
-        // Config leaves are strings/numbers/bools today. A nested dict/array/null would otherwise
+        // An array of strings (`meeting_sensing_ignored_apps`), inline: `[]` or `["a", "b"]`.
+        if let strings = value as? [String] { return "[" + strings.map(quoted).joined(separator: ", ") + "]" }
+        // Config leaves are strings/numbers/bools and arrays of strings today. A nested dict/array/null would otherwise
         // be silently stringified into the golden — make it a LOUD, reviewable marker instead, so
         // a future non-leaf config field forces the snapshot to be taught how to render it.
         return quoted("<unrepresented \(type(of: value))>")
