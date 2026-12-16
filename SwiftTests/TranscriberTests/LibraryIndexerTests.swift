@@ -445,6 +445,21 @@ import Testing
         await h.close()
     }
 
+    /// The folder lists and then one transcript does not come back (a file on a share that went away mid-pass): the pass
+    /// ends there, unreachable, instead of going on to call the index current.
+    @Test func aTranscriptReadThatHangsEndsThePass() async throws {
+        let h = try Harness()
+        try three(h)
+        let hang = DispatchSemaphore(value: 0)
+        h.folder.beforeContents = { _ in hang.wait() }
+        let indexer = h.indexer(reads: LibraryFolderReads(folder: h.folder, listSeconds: 10, parseSeconds: 0.2, calendar: F.utc))
+        #expect(await indexer.reconcile(root: FakeLibraryFolder.root, scope: .all) == LibraryIndexer.Outcome(end: .unreachable))
+        for _ in 0..<6 { hang.signal() }
+        let status = try await h.reader.status()
+        #expect(status.state == .folderUnreachable && status.meetings == 0 && status.checkedAt == nil)
+        await h.close()
+    }
+
     // MARK: - Threads
 
     /// The main thread never waits on the folder or the database: every folder call is on the library's read queue.

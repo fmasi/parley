@@ -18,10 +18,12 @@ import Testing
         private var held: [CheckedContinuation<Void, Never>] = []
         private var holding = false
         private var mainThreadPasses = 0
+        private var passPriorities: [TaskPriority] = []
         var duringPass: (@Sendable () -> Void)?
 
         var passes: [Scope] { lock.withLock { scopes } }
         var passesOnMain: Int { lock.withLock { mainThreadPasses } }
+        var priorities: [TaskPriority] { lock.withLock { passPriorities } }
         func answer(_ ends: LibraryIndexer.Outcome.End...) { lock.withLock { self.ends = ends } }
         func hold() { lock.withLock { holding = true } }
         func release() {
@@ -37,6 +39,7 @@ import Testing
             let end = lock.withLock { () -> LibraryIndexer.Outcome.End in
                 scopes.append(scope)
                 if Thread.isMainThread { mainThreadPasses += 1 }
+                passPriorities.append(Task.currentPriority)
                 return ends.isEmpty ? .finished : ends.removeFirst()
             }
             duringPass?()
@@ -195,6 +198,16 @@ import Testing
         await coordinator.settled()
         #expect(indexer.passes == [.all])
         #expect(indexer.passesOnMain == 0)
+    }
+
+    /// A pass is background work whoever asks: a detached task at utility priority, not a child of the caller's task
+    /// (asked from the main actor, it would inherit the user's priority and the actor).
+    @MainActor @Test func aPassRunsAtUtilityPriorityWhateverTheCallers() async {
+        let indexer = FakeIndexer()
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true))
+        await Task(priority: .userInitiated) { coordinator.request(.all) }.value
+        await coordinator.settled()
+        #expect(indexer.priorities == [.utility])
     }
 
     // MARK: - With the real indexer

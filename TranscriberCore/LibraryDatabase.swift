@@ -75,8 +75,6 @@ public final class LibraryDatabase {
         case olderSchema(Int)
         /// SQLite's own error. The message can quote a query: never logged `.public`.
         case sqlite(code: Int32, message: String)
-        /// A record that cannot be stored: line numbers that do not rise.
-        case invalidEntry
 
         /// The file is not a database, or is a damaged one.
         public var isCorruption: Bool {
@@ -444,11 +442,9 @@ public final class LibraryDatabase {
                          .integer(person.isNamed ? 1 : 0), .text(person.source), .real(person.seconds)])
             }
             if searchAvailable {
-                var last = -1
                 for line in lines {
-                    // The rowid scheme needs each line's number once, rising: two lines under one rowid would be one line.
-                    guard line.ordinal > last else { throw Failure.invalidEntry }
-                    last = line.ordinal
+                    // One rowid per line number: FTS5 refuses a second line under a number, and the transaction undoes
+                    // the whole meeting.
                     try run("INSERT INTO line_fts(rowid, text, speaker, source, start_s, end_s) VALUES (?, ?, ?, ?, ?, ?)",
                             [.integer(id * Int64(Self.lineLimit) + Int64(line.ordinal)), .text(line.text), .text(line.speaker),
                              .text(line.source), .real(line.start), .real(line.end)])
