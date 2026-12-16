@@ -1782,9 +1782,13 @@ screen recording without sound (`screencapture -v -V 3 /tmp/no-sound.mov`, no mi
 9. Start a long import (an hour or more of audio), then **Start Recording** while the header says "Preparing the audio…":
    the recording starts, a notification says the file was not transcribed, nothing `-<name>` is left in the day folder.
    Again during "Transcribing…": the recording starts, "Still Transcribing the File", and the import's completion notice
-   arrives later without a rename dialog; its transcript is in the day folder.
+   arrives later without a rename dialog, its body ending "…so no summary was made and no rename dialog opened."; its
+   transcript is in the day folder.
 10. Open the naming dialog (Start Recording), then try **Transcribe a File…** or a drop: refused, "Not while a recording is
     being named".
 11. During an import, **Quit**: "Stop transcribing the file and quit?" — Cancel keeps Parley and the import; Stop and Quit
     quits. Relaunch: no `HHMMSS-<name>.wav` left in the day folder, `~/Library/Application Support/Parley/import.json` gone.
+    With a recording running beside a background import, **Quit** → Cancel: both keep going.
+12. Import a file longer than 3 hours (`say` a short phrase, then `sox` or `afconvert` it looped past 3 h, or any long
+    synthetic file): refused at once, "… is 3.x hours long; Parley transcribes files of up to 3 hours", nothing written.
 
