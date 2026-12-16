@@ -175,6 +175,17 @@ struct MenuView: View {
                     ) { RenameWindowController.shared.openPastRecording($0) }
                 }
 
+                // An existing audio or video file, transcribed as a recording (import). Only from idle; the reason otherwise.
+                MenuActionRow(
+                    icon: "waveform.badge.plus",
+                    title: "Transcribe a File…",
+                    subtitle: coordinator.importBlockedReason,
+                    isDisabled: coordinator.importBlockedReason != nil
+                ) {
+                    dismissPanel()
+                    ImportFileController.chooseAndImport(coordinator: coordinator)
+                }
+
                 SettingsLink {
                     MenuRowLabel(icon: "gearshape", title: "Settings…")
                 } preAction: {
@@ -208,6 +219,13 @@ struct MenuView: View {
         }
         .padding(12)
         .frame(width: 320)
+        // A file dropped on the panel is transcribed as "Transcribe a File…" would: one file, only from idle.
+        .dropDestination(for: URL.self) { urls, _ in
+            guard urls.count == 1, let url = urls.first, url.isFileURL, coordinator.importBlockedReason == nil else { return false }
+            dismissPanel()
+            ImportFileController.importFile(url, coordinator: coordinator)
+            return true
+        }
         // Re-check on every panel open so the warning tracks System Settings changes
         // made mid-session (#150). Notifications only — the full checkAll() would also
         // hit screen-recording/calendar APIs on every open for no benefit here.
