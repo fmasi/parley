@@ -80,7 +80,9 @@ import Testing
         #expect(T.recordingNow(since: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 761)) == "Recording now · 12:41")
         #expect(T.transcribingNow == "Transcribing the last recording")
         #expect(T.inProgressDetail == "It appears here when it finishes.")
-        #expect(T.playOffWhileRecording == "Playback is off while Parley records, so it can’t end up in the recording.")
+        #expect(T.playOffWhileRecording == "Playback is off while Parley records or transcribes, so it can’t end up in a recording.")
+        #expect(T.playUnsupportedFormat == "Playing from a line isn’t supported for this older recording format.")
+        #expect(T.playbackFailed == "This audio couldn’t be played.")
     }
 
     @Test func searchStatesHaveHonestCopy() {

@@ -83,4 +83,18 @@ import Testing
         #expect(LibraryPlaybackTimeline(metadata: nil).audioPaths.isEmpty)
         #expect(LibraryPlaybackTimeline(metadata: ["audio_paths": 3]).audioPaths.isEmpty)
     }
+
+    @Test func anOldTwoFileRecordingSaysItsFormatIsNotPlayableNotThatItsAudioIsGone() {
+        let legacy = LibraryPlaybackTimeline(metadata: ["audio_paths": ["/lib/2026-12-16/140000.wav", "/lib/2026-12-16/140000_mic.wav"]])
+        guard case .legacyDualStream = legacy.layout else {
+            Issue.record("expected the legacy layout, got \(legacy.layout)")
+            return
+        }
+        #expect(LibraryPlayback.decision(isIdle: true, audio: .available, timeline: legacy)
+                == .disabled(LibraryWindowText.playUnsupportedFormat))
+        let chunked = LibraryPlaybackTimeline(metadata: ["audio_paths": ["/lib/2026-12-16/140000.m4a"]])
+        #expect(LibraryPlayback.decision(isIdle: true, audio: .available, timeline: chunked) == .allowed)
+        #expect(LibraryPlayback.decision(isIdle: false, audio: .available, timeline: legacy)
+                == .disabled(LibraryWindowText.playOffWhileRecording), "not idle says so first")
+    }
 }

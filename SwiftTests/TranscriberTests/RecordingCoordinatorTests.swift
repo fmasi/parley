@@ -763,6 +763,34 @@ private actor Latch {
         #expect(r.appState.isRecording && resumed.withLock { $0 } == 1, "a relaunch's resume: once")
     }
 
+    /// #152 review: the Meetings window's playback and the library index must stop BEFORE the helper starts capturing —
+    /// the system-audio tap excludes no process, so a meeting playing as the capture starts would land in the new
+    /// recording's head. The phase turns `.recording` only after the helper answered: too late. A user's start, an
+    /// announced one and a relaunch's resume each say so first.
+    @Test func everyStartTellsTheLibraryBeforeTheCaptureStarts() async throws {
+        let h = try Harness()
+        h.config.update { $0.recordingDirectory = h.tmp.appendingPathComponent("rec").path }
+        defer { roundFTearDown(h) }
+        let startsWhenTold = Harness.Box<[Int]>([]), client = h.client
+        h.coordinator.onCaptureWillStart = { startsWhenTold.value.append(client.startCalls.count) }
+        h.coordinator.announceStart()
+        #expect(startsWhenTold.value == [0], "a dialog's commit: at once")
+        await h.coordinator.startRecording(sessionName: "Test", microphoneDeviceId: "mic-1")
+        #expect(h.appState.isRecording)
+        #expect(startsWhenTold.value == [0, 0], "the start itself: before the helper was asked")
+        await h.coordinator.stopRecording()
+        await Harness.until { h.appState.isIdle }
+
+        let r = try Harness()
+        defer { roundFTearDown(r) }
+        try writeFreshSentinel(r)
+        let resumedWhenTold = Harness.Box<[Int]>([]), resumeClient = r.client
+        r.coordinator.onCaptureWillStart = { resumedWhenTold.value.append(resumeClient.startCalls.count) }
+        await r.coordinator.recoverAtLaunch()
+        #expect(r.appState.isRecording)
+        #expect(resumedWhenTold.value == [0], "a relaunch's resume: before its capture starts")
+    }
+
     /// A refused start (here: the recording folder is on a drive that is not there) keeps the dialog's analysis.
     @Test func aRefusedStartKeepsTheSpeakerAnalyses() async throws {
         let h = try Harness()

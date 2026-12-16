@@ -18,10 +18,12 @@ import Testing
         let sleeper: ManualSleeper?
         var reconciles: [LibraryReconcile.Scope] = []
         let settles = Counter()
+        let indexing = IndexingFlag()
         lazy var model: LibraryModel = LibraryModel(sources: LibraryModel.Sources(
             library: library, details: details, player: player,
             reconcile: { [unowned self] scope in reconciles.append(scope) },
             settled: { [settles] in settles.increment() },
+            isIndexing: { [indexing] in indexing.value },
             sleep: { [sleeper] duration in
                 if let sleeper { try await sleeper.sleep(duration) }
             }), locale: Locale(identifier: "en_GB"), timeZone: TimeZone(identifier: "UTC")!)
@@ -326,6 +328,7 @@ import Testing
 
     @Test func aFirstBuildIsFollowedUntilItIsDone() async {
         let h = Harness(manualSleep: true)
+        h.indexing.value = true
         h.library.currentStatus = LibraryStatus(state: .building, meetings: 10, onDisk: 30, newestMeetingAt: nil, checkedAt: nil,
                                                 unreadRecordings: 20, searchAvailable: true)
         await h.model.open(root: Self.root)
@@ -342,6 +345,7 @@ import Testing
 
     @Test func nothingIsFollowedWhilePaused() async {
         let h = Harness(manualSleep: true)
+        h.indexing.value = true
         h.library.currentStatus = LibraryStatus(state: .building, meetings: 10, onDisk: 30, newestMeetingAt: nil, checkedAt: nil,
                                                 unreadRecordings: 20, searchAvailable: true)
         h.model.setActivity(.recording(since: Date()))
@@ -396,6 +400,7 @@ import Testing
 
     @Test func aClosedWindowFollowsNoBuild() async {
         let h = Harness(manualSleep: true)
+        h.indexing.value = true
         h.library.currentStatus = LibraryStatus(state: .building, meetings: 10, onDisk: 30, newestMeetingAt: nil, checkedAt: nil,
                                                 unreadRecordings: 20, searchAvailable: true)
         await h.model.open(root: Self.root)
@@ -408,6 +413,7 @@ import Testing
 
     @Test func aCurrentIndexIsNotFollowed() async {
         let h = Harness(manualSleep: true)
+        h.indexing.value = true
         h.library.currentStatus = Self.status(meetings: 3)
         await h.model.open(root: Self.root)
         await h.model.followTask?.value
@@ -442,6 +448,116 @@ import Testing
         h.sleeper!.releaseAll()
         await pending?.value
         #expect(h.library.searchRequests.isEmpty, "a closed window runs no search")
+    }
+
+    // MARK: - #152 review
+
+    @Test func aStartThatIsOnlyInFlightStopsPlaybackAndRefusesPlay() async {
+        let h = Harness()
+        h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
+        await h.model.play(from: 0, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available)
+        h.model.captureWillStart()
+        #expect(h.player.stops == 1, "before the helper is asked to capture")
+        #expect(h.model.pause == .recording)
+        #expect(h.model.playDecision(audio: .available, timeline: LibraryPlaybackTimeline(metadata: nil))
+                == .disabled(LibraryWindowText.playOffWhileRecording))
+        h.model.setActivity(.idle, startInFlight: true)
+        #expect(h.model.pause == .recording, "still idle by phase, still starting")
+        h.model.setActivity(.idle, startInFlight: false)
+        #expect(h.model.pause == nil, "a start that failed gives playback back")
+    }
+
+    @Test func aNewQueryAfterNoResultsSaysSearchingNotNoMatch() async {
+        let h = Harness(manualSleep: true)
+        h.library.currentStatus = Self.status(meetings: 3)
+        h.library.meetings = Self.meetings(3)
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        h.model.setQuery("zz")
+        await eventually { h.sleeper!.pending == 1 }
+        let first = h.model.pendingSearch
+        h.sleeper!.releaseAll()
+        await first?.value
+        #expect(h.model.listContent == .noResults(LibraryWindowText.noResults(query: "zz", read: nil)))
+        h.model.setQuery("budget")
+        #expect(h.model.listContent == .searching, "its search has not run yet")
+        h.model.close()
+        h.sleeper!.releaseAll()
+    }
+
+    @Test func aMissingIndexIsFollowedWhileItIsBuilt() async {
+        let h = Harness(manualSleep: true)
+        h.library.currentStatus = nil   // no index file yet: status() throws indexMissing
+        h.indexing.value = true
+        await h.model.open(root: Self.root)
+        await eventually { h.sleeper!.pending == 1 }
+        #expect(h.model.buildingTask != nil, "the first pass is creating the index")
+        h.model.close()
+        h.sleeper!.releaseAll()
+    }
+
+    @Test func aPassThatEndedStopsTheProgressPoll() async {
+        let h = Harness(manualSleep: true)
+        h.library.currentStatus = LibraryStatus(state: .building, meetings: 10, onDisk: 30, newestMeetingAt: nil, checkedAt: nil,
+                                                unreadRecordings: 20, searchAvailable: true)
+        h.indexing.value = false   // the pass failed: the index still says building, nothing is running
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        #expect(h.model.buildingTask == nil)
+        #expect(h.sleeper!.pending == 0, "no 1 Hz poll for a pass that is not running")
+        h.model.close()
+    }
+
+    @Test func comingBackToTheWindowKeepsTheMeetingOnScreenWhileItIsReadAgain() async throws {
+        let h = Harness()
+        let key = try F.key("2026-12-16/140000-weekly")
+        let record = try F.record(key.rawValue, [F.line("Ana", "hello", at: 0)])
+        let stamp = SourceStamp(size: 1, modifiedNanoseconds: 1)
+        h.library.meetings = [MeetingListing(record, hasSummary: false)]
+        h.library.currentStatus = Self.status(meetings: 1)
+        h.library.details[key] = MeetingDetail(record, hasSummary: false, source: stamp, indexedAt: nil)
+        h.details.loads[key] = .loaded(MeetingDetailContent(record: record, source: stamp, summary: nil, summarySource: nil,
+                                                            timeline: LibraryPlaybackTimeline(metadata: nil)))
+        await h.model.open(root: Self.root)
+        await h.model.select(key)
+        let reading = AsyncGate()
+        h.details.onLoad = { _ in await reading.wait() }
+        let back = Task { await h.model.windowBecameKey() }
+        await eventually { h.details.loadedKeys.count == 2 }
+        guard case .loaded = h.model.detail else {
+            Issue.record("the meeting on screen went blank while it was read again: \(h.model.detail)")
+            await reading.open()
+            await back.value
+            return
+        }
+        await reading.open()
+        await back.value
+    }
+
+    @Test func aPlaybackThatFailsIsSaid() async {
+        let h = Harness()
+        h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
+        await h.model.play(from: 0, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available)
+        #expect(h.model.isPlaying)
+        h.model.playbackFailed()
+        #expect(!h.model.isPlaying)
+        #expect(h.model.playbackMessage == LibraryWindowText.playbackFailed)
+    }
+
+    @Test func anotherRecordingsFolderClearsTheSelection() async throws {
+        let h = Harness()
+        let key = try F.key("2026-12-16/140000-weekly")
+        h.library.currentStatus = Self.status(meetings: 0)
+        await h.model.open(root: Self.root)
+        await h.model.select(key)
+        #expect(h.model.selection?.key == key)
+        await h.model.open(root: Self.root)
+        #expect(h.model.selection?.key == key, "the same folder keeps it")
+        let elsewhere = URL(fileURLWithPath: "/Volumes/Other/Recordings", isDirectory: true)
+        await h.model.open(root: elsewhere)
+        #expect(h.model.root == elsewhere)
+        #expect(h.model.selection == nil)
+        #expect(h.model.detail == .none)
     }
 
     @Test func closingStopsPlaybackAndFollowing() async {
@@ -558,6 +674,13 @@ final class FakeDetails: MeetingDetailReading, @unchecked Sendable {
     private(set) var stops = 0
     func play(_ items: [LibraryPlayback.Item]) { played.append(items) }
     func stop() { stops += 1 }
+}
+
+/// Whether an index pass is running, as the test says.
+final class IndexingFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+    var value: Bool { get { lock.withLock { _value } } set { lock.withLock { _value = newValue } } }
 }
 
 /// A sleep that returns only when the test says so: what the debounce and the building refresh wait on.

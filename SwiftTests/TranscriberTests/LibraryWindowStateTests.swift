@@ -187,4 +187,19 @@ import Testing
         #expect(turns.map { $0.lines.map(\.ordinal) } == [[0, 2], [3], [4]])
         #expect(S.turns([]).isEmpty)
     }
+
+    @Test func aStartInFlightPausesLikeARecording() {
+        #expect(LibraryPause(.idle, startInFlight: true) == .recording, "the phase is still idle while the start runs")
+        #expect(LibraryPause(.idle, startInFlight: false) == nil)
+        #expect(LibraryPause(.transcribing(progress: ""), startInFlight: false) == .transcribing)
+    }
+
+    @Test func unreadRecordingsWhileIdleAreNeverNoMeetingsYet() {
+        let status = LibraryStatus(state: .current, meetings: 0, onDisk: 3, newestMeetingAt: nil, checkedAt: nil,
+                                   unreadRecordings: 3, searchAvailable: true)
+        #expect(LibraryWindowState.listContent(status: status, error: nil, pause: nil, probe: .present, rows: [], query: "",
+                                               search: .idle, failures: 0) == .firstBuild(read: 0, of: 3))
+        #expect(LibraryWindowState.listContent(status: status, error: nil, pause: nil, probe: .present, rows: [], query: "",
+                                               search: .idle, failures: 3) == .noneReadable(3))
+    }
 }
