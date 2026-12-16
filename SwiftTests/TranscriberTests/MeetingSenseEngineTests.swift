@@ -399,8 +399,10 @@ struct MeetingSenseEngineIgnoredTests {
     func offModeIgnoresChange() {
         var s = Sim()
         s.mode = .off
-        #expect(s.setIgnored([zoom.id], at: 0) == [])
-        #expect(s.setIgnored([], at: 1) == [])
+        s.snap(["us.zoom.xos"], at: 0)   // capturing, as tracked while sensing is off
+        #expect(s.setIgnored([zoom.id], at: 1) == [])
+        #expect(s.setIgnored([], at: 2) == [])
+        #expect(s.state.pendingStart == nil)
     }
 
     @Test("stop offer: a recording started by hand while only an ignored app is in the call still gets its stop offer")
@@ -511,5 +513,30 @@ struct MeetingSenseEngineIgnoredTests {
         s.phase(.recording, at: 1)
         #expect(s.snap(["us.zoom.xos"], at: 2 + debounce) == [])
         #expect(s.state.stopOffered == false)
+    }
+
+    @Test("a removal while recording offers no start; the app is offered nothing when the recording ends either")
+    func removalWhileRecordingOffersNothing() {
+        var s = Sim()
+        s.ignored = [zoom.id]
+        s.setIgnored([zoom.id], at: 0)
+        s.snap(["us.zoom.xos"], at: 1)
+        s.phase(.recording, at: 2)
+        #expect(s.setIgnored([], at: 3) == [])
+        #expect(s.state.pendingStart == nil)
+    }
+
+    @Test("a change to the list that removes nothing never offers an app that merely is capturing")
+    func additionWithoutRemovalDoesNotOffer() {
+        var s = Sim()
+        // Zoom's call was recorded and the recording ended while the call goes on: no offer is pending, Zoom is not
+        // suppressed any more, and nothing is a transition.
+        s.snap(["us.zoom.xos"], at: 0)
+        s.phase(.recording, at: 1)
+        s.phase(.idle, at: 2)
+        s.step(.notNow, at: 3)
+        #expect(s.state.pendingStart == nil)
+        #expect(s.setIgnored([chrome.id], at: 4) == [])
+        #expect(s.state.pendingStart == nil)
     }
 }
