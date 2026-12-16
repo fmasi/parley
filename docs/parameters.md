@@ -31,7 +31,7 @@ Fixed, not configurable via `config.json` (set in `FluidAudioEngine.makeAsrConfi
 
 | Setting | Value | Why |
 |---------|-------|-----|
-| `resamplerQuality` | `.balanced` (FluidAudio's default since 0.18.4) | The resampler that brings Parley's 48 kHz chunks to the model's 16 kHz. Up to FluidAudio 0.18.3 a file over 30 s went through `.fast` (aliasing above 6 kHz). AMI ES2004a at 48 kHz, M5 Pro under load, 2026-12-16: `.fast` WER 15.64%, 14.6–15.0 s; `.balanced` 15.37%, 22.8–23.0 s; `.best` 15.33%. Kept for accuracy, at about 8 s more per 17.5 min of audio; `.fast` is the one-line way back (gotcha 107). |
+| `resamplerQuality` | `.balanced` (FluidAudio's default since 0.18.4) | The resampler that brings Parley's 48 kHz chunks to the model's 16 kHz for ASR. Up to FluidAudio 0.18.3 a file over 30 s went through `.fast` (aliasing above 6 kHz) and a shorter one through `.best`'s equivalent. AMI ES2004a at 48 kHz, 2026-12-16, an M5 Pro shared with other builds (times under load): `.fast` WER 15.64%, 14.6–15.0 s; `.balanced` 15.37%, 22.8–23.0 s; `.best` 15.33%. Kept for accuracy, at about 8 s more per 17.5 min of audio. `.fast` here takes ASR back to the old resampler, NOT the diarizer: `OfflineDiarizerManager.process(url)` resamples at `.balanced` with no switch (gotcha 107). |
 
 ---
 

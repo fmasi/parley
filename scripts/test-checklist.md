@@ -1761,11 +1761,12 @@ Activity Monitor's Memory column on Parley open, and `log stream --predicate 'su
 - [ ] **FA-01 No download after the update.** Install over a 0.18.3 build with models cached. PASS: no
       Setup window at launch, `ls -la ~/Library/Application\ Support/FluidAudio/Models/*/` dates
       unchanged after a recording, and the diarizer's `.fluidaudio-revision` still reads `df2625ac…`.
-- [ ] **FA-02 A real call, both sides.** Record a 10+ minute call with two or more remote speakers.
-      PASS: the transcript looks as complete as before (no missing stretch at chunk ends), remote
-      speakers are separated as usual. Note the "FluidAudio complete: … in Ns" line per chunk: up to
-      about half again 0.18.3's time is expected (the 48 kHz resampler is slower now); more is a finding,
-      above all on the M1 Air.
+- [ ] **FA-02 A real call, both sides.** Record a 10+ minute call (a chunk duration short enough for
+      two or more chunks) with two or more remote speakers. PASS: compare the words at each chunk's
+      start and end against the audio (`.m4a`) — none dropped or doubled at a chunk boundary — and
+      the remote speakers are separated as usual. Note the "FluidAudio complete: … in Ns" line per
+      chunk: ASR alone took about half again as long with the new resampler (measured under load on
+      an M5 Pro); clearly more is a finding, above all on the M1 Air.
 - [ ] **FA-03 Re-detect.** On that recording, Re-detect "Other side" at its count, then one more.
       PASS: both re-detects finish (no "prepared with different settings" error) and the second is
       the fast clustering-only pass.
