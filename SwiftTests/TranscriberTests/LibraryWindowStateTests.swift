@@ -202,4 +202,16 @@ import Testing
         #expect(LibraryWindowState.listContent(status: status, error: nil, pause: nil, probe: .present, rows: [], query: "",
                                                search: .idle, failures: 3) == .noneReadable(3))
     }
+
+    @Test func unreadRecordingsWithNoPassRunningSayTheyAreNotReadNotReading() {
+        let status = LibraryStatus(state: .current, meetings: 0, onDisk: 3, newestMeetingAt: nil, checkedAt: nil,
+                                   unreadRecordings: 3, searchAvailable: true)
+        #expect(LibraryWindowState.listContent(status: status, error: nil, pause: nil, probe: .present, rows: [], query: "",
+                                               search: .idle, failures: 0, indexing: false) == .notReadYet(3),
+                "never 'Reading … 0 of 3' when nothing is reading")
+        #expect(LibraryWindowState.listContent(status: status, error: nil, pause: nil, probe: .present, rows: [], query: "",
+                                               search: .idle, failures: 0, indexing: true) == .firstBuild(read: 0, of: 3))
+        #expect(LibraryWindowText.notReadYet(3) == "3 recordings haven’t been read yet.")
+        #expect(LibraryWindowText.notReadYet(1) == "1 recording hasn’t been read yet.")
+    }
 }

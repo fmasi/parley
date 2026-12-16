@@ -357,6 +357,7 @@ import Testing
 
     @Test func playingFromALinePlaysThePlannedAudio() async throws {
         let h = Harness()
+        await h.model.open(root: Self.root)   // playback is the open window's
         let item = LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 12)
         h.details.plan = .items([item])
         await h.model.play(from: 12, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available)
@@ -373,6 +374,7 @@ import Testing
 
     @Test func aRecordingThatStartsStopsPlaybackAndNothingPlaysWhileItRuns() async {
         let h = Harness()
+        await h.model.open(root: Self.root)   // playback is the open window's
         h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
         await h.model.play(from: 0, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available)
         #expect(h.player.stops == 0)
@@ -386,6 +388,7 @@ import Testing
 
     @Test func aRecordingThatStartsWhileThePlanIsMadeIsNotPlayedOver() async {
         let h = Harness()
+        await h.model.open(root: Self.root)   // playback is the open window's
         let planning = AsyncGate()
         h.details.onPlan = { await planning.wait() }
         h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
@@ -396,6 +399,21 @@ import Testing
         await play.value
         #expect(h.player.played.isEmpty, "the tap would record it")
         #expect(h.model.playbackMessage == LibraryWindowText.playOffWhileRecording)
+    }
+
+    @Test func aWindowClosedWhileThePlanIsMadePlaysNothing() async {
+        let h = Harness()
+        await h.model.open(root: Self.root)
+        let planning = AsyncGate()
+        h.details.onPlan = { await planning.wait() }
+        h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
+        let play = Task { await h.model.play(from: 0, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available) }
+        await eventually { h.details.plans == 1 }
+        h.model.close()
+        await planning.open()
+        await play.value
+        #expect(h.player.played.isEmpty, "nothing plays for a window that is gone: it could outlive it into a recording")
+        #expect(!h.model.isPlaying)
     }
 
     @Test func aClosedWindowFollowsNoBuild() async {
@@ -454,6 +472,7 @@ import Testing
 
     @Test func aStartThatIsOnlyInFlightStopsPlaybackAndRefusesPlay() async {
         let h = Harness()
+        await h.model.open(root: Self.root)   // playback is the open window's
         h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
         await h.model.play(from: 0, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available)
         h.model.captureWillStart()
@@ -536,6 +555,7 @@ import Testing
 
     @Test func aPlaybackThatFailsIsSaid() async {
         let h = Harness()
+        await h.model.open(root: Self.root)   // playback is the open window's
         h.details.plan = .items([LibraryPlayback.Item(url: URL(fileURLWithPath: "/lib/a.m4a"), from: 0)])
         await h.model.play(from: 0, timeline: LibraryPlaybackTimeline(metadata: nil), audio: .available)
         #expect(h.model.isPlaying)
