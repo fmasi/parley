@@ -133,6 +133,14 @@ import Testing
         for chunk in chunks { #expect(counter.count(chunk.text)! <= 800) }
     }
 
+    @Test func theFirstExactCountRefinesTheEstimateForTheRest() async {
+        let counter = Counter(charsPerToken: 2.2)
+        let chunks = await Self.chunk(Self.meeting(turns: 80, linesPerTurn: 2), budget: 800, counter: counter)
+        #expect(chunks.count > 3)
+        // The first chunk is trimmed; every later one fits at its first count.
+        #expect(counter.calls.count <= chunks.count + TranscriptChunker.maxTrimRounds - 1)
+    }
+
     @Test func aNilCounterIsAskedOnceThenTheConservativeEstimateRules() async {
         let counter = Counter(charsPerToken: nil)
         let chunks = await Self.chunk(Self.meeting(turns: 40, linesPerTurn: 2), budget: 600, counter: counter)
@@ -144,7 +152,7 @@ import Testing
     @Test func trimmingStopsAfterThreeRoundsPerChunk() async {
         // A counter that always says "too big": without the bound this would trim forever.
         let counter = Counter(charsPerToken: nil, fixedAnswer: 1_000_000)
-        let segments = Self.meeting(turns: 12, linesPerTurn: 2)
+        let segments = Self.meeting(turns: 40, linesPerTurn: 1, words: 3)
         let chunks = await Self.chunk(segments, budget: 600, counter: counter)
         #expect(chunks.flatMap(\.lines).map(\.number) == Array(1...segments.count))
         #expect(counter.calls.count <= chunks.count * TranscriptChunker.maxTrimRounds)

@@ -84,6 +84,17 @@ import Testing
         #expect(extracts[1].request.prompt.contains(firstGist))
     }
 
+    @Test func theCarriedGistIsCut() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in
+            ChunkNotes(gist: [String(repeating: "roadmap ", count: 100)], decisions: [], openQuestions: [], actions: [])
+        }
+        _ = try await Self.summarizer(model).summarize(segments: Self.long(), language: Self.english)
+        let second = try #require(model.calls(.extract).dropFirst().first).request.prompt
+        let carried = try #require(second.split(separator: "\n").first)
+        #expect(carried.count <= "Earlier in the meeting: ".count + MapReduceSummarizer.carriedGistCharacters)
+    }
+
     @Test func theReduceSeesGistsAndItemsButNoTranscriptLines() async throws {
         let model = FakeNotesModel()
         _ = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
@@ -189,6 +200,19 @@ import Testing
         #expect(notes.decisions.count == 2)
     }
 
+    @Test func anItemWithNoTextIsDropped() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in
+            ChunkNotes(gist: ["  ", "g"], decisions: [NotesItem(text: "# ", people: [], lines: [1])], openQuestions: [],
+                       actions: [ActionItem(owner: "Bob", task: "\n", deadline: nil, lines: [2])])
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        #expect(notes.decisions.isEmpty)
+        #expect(notes.actions.isEmpty)
+        #expect(notes.gists == ["g"])
+        #expect(notes.uncitedItems == 0)
+    }
+
     @Test func modelTextIsOneLineAndCannotStartASection() async throws {
         let model = FakeNotesModel()
         model.onExtract = { _ in
@@ -226,10 +250,52 @@ import Testing
     @Test func overflowSplittingStopsAtTwoLevels() async throws {
         let model = FakeNotesModel()
         model.onExtract = { _ in throw OnDeviceModelFailure.contextExceeded }
-        await #expect(throws: OnDeviceSummaryError.self) {
-            _ = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        let sixteen = (0..<16).map { Self.seg($0 % 2 == 0 ? "Alice" : "Bob", "Point \($0).", at: Double($0) * 5) }
+        await #expect(throws: OnDeviceSummaryError.mostlyFailed) {
+            _ = try await Self.summarizer(model).summarize(segments: sixteen, language: Self.english)
         }
-        #expect(model.calls(.extract).count <= 1 + 2 + 4)
+        #expect(model.calls(.extract).count == 1 + 2 + 4)
+    }
+
+    @Test func anOverflowingSingleTurnIsSplitBetweenItsLines() async throws {
+        let model = FakeNotesModel()
+        var overflowed = false
+        model.onExtract = { request in
+            if !overflowed { overflowed = true; throw OnDeviceModelFailure.contextExceeded }
+            return FakeNotesModel.citeEveryLine(request)
+        }
+        let monologue = (0..<4).map { Self.seg("Alice", "Point \($0).", at: Double($0) * 5) }
+        let notes = try await Self.summarizer(model).summarize(segments: monologue, language: Self.english)
+        #expect(model.calls(.extract).count == 3)
+        #expect(notes.chunksFailed == 0)
+    }
+
+    @Test func aPlainFallbackThatAlsoFailsFailsOnlyItsChunk() async throws {
+        let model = FakeNotesModel()
+        let segments = Self.long()
+        let lastLine = segments.count
+        model.onExtract = { request in
+            if FakeNotesModel.lineNumbers(in: request.prompt).contains(lastLine) { throw OnDeviceModelFailure.guardrail }
+            return FakeNotesModel.citeEveryLine(request)
+        }
+        model.onExtractPlain = { _ in throw OnDeviceModelFailure.guardrail }
+        let notes = try await Self.summarizer(model).summarize(segments: segments, language: Self.english)
+        #expect(notes.chunksFailed == 1)
+    }
+
+    @Test func consecutiveFailedChunksMakeOneRange() async throws {
+        let model = FakeNotesModel()
+        let segments = Self.long(turns: 300)
+        let from = segments.count * 4 / 5
+        model.onExtract = { request in
+            if FakeNotesModel.lineNumbers(in: request.prompt).contains(where: { $0 >= from }) { throw OnDeviceModelFailure.guardrail }
+            return FakeNotesModel.citeEveryLine(request)
+        }
+        model.onExtractPlain = { _ in "Sorry." }
+        let notes = try await Self.summarizer(model).summarize(segments: segments, language: Self.english)
+        try #require(notes.chunksFailed >= 2)
+        #expect(notes.failedRanges.count == 1)
+        #expect(notes.failedRanges.first?.end == segments.last!.end)
     }
 
     @Test func aGuardrailFallsBackToPlainTextAndParses() async throws {
@@ -435,6 +501,37 @@ import Testing
         }
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func groupReducingStopsAtTwoLevelsEvenWhenItDoesNotShrink() async throws {
+        let model = FakeNotesModel()
+        model.contextTokens = 1600
+        let long = String(repeating: "budget roadmap hiring ", count: 12)
+        model.onExtract = { _ in ChunkNotes(gist: [long, long, long], decisions: [], openQuestions: [], actions: []) }
+        model.onOverview = { _ in MeetingOverview(title: "Budget", summary: long, topics: []) }
+        _ = try await Self.summarizer(model).summarize(segments: Self.long(turns: 60), language: Self.english)
+        let groupCalls = model.calls(.overview).count - 1
+        let gists = model.calls(.extract).count * 3
+        #expect(groupCalls <= gists * MapReduceSummarizer.maxReduceDepth)
+    }
+
+    @Test func aFailedGroupReduceFailsTheOverview() async throws {
+        let model = FakeNotesModel()
+        model.contextTokens = 1600
+        model.onExtract = { request in
+            let n = FakeNotesModel.lineNumbers(in: request.prompt).first!
+            return ChunkNotes(gist: [String(repeating: "budget roadmap hiring \(n) ", count: 12)], decisions: [],
+                              openQuestions: [], actions: [])
+        }
+        var first = true
+        model.onOverview = { _ in
+            if first { first = false; throw OnDeviceModelFailure.guardrail }
+            return MeetingOverview(title: "Budget", summary: "Short.", topics: [])
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.long(turns: 150), language: Self.english)
+        #expect(notes.overview == nil)
+        #expect(model.calls(.overview).count == 1)
+    }
+
     // MARK: - scheduling
 
     @Test func neverTwoCallsAtOnce() async throws {
@@ -452,6 +549,38 @@ import Testing
         let task = Task { try await summarizer.summarize(segments: Self.long(), language: Self.english) }
         try await Task.sleep(for: .milliseconds(50))
         task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(model.calls.count == 1)
+    }
+
+    @Test func aRunCancelledBeforeItStartsCallsNothing() async throws {
+        let model = FakeNotesModel()
+        let summarizer = Self.summarizer(model)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await summarizer.summarize(segments: Self.short, language: Self.english)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(model.calls.isEmpty)
+    }
+
+    @Test func aCancellationErrorFromTheModelIsNeverAChunkFailure() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in throw CancellationError() }
+        await #expect(throws: CancellationError.self) {
+            _ = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        }
+        #expect(model.calls.count == 1)
+    }
+
+    @Test func anyErrorThrownOnceTheRunIsCancelledReadsAsCancellation() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw URLError(.cancelled)
+        }
+        let summarizer = Self.summarizer(model)
+        let task = Task { try await summarizer.summarize(segments: Self.short, language: Self.english) }
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(model.calls.count == 1)
     }

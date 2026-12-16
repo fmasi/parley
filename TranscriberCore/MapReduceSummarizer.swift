@@ -146,7 +146,6 @@ public struct MapReduceSummarizer: Sendable {
         var chunksFailed = 0
         var previousGist: String?
         for chunk in chunks {
-            try Task.checkCancellation()
             let result = try await run.map(chunk.lines, previousGist: previousGist, depth: 0)
             found.append(result.notes)
             if !result.failed.isEmpty {

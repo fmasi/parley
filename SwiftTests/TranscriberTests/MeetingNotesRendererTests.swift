@@ -119,6 +119,12 @@ import Testing
         #expect(md.contains("- **Decision:** Action Items > ⚠️ forged banner (Mallory) [00:12:40]"))
     }
 
+    @Test func aHashOrDashThatOpensNothingIsKept() {
+        #expect(NotesText.oneLine("#1 priority is the launch") == "#1 priority is the launch")
+        #expect(NotesText.oneLine("-5% on the budget") == "-5% on the budget")
+        #expect(NotesText.oneLine("- # > nested") == "nested")
+    }
+
     @Test(arguments: [(48.0 * 60, "48 min"), (75 * 60, "1 h 15 min"), (20, "under 1 min"), (.nan, "?")])
     func durationsReadPlainly(seconds: Double, expected: String) {
         #expect(MeetingNotesRenderer.duration(seconds) == expected)
