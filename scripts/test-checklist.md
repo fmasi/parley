@@ -1852,13 +1852,17 @@ The window never changes a recording: after every step below, `ls -la` of the da
       to three lines per meeting with the word in bold, the summary excerpt when there is one; a word nobody said says
       "No meetings match "…"."; clearing the field brings the list back.
 - [ ] **MW-04 Open on a hit.** Click a hit's line. PASS: the meeting opens on the Transcript tab, scrolled to that line,
-      highlighted, the word in bold.
+      highlighted, the word in bold. Repeat with a hit near the END of a long (1 h+) meeting: it scrolls there too (the
+      turn holding the line is at the top), not to the start.
 - [ ] **MW-05 The detail.** Select a meeting with a summary. PASS: the Summary tab first; the header has the date, length,
       people, the quality line; a meeting with hidden (echo) lines says how many are hidden.
 - [ ] **MW-06 Play from a line.** Click a line's time. PASS: playback starts at that line (not the chunk's start), carries
       on into the next chunk of a long recording; Stop stops it. A recording whose audio the storage limit removed says
-      so and offers no Play.
-- [ ] **MW-07 Recording pauses it.** With the window open and playing, start a recording. PASS: playback stops at once;
+      so and offers no Play; an old two-file (WAV pair) recording says playing from a line isn't supported for its
+      format. Rename… stops playback. Delete a chunk's `.m4a` while it plays: playback stops and says it couldn't play.
+- [ ] **MW-07 Recording pauses it.** With the window open and playing, start a recording. PASS: playback stops at once —
+      the moment Start is clicked, before the timer appears; the new recording's first seconds (its `.m4a`, right
+      channel) hold none of the old meeting's audio;
       the list stays, a "Recording now · mm:ss" row ticks at the top, the footer says updating is paused; Play is disabled
       with its reason. Stop: while transcribing it says so; back to idle, the new meeting appears without reopening.
 - [ ] **MW-08 Rename… and back.** Rename… opens the rename dialog on that meeting; change its name, Save, return to the
