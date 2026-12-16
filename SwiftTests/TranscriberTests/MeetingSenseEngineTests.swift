@@ -443,4 +443,73 @@ struct MeetingSenseEngineIgnoredTests {
         s.snap([], at: 3)
         #expect(s.snap([], at: 3 + debounce) == [.offerStop(zoom)])
     }
+
+    @Test("ignoring the app of the offer on screen hands the offer to another app that is capturing")
+    func ignoringHandsOfferToOtherCapturingApp() {
+        var s = Sim()
+        // Chrome sorts first, so it holds the offer; Zoom captures too.
+        #expect(s.snap(["com.google.Chrome", "us.zoom.xos"], at: 0) == [.offerStart(chrome, expand: true)])
+        #expect(s.setIgnored([chrome.id], at: 1) == [.withdrawStart, .offerStart(zoom, expand: true)])
+        #expect(s.state.pendingStart == zoom)
+    }
+
+    @Test("the hand-over skips an app that is suppressed (Not now) or itself ignored")
+    func handOverSkipsSuppressedAndIgnored() {
+        var s = Sim()
+        s.snap(["com.google.Chrome", "us.zoom.xos"], at: 0)
+        // Zoom was answered "Not now" earlier in this call: nothing takes over when Chrome is ignored.
+        s.state.suppressed = [zoom]
+        #expect(s.setIgnored([chrome.id], at: 1) == [.withdrawStart])
+        #expect(s.state.pendingStart == nil)
+
+        var t = Sim()
+        t.snap(["com.google.Chrome", "us.zoom.xos"], at: 0)
+        // Both ignored: nothing to hand to.
+        #expect(t.setIgnored([chrome.id, zoom.id], at: 1) == [.withdrawStart])
+    }
+
+    @Test("a snapshot carrying a list the engine was not yet told about still withdraws the offer")
+    func snapshotWithNewerListWithdraws() {
+        var s = Sim()
+        s.snap(["us.zoom.xos"], at: 0)
+        s.ignored = [zoom.id]   // the list changed; `.ignoredChanged` has not arrived yet
+        #expect(s.snap(["us.zoom.xos"], at: 1) == [.withdrawStart])
+        #expect(s.state.pendingStart == nil)
+    }
+
+    @Test("stop offer: an ignored app that keeps the mic does not hold back the stop offer for the call app")
+    func ignoredBrowserDoesNotHoldBackStop() {
+        var s = Sim()
+        s.ignored = [chrome.id]
+        s.snap(["us.zoom.xos", "com.google.Chrome"], at: 0)
+        s.phase(.recording, at: 1)
+        // Zoom releases, the ignored browser keeps the mic (a tab, dictation).
+        #expect(s.snap(["com.google.Chrome"], at: 2) == [.scheduleScan(after: debounce)])
+        #expect(s.snap(["com.google.Chrome"], at: 2 + debounce) == [.offerStop(zoom)])
+    }
+
+    @Test("stop offer: the ignored app re-taking the mic does not cancel the countdown, the call app does")
+    func ignoredAppDoesNotCancelCountdown() {
+        var s = Sim()
+        s.ignored = [chrome.id]
+        s.snap(["us.zoom.xos"], at: 0)
+        s.phase(.recording, at: 1)
+        s.snap([], at: 2)
+        // The countdown keeps running (a scan is scheduled for what is left of it); the ignored app only joins the watch.
+        #expect(s.snap(["com.google.Chrome"], at: 10)
+                == [.watch(bundleIDs: ["us.zoom.xos", "com.google.Chrome"]), .scheduleScan(after: debounce - 8)])
+        #expect(s.snap(["com.google.Chrome"], at: 2 + debounce) == [.offerStop(zoom)])
+        // The call app coming back withdraws it, as before.
+        #expect(s.snap(["us.zoom.xos"], at: 2 + debounce + 1) == [.withdrawStop])
+    }
+
+    @Test("stop offer: with only ignored apps watched, they decide, and holding the mic holds the offer back")
+    func onlyIgnoredWatchedStillDecide() {
+        var s = Sim()
+        s.ignored = [zoom.id]
+        s.snap(["us.zoom.xos"], at: 0)
+        s.phase(.recording, at: 1)
+        #expect(s.snap(["us.zoom.xos"], at: 2 + debounce) == [])
+        #expect(s.state.stopOffered == false)
+    }
 }

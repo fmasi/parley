@@ -89,7 +89,8 @@ public enum MeetingSenseEngine {
     /// screen. It is still tracked like any other app — in `capturing` and, once a recording runs, in `watched` — so a
     /// recording started by hand while an ignored app holds the mic still gets its STOP offer when the call ends.
     /// Ignoring is about being nagged to start; a recording left running after the call is the costlier mistake, and the
-    /// stop offer is one click that ends nothing on its own. An id no family carries matches nothing.
+    /// stop offer is one click that ends nothing on its own. The stop offer waits for the watched apps that are NOT ignored to
+    /// release the mic; ignored ones decide only when nothing else is watched. An id no family carries matches nothing.
     public static func step(
         _ state: MeetingSenseState,
         input: MeetingSenseInput,
@@ -136,12 +137,18 @@ public enum MeetingSenseEngine {
             let removed = s.lastIgnored.subtracting(ignored)
             s.lastIgnored = ignored
             if mode == .prompt, s.phase != .recording {
-                if let pending = s.pendingStart, ignored.contains(pending.id) { withdrawStart(&s, &out) }
+                var justWithdrew = false
+                if let pending = s.pendingStart, ignored.contains(pending.id) {
+                    withdrawStart(&s, &out)
+                    justWithdrew = true
+                }
                 // An app taken off the list while it holds the mic: the user wants offers for it again, and nothing else
                 // will say so — no transition is coming. Only a removal does this; a list that did not change never offers.
+                // After a withdrawal any other app still capturing takes over, as in the snapshot path (Chrome ignored
+                // while Zoom holds the mic must not leave the user with no surface).
                 if s.pendingStart == nil {
-                    let back = Set(s.capturing.keys.filter { removed.contains($0.id) }).subtracting(s.suppressed)
-                    offerStart(from: back, &s, &out, now: now)
+                    let back = justWithdrew ? Set(s.capturing.keys) : Set(s.capturing.keys.filter { removed.contains($0.id) })
+                    offerStart(from: Set(back.subtracting(s.suppressed).filter { !ignored.contains($0.id) }), &s, &out, now: now)
                 }
             }
         }
@@ -197,13 +204,17 @@ public enum MeetingSenseEngine {
                 s.watchedBundleIDs.formUnion(ids)
                 out.append(.watch(bundleIDs: s.watchedBundleIDs))
             }
-            if !s.watched.isDisjoint(with: nowCapturing.keys) {
+            // The call is over when the apps that count have released the mic. An ignored app only counts when nothing else
+            // is watched: a browser tab that keeps the mic open must not hold back the stop offer for the call app.
+            let counting = s.watched.filter { !ignored.contains($0.id) }
+            let decisive = counting.isEmpty ? s.watched : counting
+            if !decisive.isDisjoint(with: nowCapturing.keys) {
                 s.releasedAt = nil
                 withdrawStop(&s, &out)
             } else if let releasedAt = s.releasedAt {
                 let elapsed = now.timeIntervalSince(releasedAt)
                 if elapsed >= stopDebounce {
-                    let candidates = s.watched.subtracting(s.suppressed)
+                    let candidates = decisive.subtracting(s.suppressed)
                     if !s.stopOffered, let app = first(of: candidates) {
                         s.stopOffered = true
                         out.append(.offerStop(app))
@@ -229,6 +240,8 @@ public enum MeetingSenseEngine {
         s.suppressed.formIntersection(nowCapturing.keys)
 
         var justWithdrew = false
+        // `ignored.contains` is reachable: the list arrives with every step, so a snapshot can carry a list that
+        // `.ignoredChanged` has not yet announced (the presenter hops to the main actor to feed it).
         if let pending = s.pendingStart, nowCapturing[pending] == nil || ignored.contains(pending.id) {
             withdrawStart(&s, &out)
             justWithdrew = true
