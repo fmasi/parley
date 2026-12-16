@@ -102,7 +102,16 @@ public enum MeetingSummarizer {
         config: Config,
         keychain: KeychainStoring = KeychainStore.shared
     ) async -> SummaryOutcome {
-        guard let summary = config.summary, summary.enabled, !summary.endpoint.isEmpty else {
+        // `SummaryRoute` decides (zero-setup summaries §3); with no `summary_model` key it is the old test.
+        let summary: SummaryConfig
+        switch SummaryRoute.resolve(config) {
+        case .endpoint(let configured):
+            summary = configured
+        case .onDevice:
+            // The on-device provider is not in this build yet (zero-setup summaries, PR 2).
+            Logger.transcription.info("On-device summary route chosen; this build has no on-device provider yet")
+            return .skipped
+        case .off:
             return .skipped
         }
         // #48: the API key no longer lives on `SummaryConfig` — it's fetched from the Keychain at

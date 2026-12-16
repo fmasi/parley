@@ -12,10 +12,12 @@
     "merge_chunked_audio": true,
     "mic_echo_cancel": "off",
     "model_update_check_enabled": false,
+    "models_prompt_seen": 0,
     "output_format": "txt",
     "recording_directory": "~/Documents/Recordings",
     "silence_detection_enabled": true,
     "silence_timeout_minutes": 5,
+    "summary_names_recordings": "on",
     "suppress_capture_warning": false,
     "system_audio_source": "core_audio_tap"
   },

@@ -197,6 +197,13 @@ public struct Config: Codable, Equatable, Sendable {
     /// Default `.off` until the device test.
     public var micEchoCancel: MicEchoCancelMode
     public var summary: SummaryConfig?
+    /// The summary model in use (zero-setup summaries §3). `nil` = an install from before the key: the
+    /// `summary` block alone decides, as it always did. Read only through `SummaryRoute.resolve`.
+    public var summaryModel: SummaryModelChoice?
+    /// Name an unnamed recording ("" or "<App> call") from its summary's suggested title. Default `.on`.
+    public var summaryNamesRecordings: SummaryNamingMode
+    /// The model-catalog revision whose "New models available" prompt was answered. Default 0.
+    public var modelsPromptSeen: Int
 
     /// Returns `chunkDurationMinutes` clamped to a minimum of 10.
     public var validatedChunkDuration: Int {
@@ -250,7 +257,10 @@ public struct Config: Codable, Equatable, Sendable {
         calendarLookaheadMinutes: 10,
         meetingSensing: .prompt,
         micEchoCancel: .off,
-        summary: nil
+        summary: nil,
+        summaryModel: nil,
+        summaryNamesRecordings: .on,
+        modelsPromptSeen: 0
     )
 
     public init(
@@ -288,7 +298,10 @@ public struct Config: Codable, Equatable, Sendable {
         calendarLookaheadMinutes: Int = 10,
         meetingSensing: MeetingSenseMode = .prompt,
         micEchoCancel: MicEchoCancelMode = .off,
-        summary: SummaryConfig? = nil
+        summary: SummaryConfig? = nil,
+        summaryModel: SummaryModelChoice? = nil,
+        summaryNamesRecordings: SummaryNamingMode = .on,
+        modelsPromptSeen: Int = 0
     ) {
         self.recordingDirectory = recordingDirectory
         self.silenceTimeoutMinutes = silenceTimeoutMinutes
@@ -325,6 +338,9 @@ public struct Config: Codable, Equatable, Sendable {
         self.meetingSensing = meetingSensing
         self.micEchoCancel = micEchoCancel
         self.summary = summary
+        self.summaryModel = summaryModel
+        self.summaryNamesRecordings = summaryNamesRecordings
+        self.modelsPromptSeen = modelsPromptSeen
     }
 
     enum CodingKeys: String, CodingKey {
@@ -363,6 +379,9 @@ public struct Config: Codable, Equatable, Sendable {
         case meetingSensing = "meeting_sensing"
         case micEchoCancel = "mic_echo_cancel"
         case summary
+        case summaryModel = "summary_model"
+        case summaryNamesRecordings = "summary_names_recordings"
+        case modelsPromptSeen = "models_prompt_seen"
     }
 
     public init(from decoder: Decoder) throws {
@@ -405,5 +424,9 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing = try c.decodeIfPresent(MeetingSenseMode.self, forKey: .meetingSensing) ?? .prompt
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
         summary = try c.decodeIfPresent(SummaryConfig.self, forKey: .summary)
+        // Hand-written decoder: every new key is decoded here too (see `request_timeout_seconds`).
+        summaryModel = try c.decodeIfPresent(SummaryModelChoice.self, forKey: .summaryModel)
+        summaryNamesRecordings = try c.decodeIfPresent(SummaryNamingMode.self, forKey: .summaryNamesRecordings) ?? .on
+        modelsPromptSeen = try c.decodeIfPresent(Int.self, forKey: .modelsPromptSeen) ?? 0
     }
 }
