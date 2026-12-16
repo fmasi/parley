@@ -140,11 +140,13 @@ keeps its own parse this week (only `promptSpeaker`'s visibility changes); #160 
 
 ### 4.2 The index
 
-**File**: `<Application Support>/Parley/library-index.sqlite` (+ `-wal`, `-shm`), mode 0600. WAL, `synchronous=NORMAL`
+**File**: `<Application Support>/Parley/library-index.sqlite` (+ `-wal`, `-shm`), mode 0600. Excluded from backup (`isExcludedFromBackup`, all
+three files): the index is a plaintext copy of every transcript that Parley rebuilds from the recordings folder, so a
+backup never needs it and should not hold a second copy. WAL, `synchronous=NORMAL`
 (it is a cache), `busy_timeout=2000`, `PRAGMA user_version` = schema version. Use nothing newer than SQLite 3.27.
 
 ```sql
-meta(key TEXT PRIMARY KEY, value TEXT)   -- root, state, checked_at
+meta(key TEXT PRIMARY KEY, value TEXT)   -- root, root_volume (the volume's UUID), state, checked_at
 folders(day TEXT PRIMARY KEY, on_disk INT)   -- transcripts listed per day folder: a scoped pass keeps the count right
 meetings(id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, day TEXT, time TEXT, name TEXT, started_at REAL,
          duration REAL, language TEXT, line_count INT, hidden_lines INT, word_count INT, quality TEXT, audio TEXT,
@@ -218,7 +220,7 @@ file (readers keep seeing a consistent database). Only an unopenable or corrupt 
 ### 4.4 Search
 
 One grammar for the window and MCP (`LibrarySearchQuery`, pure): words are ANDed; `"a phrase"`; `OR`; a trailing
-`*` is a prefix. Every unit is passed to FTS5 double-quoted, so FTS syntax in user or agent input is inert. The
+`*` is a prefix (from two letters on; one letter is the word). Every unit is passed to FTS5 double-quoted, so FTS syntax in user or agent input is inert. The
 window treats the word being typed as a prefix.
 
 - **Which meetings**: every AND-unit must match somewhere in the meeting: its name, its people, its summary or a
@@ -340,9 +342,10 @@ input schemas are JSON Schema 2020-12 with `additionalProperties: false`; listed
 | Failure | Behaviour |
 |---|---|
 | Index behind the folder | Window: the detail is read from disk; the footer and banners say what is unread. MCP: `index` on every result; a meeting not yet read is "not read yet", never "no such meeting" |
-| Recordings folder gone, slow or unmounted | Rows kept, never deleted on a failed listing; the banner and `state: folder_unreachable` with the last check time |
+| Recordings folder gone, slow or unmounted | Rows kept, never deleted on a failed listing, nor on a listing that is not the library's: a root with no day folder while the index holds anything (a mount point left behind), or the same path on another volume holding none of the indexed transcripts. The window and the agent are told "folder not reachable" with the meetings still listed, never "no meetings"; the banner and `state: folder_unreachable` with the last check time |
 | Transcript unreadable or not JSON | In `failures`, shown in the window, counted in `unread_recordings` |
 | Index corrupt or unopenable | App: delete, rebuild, say "Reading your recordings…". MCP: `isError`, "Open Parley so it can rebuild its index" |
+| A search that runs too long | Cut off at 3 s (`MeetingLibraryError.searchTookTooLong`): `isError`, "narrow the search", never part of an answer. A prefix needs two letters |
 | No FTS5 in the system SQLite | Probed at open. The list works, search says it is unavailable, `search_meetings` returns `isError` |
 | App updated under a running server | Per-call open sees the new `user_version`: `isError`, "Parley was updated. Restart this MCP server" |
 | Access log not writable (disk full, permissions) | No content returned; `isError` says the read could not be recorded |
