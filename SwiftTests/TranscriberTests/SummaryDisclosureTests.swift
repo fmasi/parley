@@ -128,4 +128,28 @@ struct SummaryDisclosureTests {
         #expect(disc["transcript_transmitted_to"] as? [String] == ["remote (api.openai.com)"])
         #expect(disc["summary_endpoint"] as? String == "on-device (Apple Intelligence)")
     }
+
+    @Test func theStampWaitsForAnotherWriterOfTheSameTranscript() async throws {
+        let (dir, path) = try transcript(disclosure: .airgapped)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let read = DispatchSemaphore(value: 0)
+        let writer = Thread {
+            TranscriptWrites.exclusive(path) {
+                var json = (try? JSONSerialization.jsonObject(with: Data(contentsOf: path))) as! [String: Any]
+                read.signal()
+                Thread.sleep(forTimeInterval: 0.3)
+                var meta = json["metadata"] as! [String: Any]
+                meta["speaker_names"] = ["A": "Alice"]
+                json["metadata"] = meta
+                try? JSONSerialization.data(withJSONObject: json).write(to: path)
+            }
+        }
+        writer.start()
+        read.wait()
+        try MeetingSummarizer.stampDisclosure(.onDevice(generated: true), into: path)
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        let meta = try #require(json["metadata"] as? [String: Any])
+        #expect(meta["speaker_names"] as? [String: String] == ["A": "Alice"])
+        #expect((meta["disclosure"] as? [String: Any])?["summary_generated"] as? Bool == true)
+    }
 }

@@ -69,7 +69,14 @@ public enum MeetingSummarizer {
     /// re-summary on this Mac must not make a transcript that left the machine read "airgapped".
     /// `summary_endpoint` names the endpoint that generated the summary (changed only by a
     /// generation), a separate fact (R2b item 6).
+    ///
+    /// Under `TranscriptWrites`' lock: a rename or a re-detect writing the same transcript meanwhile is
+    /// never lost to this read-modify-write, nor this stamp to theirs.
     static func stampDisclosure(_ disclosure: SummaryDisclosure, into transcriptPath: URL) throws {
+        try TranscriptWrites.exclusive(transcriptPath) { try stampDisclosureUnlocked(disclosure, into: transcriptPath) }
+    }
+
+    private static func stampDisclosureUnlocked(_ disclosure: SummaryDisclosure, into transcriptPath: URL) throws {
         let data = try Data(contentsOf: transcriptPath)
         guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         var metadata = (json["metadata"] as? [String: Any]) ?? [:]
