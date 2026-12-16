@@ -34,6 +34,19 @@ import Foundation
         #expect(config.recordingDirectory == "/tmp/r")
     }
 
+    /// The MCP process reads the one key from the raw file, never through `ConfigManager` (no Keychain migration): the
+    /// same tolerant rule as the decode.
+    @Test func theRawReaderAgreesWithTheDecode() throws {
+        for value in [#""read""#, #""off""#, #""write""#, #""READ""#, "true", "1", "null", #"["read"]"#, #"{"mode": "read"}"#] {
+            let data = Data(("{\"agent_access\": " + value + #", "meeting_sensing": "off"}"#).utf8)
+            #expect(AgentAccessMode(configJSON: data) == (try decode(#", "agent_access": "# + value)).agentAccess, "\(value)")
+        }
+        #expect(AgentAccessMode(configJSON: Data(#"{"agent_access": "read"}"#.utf8)) == .read)
+        for broken in ["", "{", "not json", #"["agent_access", "read"]"#, #""read""#, #"{"other": "read"}"#, #"{"summary": {"agent_access": "read"}}"#] {
+            #expect(AgentAccessMode(configJSON: Data(broken.utf8)) == .off, "\(broken)")
+        }
+    }
+
     @Test func itRoundTripsUnderItsKey() throws {
         var config = Config.default
         config.agentAccess = .read

@@ -42,15 +42,16 @@ import Foundation
 
     @Test func aDetailAddsWhatTheHeaderShows() throws {
         let record = try record()
-        let modified = Date(timeIntervalSince1970: 1_767_610_000), indexed = Date(timeIntervalSince1970: 1_767_620_000)
-        let detail = MeetingDetail(record, hasSummary: false, sourceModifiedAt: modified, indexedAt: indexed)
+        let source = SourceStamp(size: 4_096, modifiedNanoseconds: 1_767_610_000_123_456_789)
+        let indexed = Date(timeIntervalSince1970: 1_767_620_000)
+        let detail = MeetingDetail(record, hasSummary: false, source: source, indexedAt: indexed)
         #expect(detail.listing == MeetingListing(record, hasSummary: false))
         #expect(detail.language == "en")
         #expect(detail.hiddenLines == 1)
         #expect(detail.quality == "1 capture anomaly recorded; audio may be affected")
         #expect(detail.audio == record.audio)
         #expect(detail.disclosure == record.disclosure)
-        #expect(detail.sourceModifiedAt == modified)
+        #expect(detail.source == source)
         #expect(detail.indexedAt == indexed)
     }
 
@@ -90,6 +91,55 @@ import Foundation
         #expect(MeetingDateRange().isUnbounded && !range.isUnbounded)
     }
 
+    // MARK: - Stamps, audio and failures as the index stores them
+
+    /// A file's stamp is its size and its modification time to the nanosecond, read by path.
+    @Test func aSourceStampIsTheFilesSizeAndNanosecondModificationTime() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("stamp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("100000.json")
+        try Data("hello".utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000.5)], ofItemAtPath: file.path)
+        let stamp = try #require(SourceStamp.read(path: file.path))
+        #expect(stamp == SourceStamp(size: 5, modifiedNanoseconds: 1_700_000_000_500_000_000))
+        #expect(stamp.modifiedAt == Date(timeIntervalSince1970: 1_700_000_000.5))
+        #expect(SourceStamp.read(path: folder.appendingPathComponent("gone.json").path) == nil)
+        #expect(SourceStamp.read(path: folder.path) == nil, "a folder is no file's stamp")
+        #expect(SourceStamp(size: 5, modifiedNanoseconds: 1) != SourceStamp(size: 5, modifiedNanoseconds: 2))
+    }
+
+    /// The audio's stored and wire form: a status code and the channels Re-detect can run on. Fixed words, since index
+    /// rows and agents keep them.
+    @Test func theAudioHasAStableStorageForm() {
+        let forms: [(RecordingAudioAvailability, String)] = [
+            (.available, "available:local,remote"),
+            (RecordingAudioAvailability(status: .removedByStorageLimit(all: true), redetectable: []), "removed_all:"),
+            (RecordingAudioAvailability(status: .removedByStorageLimit(all: false), redetectable: ["remote"]), "removed_part:remote"),
+            (RecordingAudioAvailability(status: .missing(all: true), redetectable: []), "missing_all:"),
+            (RecordingAudioAvailability(status: .missing(all: false), redetectable: ["remote", "local"]), "missing_part:local,remote"),
+            (RecordingAudioAvailability(status: .notListed, redetectable: []), "not_listed:"),
+        ]
+        for (audio, form) in forms {
+            #expect(audio.storageForm == form)
+            #expect(RecordingAudioAvailability(storageForm: form) == audio)
+            #expect(audio.status.code == String(form.prefix { $0 != ":" }))
+        }
+        for bad in ["", "available", "gone:", "available:left", "available:local,,remote", ":local", "missing_all:local:remote"] {
+            #expect(RecordingAudioAvailability(storageForm: bad) == nil, "\(bad)")
+        }
+    }
+
+    /// A recording the index could not read is listed — which file, and why — never only counted.
+    @Test func aFailureNamesItsFileAndWhy() throws {
+        let key = try #require(MeetingKey(rawValue: "2026-01-05/100000-weekly"))
+        let failure = LibraryFailure(key: key, reason: .notJSON, source: SourceStamp(size: 3, modifiedNanoseconds: 7), seenAt: nil)
+        #expect(failure.relativePath == "2026-01-05/100000-weekly.json")
+        #expect(failure.transcript(in: URL(fileURLWithPath: "/r", isDirectory: true)).path == "/r/2026-01-05/100000-weekly.json")
+        #expect(LibraryFailure.Reason.allCases.map(\.rawValue) == ["unreadable", "not_json", "not_a_transcript", "partly_read"])
+        #expect(LibraryFailure.Reason(rawValue: "other") == nil)
+    }
+
     /// The person filter matches a label whatever its case, accents or surrounding spaces — never a part of it.
     @Test func aPersonMatchesIgnoringCaseAndAccents() {
         let person = MeetingRecord.Person(label: "José Álvarez", isNamed: true, source: "remote", seconds: 3)
@@ -100,8 +150,21 @@ import Foundation
         #expect(MeetingRecord.Person(label: "ＡＮＡ", isNamed: true, source: "", seconds: 1).matches(person: "ana"), "full-width letters")
         #expect(!MeetingRecord.Person(label: " ", isNamed: true, source: "", seconds: 1).matches(person: ""),
                 "an empty filter names nobody, even a blank label")
+        #expect(MeetingRecord.Person(label: "Ana\u{00A0}López", isNamed: true, source: "", seconds: 1).matches(person: "ana   lopez"),
+                "inner spaces and no-break spaces are one space")
         #expect(MeetingListing(try! record(), hasSummary: false).includes(person: "ana"))
         #expect(!MeetingListing(try! record(), hasSummary: false).includes(person: "Marc"))
+    }
+
+    /// The fold PR 2 stores beside each label: letters with a stroke or a ligature, which carry no combining accent to
+    /// drop, are spelled as a keyboard without them would.
+    @Test func theNameFoldSpellsEveryLetterPlainly() {
+        let pairs: [(String, String)] = [
+            ("Søren  Kierkegaard", "soren kierkegaard"), ("Łukasz Ćwik", "lukasz cwik"), ("Đorđe", "dorde"), ("Æsa", "aesa"),
+            ("Œuvre", "oeuvre"), ("Straße", "strasse"), ("Ðóra", "dora"), ("Þór", "thor"), ("\tAna\n\u{00A0}Lopez\u{2009}", "ana lopez"),
+        ]
+        for (name, folded) in pairs { #expect(MeetingRecord.Person.fold(name) == folded, "\(name)") }
+        #expect(MeetingRecord.Person.fold(" \u{00A0} ") == "")
     }
 
     // MARK: - A fake satisfies it
@@ -124,7 +187,7 @@ import Foundation
         func search(_ request: MeetingSearchRequest) throws -> [MeetingSearchResult] { throw MeetingLibraryError.searchUnavailable }
         func meeting(_ key: MeetingKey) -> MeetingLookup<MeetingDetail> {
             MeetingKey.resolve(key, among: records.map(\.key)).map { found in
-                MeetingDetail(records.first { $0.key == found }!, hasSummary: false, sourceModifiedAt: nil, indexedAt: nil)
+                MeetingDetail(records.first { $0.key == found }!, hasSummary: false, source: nil, indexedAt: nil)
             }
         }
         func lines(_ request: MeetingLinesRequest) -> MeetingLookup<MeetingLinesPage> {
@@ -134,15 +197,16 @@ import Foundation
                 let page = Array(lines.prefix(request.maxLines))
                 return MeetingLinesPage(key: found, totalLines: record.lines.count, lines: page,
                                         nextFromLine: lines.count > page.count ? page.last.map { $0.ordinal + 1 } : nil,
-                                        hiddenLines: record.hiddenLineCount, sourceModifiedAt: nil)
+                                        hiddenLines: record.hiddenLineCount, source: nil)
             }
         }
         func summary(of key: MeetingKey) -> MeetingLookup<MeetingSummaryText> {
             MeetingKey.resolve(key, among: records.map(\.key)).map {
-                MeetingSummaryText(key: $0, hasSummary: false, modifiedAt: nil, markdown: nil)
+                MeetingSummaryText(key: $0, hasSummary: false, source: nil, markdown: nil)
             }
         }
         func people(limit: Int) -> [PersonListing] { [] }
+        func failures() -> [LibraryFailure] { [] }
     }
 
     @Test func aSynchronousFakeServesTheContract() async throws {
@@ -158,5 +222,6 @@ import Foundation
         #expect(lines.value?.lines.map(\.ordinal) == [0])
         #expect(lines.value?.nextFromLine == 1)
         await #expect(throws: MeetingLibraryError.searchUnavailable) { try await library.search(MeetingSearchRequest(query: "x")) }
+        #expect(try await library.failures().isEmpty)
     }
 }

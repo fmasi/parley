@@ -89,26 +89,47 @@ import Foundation
         }
     }
 
+    private let oneLine: [[String: Any]] = [["start": 0.0, "end": 1.0, "text": "a"]]
+
     @Test func aCleanRecordHasNoQualityLine() {
-        #expect(CaptureQualityNotice.qualityLine(json: ["metadata": [:], "segments": segments(2)]) == nil)
+        #expect(CaptureQualityNotice.qualityLine(json: ["metadata": ["capture_provenance": ["quality_anomaly_count": 0]],
+                                                        "segments": segments(2)]) == nil)
         #expect(CaptureQualityNotice.qualityLine(json: ["metadata": ["capture_provenance": [
             "remote_coverage": ["status": "healthy"], "local_coverage": ["status": "idle"]]], "segments": segments(1)]) == nil)
     }
 
-    /// One line, the body's own words without the file name, starting with a capital: the header of a meeting.
-    @Test(arguments: [
-        (["segments": [[String: Any]]()] as [String: Any], "No speech was transcribed"),
-        (["metadata": ["capture_provenance": ["quality_anomaly_count": 1]], "segments": [["start": 0.0, "end": 1.0, "text": "a"]]]
-            as [String: Any], "1 capture anomaly recorded; audio may be affected"),
-        (["metadata": ["capture_provenance": ["remote_coverage": ["status": "neverDelivered"]]],
-          "segments": [["start": 0.0, "end": 1.0, "text": "a"]]] as [String: Any], "Remote audio not captured"),
-        (["metadata": ["processing_issues": [["chunk": 3, "code": "asr_failed", "track": "local"]]],
-          "segments": [["start": 0.0, "end": 1.0, "text": "a"]]] as [String: Any],
-         "Speech recognition failed on 1 chunk; its audio is kept"),
-        (["metadata": [:]] as [String: Any], "Parley couldn't re-read the transcript to check it"),
-    ])
-    func aRecordWithAProblemSaysItInOneLine(_ document: [String: Any], _ expected: String) {
-        #expect(CaptureQualityNotice.qualityLine(json: document) == expected)
+    /// A transcript with no capture record — an older build's, or the CLI's — is not a clean one: nil would read as clean.
+    /// Said in the header only; the completion notice, posted for the app's own recordings, is unchanged.
+    @Test func aRecordWithoutACaptureRecordSaysSo() {
+        for metadata: [String: Any] in [[:], ["capture_provenance": "yes"], ["capture": ["remote": ["status": "healthy"]]]] {
+            let document: [String: Any] = ["metadata": metadata, "segments": segments(2)]
+            #expect(CaptureQualityNotice.qualityLine(json: document) == "Capture quality not recorded")
+            #expect(CaptureQualityNotice.Facts(json: document).title == "Transcription Complete")
+        }
+        #expect(CaptureQualityNotice.qualityLine(json: ["segments": segments(2)]) == "Capture quality not recorded")
+        #expect(CaptureQualityNotice.qualityLine(json: ["segments": [[String: Any]]()])
+                == "No speech was transcribed; capture quality not recorded")
+    }
+
+    /// One line, the body's own words without the file name, starting with a capital: the header of a meeting. The
+    /// documents are built here, not passed as arguments: `[String: Any]` is not Sendable.
+    @Test func aRecordWithAProblemSaysItInOneLine() {
+        let provenance: [String: Any] = ["quality_anomaly_count": 0]
+        let cases: [([String: Any], String)] = [
+            (["metadata": ["capture_provenance": provenance], "segments": [[String: Any]]()], "No speech was transcribed"),
+            (["metadata": ["capture_provenance": ["quality_anomaly_count": 1]], "segments": oneLine],
+             "1 capture anomaly recorded; audio may be affected"),
+            (["metadata": ["capture_provenance": ["remote_coverage": ["status": "neverDelivered"]]], "segments": oneLine],
+             "Remote audio not captured"),
+            (["metadata": ["capture_provenance": provenance,
+                           "processing_issues": [["chunk": 3, "code": "asr_failed", "track": "local"]]], "segments": oneLine],
+             "Speech recognition failed on 1 chunk; its audio is kept"),
+            (["metadata": [:]], "Parley couldn't re-read the transcript to check it"),
+            (["metadata": ["capture_provenance": provenance]], "Parley couldn't re-read the transcript to check it"),
+        ]
+        for (document, expected) in cases {
+            #expect(CaptureQualityNotice.qualityLine(json: document) == expected)
+        }
     }
 
     /// Echo that was found and marked is said too: the notice body says it, and a reader of the meeting should know why

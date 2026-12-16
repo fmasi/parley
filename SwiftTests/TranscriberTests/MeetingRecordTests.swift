@@ -222,8 +222,10 @@ import Foundation
     }
 
     @Test func theQualityLineIsTheCompletionNoticesForTheSameJSON() throws {
-        let clean = json([line("A", "", "hi", at: 0)])
+        let clean = json([line("A", "", "hi", at: 0)], ["capture_provenance": ["quality_anomaly_count": 0]])
         #expect(try make(clean).qualityLine == nil)
+        #expect(try make(json([line("A", "", "hi", at: 0)])).qualityLine == "Capture quality not recorded",
+                "no capture record is not a clean one")
         let compromised = json([line("A", "", "hi", at: 0)], [
             "capture_provenance": ["quality_anomaly_count": 2, "remote_coverage": ["status": "compromised"]]])
         let record = try make(compromised)
@@ -233,11 +235,12 @@ import Foundation
 
     // MARK: - Pinned to the summarizer
 
-    /// Every fixture of the matrix gives the same lines, speakers, participants and duration from `MeetingRecord` as from
-    /// the summarizer's own parse. The summarizer keeps its parse until #160 folds the two: this is what keeps them one
-    /// rule meanwhile.
-    @Test func theRecordAndTheSummarizerSeeTheSameMeeting() throws {
-        let matrix: [(String, [String: Any])] = [
+    /// The fixture matrix both pins below read: every rule of `make`, each in a document of its own. A fixture without
+    /// `recorded_at` is dated by the summarizer from the file instead, so the equivalence test leaves its date out.
+    private var matrix: [(String, [String: Any])] {
+        let provenance: [String: Any] = ["quality_anomaly_count": 0, "remote_coverage": ["status": "healthy"],
+                                         "local_coverage": ["status": "healthy"]]
+        return [
             ("single stream", json([line("Alice", "", "ship it", at: 0), line("Bob", "", "agreed", at: 3), line("Alice", "", "done", at: 6)])),
             ("flags", json([
                 line("Alice", "", "kept", at: 0), line("Alice", "", "noise", at: 2, ["filtered": true]),
@@ -262,7 +265,27 @@ import Foundation
             ("unknowns only", json([line("Unknown", "", "a", at: 0), line("", "", "b", at: 2), ["start": 4.0, "end": 5.0, "text": "c"]])),
             ("nothing visible", json([line("Alice", "", "noise", at: 0, ["filtered": true])])),
             ("empty", json([])),
+            ("named people", json([line("Ana", "remote", "the plan", at: 0, for: 3), line("Marc", "local", "agreed", at: 4),
+                                   line("Local Speaker 1", "local", "me too", at: 7), line("Ana", "remote", "good", at: 10, for: 1.5)],
+                                  ["capture_provenance": provenance, "language": "en", "dual_stream": true])),
+            ("capture compromised", json([line("Ana", "", "hi", at: 0)], ["capture_provenance": [
+                "quality_anomaly_count": 2, "remote_coverage": ["status": "compromised"]]])),
+            ("older transcript", ["metadata": ["language": "de", "audio_paths": ["/r/2026-01-05/100000-weekly.m4a", "/r/gone.m4a"]],
+                                  "segments": [line("Ana", "", "hallo", at: 0), line("Bo", "", "ja", at: 3)]]),
+            ("audio removed", json([line("Ana", "", "hi", at: 0)], [
+                "capture_provenance": provenance, "audio_paths": ["/r/gone.m4a"], "audio_removed": ["files": ["/r/gone.m4a"]],
+                "disclosure": ["summary_generated": true, "transcript_transmitted": true,
+                               "transcript_transmitted_to": ["remote (example.com)"]]])),
         ]
+    }
+
+    /// Audio files whose path says "gone" are not on disk.
+    private let someAudioGone: (String) -> Bool = { !$0.contains("gone") }
+
+    /// Every fixture of the matrix gives the same lines, speakers, participants and duration from `MeetingRecord` as from
+    /// the summarizer's own parse (and the same date, where `recorded_at` gives one). The summarizer keeps its parse until
+    /// #160 folds the two: this is what keeps them one rule meanwhile.
+    @Test func theRecordAndTheSummarizerSeeTheSameMeeting() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("record-\(UUID().uuidString)/2026-01-05")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
@@ -270,7 +293,7 @@ import Foundation
         for (name, document) in matrix {
             try JSONSerialization.data(withJSONObject: document).write(to: url)
             let (segments, metadata) = try MeetingSummarizer.parseTranscriptForTesting(at: url)
-            let record = try MeetingRecord.make(json: document, transcript: url, fileExists: { _ in true }, calendar: utc)
+            let record = try MeetingRecord.make(json: document, transcript: url, fileExists: someAudioGone, calendar: utc)
             #expect(record.lines.map(\.speaker) == segments.map(\.speaker), "\(name): speakers")
             #expect(record.lines.map(\.text) == segments.map(\.text), "\(name): text")
             #expect(record.lines.map(\.source) == segments.map(\.source), "\(name): sources")
@@ -278,7 +301,9 @@ import Foundation
             #expect(record.lines.map(\.end) == segments.map(\.end), "\(name): ends")
             #expect(record.people.map(\.label) == metadata.speakers, "\(name): participants")
             #expect(record.durationSeconds == metadata.durationSeconds, "\(name): duration")
-            #expect(record.startedAt == metadata.date, "\(name): date")
+            if (document["metadata"] as? [String: Any])?["recorded_at"] != nil {
+                #expect(record.startedAt == metadata.date, "\(name): date")
+            }
             let raw = document["segments"] as? [Any] ?? []
             #expect(record.hiddenLineCount == raw.count - segments.count, "\(name): hidden")
         }
@@ -286,29 +311,27 @@ import Foundation
 
     // MARK: - Rules version
 
-    /// What is visible and who is a person, over a fixed matrix, under the version that names those rules. The index
-    /// re-reads every meeting it read under an older version, so a rule change that does not bump `rulesVersion` would
-    /// leave stale rows behind: this fails until the version is bumped and the new snapshot recorded beside it.
+    /// Everything `make` derives — what is visible, under which speaker, who is a person, the duration, the start, the
+    /// quality line, the audio, the language and the disclosure — over the whole matrix, under the version that names
+    /// those rules. The index re-reads every meeting it read under an older version, so a rule change (here or in a rule
+    /// `make` calls: `promptSpeaker`, `CaptureQualityNotice`, `RecordingAudioAvailability`) that does not bump
+    /// `rulesVersion` would leave stale rows behind: this fails until the version is bumped and the new snapshot recorded
+    /// beside it.
     @Test func theRulesVersionNamesTheseRules() throws {
-        let fixtures: [[String: Any]] = [
-            json(call(), ["echo_clusters": [cluster(echo)]]),
-            json(call(echoSpeaker: "Dana") + [line("Remote Unknown", "remote", "x", at: 20)],
-                 ["echo_clusters": [cluster(echo)], "speaker_names": [echo: "Dana"]]),
-            json([line("Ana", "", "a", at: 0, ["filtered": true]), line("Ana", "", "b", at: 2, ["duplicate": true]),
-                  line("Ana", "", "c", at: 4, ["time_unknown": true]), line("Speaker 2", "", "d", at: 6), line("Unknown", "", "e", at: 8)]),
-        ]
-        let snapshot = try fixtures.map { fixture -> String in
-            let record = try make(fixture)
+        let snapshot = try matrix.map { name, fixture -> String in
+            let record = try MeetingRecord.make(json: fixture, transcript: transcript, fileExists: someAudioGone, calendar: utc)
             let lines = record.lines.map { "\($0.ordinal):\($0.speaker)" }.joined(separator: ",")
-            let people = record.people.map { "\($0.label)\($0.isNamed ? "+" : "-")\($0.source)" }.joined(separator: ",")
-            return "[\(lines)] [\(people)] hidden=\(record.hiddenLineCount)"
-        }.joined(separator: " | ")
+            let people = record.people.map { "\($0.label)\($0.isNamed ? "+" : "-")\($0.source)@\($0.seconds)" }.joined(separator: ",")
+            return "\(name): [\(lines)] [\(people)] hidden=\(record.hiddenLineCount) duration=\(record.durationSeconds)"
+                + " start=\(record.startedAt.map { "\($0.timeIntervalSince1970)" } ?? "nil") language=\(record.language ?? "nil")"
+                + " quality=\(record.qualityLine ?? "nil") audio=\(record.audio.storageForm) disclosure=\(record.disclosure ?? "nil")"
+        }.joined(separator: "\n")
         let recorded: [Int: String] = [
-            1: "[0:Remote Speaker 1,2:Local Speaker 1,3:Local Unknown] [Remote Speaker 1-remote,Local Speaker 1-local] hidden=1"
-                + " | [0:Remote Speaker 1,2:Local Speaker 1,3:Local Unknown,4:Remote Unknown] [Remote Speaker 1-remote,Local Speaker 1-local] hidden=1"
-                + " | [3:Speaker 2,4:Unknown] [Speaker 2-] hidden=3",
+            1: """
+            PENDING
+            """,
         ]
         #expect(snapshot == recorded[MeetingRecord.rulesVersion],
-                "the visibility or people rules changed: bump MeetingRecord.rulesVersion and record the new snapshot under it")
+                "a rule of MeetingRecord.make changed: bump MeetingRecord.rulesVersion and record the new snapshot under it:\n\(snapshot)")
     }
 }
