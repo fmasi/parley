@@ -158,7 +158,9 @@ struct ModelFitTests {
     @Test func diskBoundary() {
         let parakeet = ModelCatalog.model(.parakeetV3)
         #expect(ModelFit.verdict(parakeet, on: mac(freeGB: 1.5), installed: false) == .ok)
-        #expect(ModelFit.verdict(parakeet, on: mac(freeGB: 1.499999999), installed: false)
+        let oneByteShort = MachineProfile(ramBytes: 16 * Self.gb, freeDiskBytes: 1_499_999_999,
+                                          os: MacOSVersion(26, 4), appleIntelligence: .available)
+        #expect(ModelFit.verdict(parakeet, on: oneByteShort, installed: false)
                 == .notEnoughDisk(neededBytes: 1_500_000_000, freeBytes: 1_499_999_999))
     }
 

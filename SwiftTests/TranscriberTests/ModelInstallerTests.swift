@@ -164,7 +164,7 @@ struct ModelInstallerTests {
     }
 
     @Test func theParakeetInstallerOwnsOnlyItsASRFolder() {
-        let live = PartedModelInstaller.parakeet
+        let live = PartedModelInstaller.parakeet()
         #expect(live.model == .parakeetV3)
         #expect(live.parts.map(\.name) == ["Parakeet", "Diarization and VAD"])
         #expect(live.parts.map(\.bytes).reduce(0, +) == ModelCatalog.model(.parakeetV3).downloadBytes)
