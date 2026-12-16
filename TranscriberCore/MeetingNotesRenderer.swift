@@ -1,14 +1,21 @@
 import Foundation
 
 /// Text from a model, made safe for one Markdown line (zero-setup summaries §4.4): whitespace runs and
-/// line breaks become one space, and what would open a heading, a quote or a list at its start is dropped,
-/// so transcript content repeated by the model can never forge a section or a banner.
+/// line breaks become one space, and what would open a heading, a quote, a list, a code fence or an HTML
+/// comment at its start is dropped, so transcript content repeated by the model can never forge a section
+/// or a banner, or swallow the rest of the file.
 enum NotesText {
     static func oneLine(_ text: String) -> String {
         var s = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
         while true {
             if s.hasPrefix(">") {
                 s = String(s.dropFirst())
+            } else if s.hasPrefix("```") || s.hasPrefix("~~~") {
+                // A fence would turn the rest of the file into code.
+                s = String(s.drop(while: { $0 == "`" || $0 == "~" }))
+            } else if s.hasPrefix("<!--") {
+                // An HTML comment would hide the rest of the file.
+                s = String(s.dropFirst(4))
             } else if let marker = s.first, "#-*+".contains(marker) {
                 // A `#` run, or a list marker, opens a block only when a space or the end follows it.
                 let run = marker == "#" ? s.prefix(while: { $0 == "#" }) : s.prefix(1)
@@ -79,6 +86,8 @@ public enum MeetingNotesRenderer {
             section("Summary", [summary])
         } else if notes.chunksTotal == 0 {
             section("Summary", ["Nothing was said in this recording."])
+        } else if notes.nothingToNote {
+            section("Summary", ["Nothing to note: no decisions, action items or open questions."])
         } else {
             section("Summary", notes.gists.map { "- \(NotesText.oneLine($0))" })
         }

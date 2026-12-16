@@ -606,5 +606,131 @@ import Testing
         let notes = try await Self.summarizer(FakeNotesModel()).summarize(segments: Self.short, language: Self.english)
         #expect(SummaryResponse(markdown: "x", truncated: false, notes: notes).notes == notes)
     }
-}
 
+    // MARK: - review fixes
+
+    @Test func aMeetingWithNothingToNoteSkipsTheReduce() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in Self.empty() }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        #expect(model.calls(.overview).isEmpty)
+        #expect(notes.overview == nil)
+        #expect(!notes.overviewFailed)
+    }
+
+    enum ItemKind: CaseIterable { case decision, action, question }
+
+    @Test(arguments: ItemKind.allCases)
+    func everyReducePromptFitsItsBudgetWhenTheItemsAreMany(kind: ItemKind) async throws {
+        let model = FakeNotesModel()
+        model.contextTokens = 1600
+        model.onExtract = { request in
+            let n = FakeNotesModel.lineNumbers(in: request.prompt).first!
+            let texts = (0..<4).map { k in (0..<12).map { "w\(n)x\(k)y\($0)" }.joined(separator: " ") }
+            let items = texts.map { NotesItem(text: $0, people: [], lines: [n]) }
+            switch kind {
+            case .decision: return ChunkNotes(gist: ["part \(n)"], decisions: items, openQuestions: [], actions: [])
+            case .question: return ChunkNotes(gist: ["part \(n)"], decisions: [], openQuestions: items, actions: [])
+            case .action:
+                let actions = texts.map { ActionItem(owner: "Bob", task: $0, deadline: nil, lines: [n]) }
+                return ChunkNotes(gist: ["part \(n)"], decisions: [], openQuestions: [], actions: actions)
+            }
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.long(turns: 150), language: Self.english)
+        #expect(notes.decisions.count + notes.actions.count + notes.openQuestions.count > 20)
+        let budget = MapReduceSummarizer.reduceBudget(contextTokens: 1600)
+        #expect(!model.calls(.overview).isEmpty)
+        for call in model.calls(.overview) {
+            #expect(MapReduceSummarizer.estimate(call.request.prompt) <= budget)
+        }
+    }
+
+    @Test func aPointTooLongForTheOverviewIsCutToFit() async throws {
+        let model = FakeNotesModel()
+        model.contextTokens = 1600
+        let giant = (0..<1500).map { "word\($0)" }.joined(separator: " ")
+        model.onExtract = { request in
+            ChunkNotes(gist: [giant], decisions: [], openQuestions: [], actions: [])
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        let budget = MapReduceSummarizer.reduceBudget(contextTokens: 1600)
+        let calls = model.calls(.overview)
+        #expect(calls.count == 1)
+        #expect(calls.allSatisfy { MapReduceSummarizer.estimate($0.request.prompt) <= budget })
+        #expect(calls.first?.request.prompt.contains("word0 word1") == true)
+        #expect(notes.overview != nil)
+    }
+
+    @Test func groupSummariesThatStayLongAreLeftOutUntilTheOverviewFits() async throws {
+        let model = FakeNotesModel()
+        model.contextTokens = 1600
+        model.onExtract = { request in
+            let n = FakeNotesModel.lineNumbers(in: request.prompt).first!
+            return ChunkNotes(gist: ["part \(n) " + String(repeating: "detail ", count: 60)], decisions: [],
+                              openQuestions: [], actions: [])
+        }
+        // Each group reduce answers as long as it was asked: reducing never makes the points shorter.
+        model.onOverview = { request in
+            MeetingOverview(title: "Budget review", summary: String(request.prompt.suffix(900)), topics: [])
+        }
+        _ = try await Self.summarizer(model).summarize(segments: Self.long(turns: 150), language: Self.english)
+        let budget = MapReduceSummarizer.reduceBudget(contextTokens: 1600)
+        let last = try #require(model.calls(.overview).last)
+        #expect(MapReduceSummarizer.estimate(last.request.prompt) <= budget)
+    }
+
+    @Test func aPersonNamedTwiceIsListedOnce() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in
+            ChunkNotes(gist: ["g"], decisions: [NotesItem(text: "Launch in March", people: ["alice", "Alice", " ALICE "], lines: [1])],
+                       openQuestions: [], actions: [])
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        #expect(notes.decisions.first?.people == ["Alice"])
+    }
+
+    /// The first chunk's line count, from a run that fails nothing (chunking does not depend on time).
+    private static func firstChunkLines(_ segments: [SummarySegment]) async throws -> Int {
+        let probe = FakeNotesModel()
+        _ = try await Self.summarizer(probe).summarize(segments: segments, language: Self.english)
+        return FakeNotesModel.lineNumbers(in: probe.calls(.extract)[0].request.prompt).count
+    }
+
+    /// `long()` with line 1 lasting so that the first chunk holds `half` of the meeting's time, plus `extra` seconds.
+    private static func failingFirstChunk(extraSeconds: Double) async throws -> (FakeNotesModel, [SummarySegment]) {
+        let n = Self.long().count
+        let k = try await firstChunkLines(Self.long())
+        // first + 5(k-1) = (first + 5(n-1)) / 2  ⇒  first = 5(n-1) − 10(k-1)
+        let first = 5 * Double(n - 1) - 10 * Double(k - 1) + extraSeconds
+        let model = FakeNotesModel()
+        model.onExtract = { request in
+            if FakeNotesModel.lineNumbers(in: request.prompt).contains(1) { throw OnDeviceModelFailure.guardrail }
+            return FakeNotesModel.citeEveryLine(request)
+        }
+        model.onExtractPlain = { _ in "Sorry." }
+        return (model, Self.long(firstLineSeconds: first))
+    }
+
+    @Test func exactlyHalfTheSpeechFailedFailsTheJob() async throws {
+        let (model, segments) = try await Self.failingFirstChunk(extraSeconds: 0)
+        await #expect(throws: OnDeviceSummaryError.mostlyFailed) {
+            _ = try await Self.summarizer(model).summarize(segments: segments, language: Self.english)
+        }
+    }
+
+    @Test func justUnderHalfIsPartial() async throws {
+        let (model, segments) = try await Self.failingFirstChunk(extraSeconds: -2)
+        let notes = try await Self.summarizer(model).summarize(segments: segments, language: Self.english)
+        #expect(notes.partial)
+    }
+
+    @Test func peopleWhoAreNotSpeakersAreDropped() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in
+            ChunkNotes(gist: ["g"], decisions: [NotesItem(text: "Launch in March", people: ["alice", "Mallory", "Bob"], lines: [1])],
+                       openQuestions: [], actions: [])
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        #expect(notes.decisions.first?.people == ["Alice", "Bob"])
+    }
+}

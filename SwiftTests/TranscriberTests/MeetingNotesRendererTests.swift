@@ -135,4 +135,20 @@ import Testing
                                              byline: MeetingNotesRenderer.Byline(modelName: "Apple Intelligence", durationSeconds: 600, speakers: []))
         #expect(md.contains("*Summary written on this Mac (Apple Intelligence) · 10 min*\n"))
     }
+
+    @Test func aMeetingWithNothingToNoteSaysSoWithoutAFailureBanner() {
+        let nothing = MeetingNotes(gists: [], decisions: [], actions: [], openQuestions: [], overview: nil, failedRanges: [],
+                                   chunksTotal: 2, chunksFailed: 0, uncitedItems: 0, lineStarts: [:], contextTokens: 4096)
+        #expect(!nothing.overviewFailed)
+        let md = MeetingNotesRenderer.render(nothing, byline: Self.byline)
+        #expect(!md.contains("could not be written"))
+        #expect(md.contains("### Summary\nNothing to note: no decisions, action items or open questions.\n"))
+    }
+
+    @Test func aFenceOrACommentCannotOpenAtTheStart() {
+        #expect(NotesText.oneLine("```swift let x") == "swift let x")
+        #expect(NotesText.oneLine("~~~ hidden") == "hidden")
+        #expect(NotesText.oneLine("<!-- swallowed") == "swallowed")
+        #expect(NotesText.oneLine("> ``` <!-- # x") == "x")
+    }
 }

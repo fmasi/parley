@@ -50,8 +50,13 @@ public struct MeetingNotes: Equatable, Sendable {
 
     /// Part of the meeting could not be summarised: the file says which part.
     public var partial: Bool { !failedRanges.isEmpty }
+    /// The model read the meeting and found nothing to note: no point, decision, action item or question.
+    /// No overview is asked for then: a title or a summary written from an empty prompt would be invented.
+    public var nothingToNote: Bool {
+        gists.isEmpty && decisions.isEmpty && actions.isEmpty && openQuestions.isEmpty
+    }
     /// There was something to summarise, but no overview could be written.
-    public var overviewFailed: Bool { overview == nil && chunksTotal > 0 }
+    public var overviewFailed: Bool { overview == nil && chunksTotal > 0 && !nothingToNote }
 }
 
 /// Why an on-device summary was not written.
@@ -165,8 +170,10 @@ public struct MapReduceSummarizer: Sendable {
         let decisions = Self.merged(found.decisions)
         let questions = Self.merged(found.questions)
         let actions = Self.mergedActions(found.actions)
-        let overview = try await run.reduce(gists: found.gist, decisions: decisions, actions: actions,
-                                            questions: questions, contextTokens: contextTokens)
+        let nothingToNote = found.gist.isEmpty && decisions.isEmpty && actions.isEmpty && questions.isEmpty
+        let overview = nothingToNote ? nil
+            : try await run.reduce(gists: found.gist, decisions: decisions, actions: actions,
+                                   questions: questions, contextTokens: contextTokens)
 
         return MeetingNotes(gists: found.gist, decisions: decisions, actions: actions, openQuestions: questions,
                             overview: overview, failedRanges: Self.ranges(failedPieces), chunksTotal: chunks.count,
@@ -214,6 +221,29 @@ public struct MapReduceSummarizer: Sendable {
         }
         if !questions.isEmpty { parts.append("Open questions:\n" + questions.map { "- \($0.text)" }.joined(separator: "\n")) }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Tokens a reduce prompt may take: the context, less the instructions, the schema and the reply.
+    static func reduceBudget(contextTokens: Int) -> Int {
+        TranscriptChunker.budget(contextTokens: contextTokens,
+                                 fixedTokens: estimate(reduceInstructions) + schemaTokenAllowance)
+    }
+
+    /// The share of the reduce budget the decisions, action items and questions may take in the final
+    /// prompt; the rest is the points'. The items reach the file from the notes, not from the overview,
+    /// so the ones left out of the prompt are lost to the title and summary only.
+    static let reduceItemShare = 0.5
+
+    /// The longest prefix of each list, decisions first, then action items, then questions, whose reduce
+    /// prompt (with no points) fits `budget`.
+    static func itemsFitting(decisions: [NotesItem], actions: [ActionItem], questions: [NotesItem],
+                             budget: Int) -> (decisions: [NotesItem], actions: [ActionItem], questions: [NotesItem]) {
+        var d: [NotesItem] = [], a: [ActionItem] = [], q: [NotesItem] = []
+        func fits() -> Bool { estimate(reducePrompt(points: [], decisions: d, actions: a, questions: q)) <= budget }
+        for item in decisions { d.append(item); if !fits() { d.removeLast(); break } }
+        for item in actions { a.append(item); if !fits() { a.removeLast(); break } }
+        for item in questions { q.append(item); if !fits() { q.removeLast(); break } }
+        return (d, a, q)
     }
 
     /// Tokens `text` may take, estimated conservatively (where the OS cannot count).
@@ -293,7 +323,10 @@ public struct MapReduceSummarizer: Sendable {
             guard !text.isEmpty else { return nil }
             let lines = cited(raw.lines)
             guard !lines.isEmpty else { uncited += 1; return nil }
-            return NotesItem(text: text, people: raw.people.map(NotesText.oneLine).filter { !$0.isEmpty }, lines: lines)
+            // Only the meeting's own speakers, named as the transcript names them: never a name invented.
+            var people: [String] = []
+            for name in raw.people.compactMap({ speaker($0, in: speakers) }) where !people.contains(name) { people.append(name) }
+            return NotesItem(text: text, people: people, lines: lines)
         }
         out.gist = notes.gist.map(NotesText.oneLine).filter { !$0.isEmpty }
         out.decisions = notes.decisions.compactMap(item)
@@ -463,10 +496,14 @@ private struct Run {
     /// The overview. nil when the model could not write it; a job-level failure still throws.
     func reduce(gists: [String], decisions: [NotesItem], actions: [ActionItem], questions: [NotesItem],
                 contextTokens: Int) async throws -> MeetingOverview? {
-        let fixed = MapReduceSummarizer.estimate(MapReduceSummarizer.reduceInstructions) + MapReduceSummarizer.schemaTokenAllowance
-        let budget = TranscriptChunker.budget(contextTokens: contextTokens, fixedTokens: fixed)
+        let budget = MapReduceSummarizer.reduceBudget(contextTokens: contextTokens)
+        // The items take at most their share of the final prompt; the points are reduced into the rest.
+        let items = MapReduceSummarizer.itemsFitting(
+            decisions: decisions, actions: actions, questions: questions,
+            budget: Int(Double(budget) * MapReduceSummarizer.reduceItemShare))
         func prompt(_ points: [String]) -> String {
-            MapReduceSummarizer.reducePrompt(points: points, decisions: decisions, actions: actions, questions: questions)
+            MapReduceSummarizer.reducePrompt(points: points, decisions: items.decisions, actions: items.actions,
+                                             questions: items.questions)
         }
         var points = gists
         var depth = 0
@@ -479,6 +516,15 @@ private struct Run {
                 if !partial.summary.isEmpty { next.append(partial.summary) }
             }
             points = next
+        }
+        // Still over after the deepest reduce: the points that fit, in order; one point too long, cut.
+        while MapReduceSummarizer.estimate(prompt(points)) > budget, points.count > 1 { points.removeLast() }
+        if let only = points.first, points.count == 1 {
+            let over = MapReduceSummarizer.estimate(prompt(points)) - budget
+            if over > 0 {
+                let cut = Int((Double(over) * TranscriptChunker.uncountedCharsPerToken).rounded(.up)) + 1
+                points = [String(only.prefix(max(0, only.count - cut)))]
+            }
         }
         return try await overview(prompt(points))
     }
