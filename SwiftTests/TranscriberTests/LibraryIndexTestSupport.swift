@@ -79,6 +79,8 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
     private var mainThreadCalls = 0
     /// Called with the path before a file's contents are returned, outside the lock: change the file, close the gate.
     var beforeContents: (@Sendable (String) -> Void)?
+    /// Called with the folder's path before it is listed, outside the lock.
+    var beforeNames: (@Sendable (String) -> Void)?
 
     init(root: URL = FakeLibraryFolder.root) {
         base = root
@@ -136,7 +138,8 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
     // MARK: LibraryFolder
 
     func names(in folder: URL) -> [String]? {
-        lock.withLock {
+        beforeNames?(folder.path)
+        return lock.withLock {
             note()
             let path = folder.path
             listedFolders.append(path)

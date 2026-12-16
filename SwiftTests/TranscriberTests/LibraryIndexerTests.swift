@@ -361,6 +361,73 @@ import Testing
         await h.close()
     }
 
+    /// A listing can take seconds on a slow share, and a recording can start meanwhile: the gate is asked again before
+    /// anything is written. Here it closes while the root lists — the index is not even opened.
+    @Test func aRecordingThatStartsWhileTheRootListsWritesNothing() async throws {
+        let h = try Harness()
+        try three(h)
+        let gate = h.gate
+        h.folder.beforeNames = { path in if path == FakeLibraryFolder.root.path { gate.set(false) } }
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .paused))
+        #expect(h.folder.listed == [FakeLibraryFolder.root.path], "no day folder was listed after it")
+        #expect(!FileManager.default.fileExists(atPath: LibraryDatabase.url(in: h.scratch).path))
+        await h.close()
+    }
+
+    /// The same for a root that does not list: "the folder did not answer" is a write too.
+    @Test func aRecordingThatStartsWhileAnUnreachableRootListsWritesNothing() async throws {
+        let h = try Harness()
+        try three(h)
+        h.folder.setListable("", false)
+        let gate = h.gate
+        h.folder.beforeNames = { _ in gate.set(false) }
+        #expect(await h.pass().read == 0)
+        #expect(!FileManager.default.fileExists(atPath: LibraryDatabase.url(in: h.scratch).path))
+        await h.close()
+    }
+
+    /// It closes while the first day folder lists: the next is not listed.
+    @Test func aRecordingThatStartsWhileADayFolderListsStopsTheListing() async throws {
+        let h = try Harness()
+        try three(h)
+        await h.pass()
+        h.folder.forget()
+        let gate = h.gate
+        h.folder.beforeNames = { path in if path.hasSuffix("2026-01-06") { gate.set(false) } }
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .paused))
+        #expect(h.folder.listed == [FakeLibraryFolder.root.path, "/lib/2026-01-06"])
+        await h.close()
+    }
+
+    /// It closes while the LAST day folder lists: what the listing found is not acted on — no row is removed.
+    @Test func aRecordingThatStartsDuringTheListingRemovesNothing() async throws {
+        let h = try Harness()
+        try three(h)
+        await h.pass()
+        h.folder.remove("\(review).json")
+        let gate = h.gate
+        h.folder.beforeNames = { path in if path.hasSuffix("2026-01-05") { gate.set(false) } }
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .paused))
+        #expect(try await h.keys() == [later, review, weekly], "the row waits for the return to idle")
+
+        h.folder.beforeNames = nil
+        h.gate.set(true)
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .finished, removed: 1))
+        await h.close()
+    }
+
+    /// It closes while the last file is read: that file is finished, and the pass does not go on to say "up to date".
+    @Test func aRecordingThatStartsDuringTheLastFileLeavesThePassUnfinished() async throws {
+        let h = try Harness()
+        try three(h)
+        let gate = h.gate
+        h.folder.beforeContents = { path in if path.contains("100000-weekly") { gate.set(false) } }
+        #expect(await h.pass() == LibraryIndexer.Outcome(end: .paused, read: 3))
+        let status = try await h.reader.status()
+        #expect(status.state == .building && status.checkedAt == nil && status.meetings == 3)
+        await h.close()
+    }
+
     // MARK: - A folder that does not answer
 
     /// A hung share: the read is bounded, the pass ends, the rows stay. Nothing retries on a timer.
