@@ -478,7 +478,7 @@ import Testing
         let first = h.model.pendingSearch
         h.sleeper!.releaseAll()
         await first?.value
-        #expect(h.model.listContent == .noResults(LibraryWindowText.noResults(query: "zz", read: nil)))
+        #expect(h.model.listContent == .noResults(LibraryWindowText.noResults(query: "zz", read: nil, of: nil)))
         h.model.setQuery("budget")
         #expect(h.model.listContent == .searching, "its search has not run yet")
         h.model.close()

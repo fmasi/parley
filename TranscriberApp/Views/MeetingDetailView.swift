@@ -5,7 +5,6 @@ import TranscriberCore
 /// there is one, the transcript as speaker turns with times you can play from. Draws `LibraryModel.detail`.
 struct MeetingDetailView: View {
     let model: LibraryModel
-    let root: URL
     let onRename: (URL) -> Void
     let onReveal: (URL) -> Void
 
@@ -18,7 +17,7 @@ struct MeetingDetailView: View {
         case .message(_, let message):
             centered(message)
         case .loaded(let shown, let content):
-            LoadedMeeting(model: model, root: root, shown: shown, content: content, onRename: onRename, onReveal: onReveal)
+            LoadedMeeting(model: model, shown: shown, content: content, onRename: onRename, onReveal: onReveal)
                 // A search hit on the meeting already shown opens it again, on that line.
                 .id("\(shown.key.rawValue)#\(model.selection?.line ?? -1)")
         }
@@ -36,7 +35,6 @@ struct MeetingDetailView: View {
 
 private struct LoadedMeeting: View {
     let model: LibraryModel
-    let root: URL
     let shown: MeetingDetailPresentation
     let content: MeetingDetailContent
     let onRename: (URL) -> Void
@@ -44,10 +42,9 @@ private struct LoadedMeeting: View {
 
     @State private var tab: MeetingDetailTab
 
-    init(model: LibraryModel, root: URL, shown: MeetingDetailPresentation, content: MeetingDetailContent,
+    init(model: LibraryModel, shown: MeetingDetailPresentation, content: MeetingDetailContent,
          onRename: @escaping (URL) -> Void, onReveal: @escaping (URL) -> Void) {
         self.model = model
-        self.root = root
         self.shown = shown
         self.content = content
         self.onRename = onRename
@@ -56,7 +53,8 @@ private struct LoadedMeeting: View {
         _tab = State(initialValue: model.selection?.line != nil ? .transcript : shown.initialTab)
     }
 
-    private var transcript: URL { shown.key.transcript(in: root) }
+    /// The transcript in the recordings folder the model reads now (`LibraryModel.root`; another folder clears the selection).
+    private var transcript: URL? { model.root.map { shown.key.transcript(in: $0) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -97,8 +95,10 @@ private struct LoadedMeeting: View {
             if shown.changedSinceRead { warning(LibraryWindowText.changedSinceRead, symbol: "arrow.triangle.2.circlepath", tint: .secondary) }
             HStack(spacing: 8) {
                 playButton
-                Button(LibraryWindowText.rename) { onRename(transcript) }
-                Button(LibraryWindowText.revealInFinder) { onReveal(transcript) }
+                Button(LibraryWindowText.rename) { if let transcript { onRename(transcript) } }
+                    .disabled(transcript == nil)
+                Button(LibraryWindowText.revealInFinder) { if let transcript { onReveal(transcript) } }
+                    .disabled(transcript == nil)
             }
             .padding(.top, 4)
             if let message = model.playbackMessage {
@@ -111,7 +111,7 @@ private struct LoadedMeeting: View {
         if model.isPlaying {
             Button(LibraryWindowText.stop) { model.stopPlayback() }
         } else {
-            let decision = model.playDecision(audio: content.record.audio)
+            let decision = model.playDecision(audio: content.record.audio, timeline: content.timeline)
             Button(LibraryWindowText.play) { play(from: 0) }
                 .disabled(decision != .allowed)
                 .help(disabledReason(decision) ?? "")
@@ -160,7 +160,7 @@ private struct LoadedMeeting: View {
 
     private var transcriptView: some View {
         let focus = model.selection?.key == shown.key ? model.selection : nil
-        let playable = model.playDecision(audio: content.record.audio) == .allowed
+        let playable = model.playDecision(audio: content.record.audio, timeline: content.timeline) == .allowed
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -172,16 +172,21 @@ private struct LoadedMeeting: View {
                             Text(turn.speaker).font(.subheadline.weight(.semibold))
                             ForEach(turn.lines, id: \.ordinal) { line in
                                 lineRow(line, focus: focus, playable: playable)
-                                    .id(line.ordinal)
                             }
                         }
+                        // The turn, not the line, is the scroll target: a LazyVStack can only scroll to its own
+                        // children, which it can place before they are built; a line inside a turn it has not built
+                        // yet has no position to scroll to.
+                        .id(turn.id)
                     }
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onAppear {
-                if let line = focus?.line { proxy.scrollTo(line, anchor: .center) }
+                if let line = focus?.line, let turn = shown.turns.first(where: { $0.lines.contains { $0.ordinal == line } }) {
+                    proxy.scrollTo(turn.id, anchor: .top)
+                }
             }
         }
     }
@@ -194,7 +199,7 @@ private struct LoadedMeeting: View {
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(playable ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .disabled(!playable)
-                .help(playable ? LibraryWindowText.play : disabledReason(model.playDecision(audio: content.record.audio)) ?? "")
+                .help(playable ? LibraryWindowText.play : disabledReason(model.playDecision(audio: content.record.audio, timeline: content.timeline)) ?? "")
             Text(isFocus ? highlighted(line.text, focus?.highlights ?? []) : AttributedString(line.text))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)

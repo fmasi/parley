@@ -6,8 +6,16 @@ public enum LibraryPause: Equatable, Sendable {
     case recording, transcribing
 
     public init?(_ phase: AppState.Phase) {
+        self.init(phase, startInFlight: false)
+    }
+
+    /// A start in flight is a recording already (#152 review): the phase stays `.idle` until the helper has answered,
+    /// and nothing may play or index into the capture that is starting. The index gate is open only when this is nil.
+    public init?(_ phase: AppState.Phase, startInFlight: Bool) {
         switch phase {
-        case .idle: return nil
+        case .idle:
+            guard startInFlight else { return nil }
+            self = .recording
         case .recording: self = .recording
         case .transcribing: self = .transcribing
         }
@@ -147,7 +155,9 @@ public enum LibraryWindowState {
         if let pause {
             return neverListed || status.unreadRecordings > failures ? .paused(pause) : (failures > 0 ? .noneReadable(failures) : .empty)
         }
-        if neverListed || status.state == .building { return .firstBuild(read: status.meetings, of: status.onDisk) }
+        if neverListed || status.state == .building || status.unreadRecordings > failures {
+            return .firstBuild(read: status.meetings, of: status.onDisk)
+        }
         if failures > 0 { return .noneReadable(failures) }
         return .empty
     }

@@ -156,7 +156,8 @@ struct MenuView: View {
                     dismissPanel()
                     LibraryWindowController.shared.show(
                         root: URL(fileURLWithPath: configManager.config.recordingDirectory, isDirectory: true),
-                        appState: appState
+                        appState: appState,
+                        recording: coordinator
                     )
                 }
 

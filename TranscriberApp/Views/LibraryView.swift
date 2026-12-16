@@ -5,7 +5,6 @@ import TranscriberCore
 /// `LibraryModel`; every state, string and decision comes from Core.
 struct LibraryView: View {
     let model: LibraryModel
-    let root: URL
     let onRename: (URL) -> Void
     let onReveal: (URL) -> Void
     let onOpenFolder: () -> Void
@@ -17,11 +16,11 @@ struct LibraryView: View {
         HSplitView {
             listPane
                 .frame(minWidth: 280, idealWidth: 340, maxWidth: 480)
-            MeetingDetailView(model: model, root: root, onRename: onRename, onReveal: onReveal)
+            MeetingDetailView(model: model, onRename: onRename, onReveal: onReveal)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
         .sheet(isPresented: $showingProblems) {
-            LibraryProblemsView(problems: model.problems, root: root, onReveal: onReveal) { showingProblems = false }
+            LibraryProblemsView(problems: model.problems, root: model.root, onReveal: onReveal) { showingProblems = false }
         }
     }
 
@@ -271,7 +270,7 @@ struct LibraryNotice: View {
 /// "Show…": the recordings the index could not read and the files it skipped, each with Reveal in Finder.
 private struct LibraryProblemsView: View {
     let problems: [LibraryProblem]
-    let root: URL
+    let root: URL?
     let onReveal: (URL) -> Void
     let onDone: () -> Void
 
@@ -285,8 +284,11 @@ private struct LibraryProblemsView: View {
                         Text(problem.reason).font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(LibraryWindowText.revealInFinder) { onReveal(root.appendingPathComponent(problem.relativePath)) }
-                        .controlSize(.small)
+                    Button(LibraryWindowText.revealInFinder) {
+                        if let root { onReveal(root.appendingPathComponent(problem.relativePath)) }
+                    }
+                    .controlSize(.small)
+                    .disabled(root == nil)
                 }
             }
             .frame(minHeight: 200)

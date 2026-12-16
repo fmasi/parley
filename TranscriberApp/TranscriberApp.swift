@@ -187,6 +187,8 @@ struct TranscriberApp: App {
         coordinator.onRecordingStarted = {
             Task { @MainActor in await Self.verifyCrashProtection(appState: state) }
         }
+        // Before the helper is asked to capture: the Meetings window's playback stops and the library index pauses (#152).
+        coordinator.onCaptureWillStart = { LibraryWindowController.shared.captureWillStart() }
         systemEvents = SystemEventObserver(coordinator: coordinator)
         let recordingLauncher = RecordingLauncher(
             coordinator: coordinator, configManager: ConfigManager.shared, calendarService: calendarService

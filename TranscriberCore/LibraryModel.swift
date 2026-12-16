@@ -47,16 +47,21 @@ public enum LibraryDetailState: Equatable {
         public let reconcile: @MainActor (LibraryReconcile.Scope) -> Void
         /// Returns once no index pass is running (`LibraryIndexCoordinator.settled`).
         public let settled: @Sendable () async -> Void
+        /// Whether an index pass is running now (`LibraryIndexCoordinator.isRunning`): the build's progress is read again
+        /// only while one is, so a pass that ended — finished, failed or paused — stops the poll.
+        public let isIndexing: @Sendable () -> Bool
         public let sleep: @Sendable (Duration) async throws -> Void
 
         public init(library: any LibraryWindowReading, details: any MeetingDetailReading, player: any LibraryAudioPlaying,
                     reconcile: @escaping @MainActor (LibraryReconcile.Scope) -> Void, settled: @escaping @Sendable () async -> Void,
+                    isIndexing: @escaping @Sendable () -> Bool,
                     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
             self.library = library
             self.details = details
             self.player = player
             self.reconcile = reconcile
             self.settled = settled
+            self.isIndexing = isIndexing
             self.sleep = sleep
         }
     }
@@ -117,8 +122,9 @@ public enum LibraryDetailState: Equatable {
 
     public var problems: [LibraryProblem] { LibraryWindowState.problems(failures: failures, skipped: skippedFiles) }
 
-    public func playDecision(audio: RecordingAudioAvailability) -> LibraryPlayback.Decision {
-        LibraryPlayback.decision(isIdle: pause == nil, audio: audio)
+    /// Whether Play is offered for a meeting with this audio and timeline (an old two-file recording is not playable).
+    public func playDecision(audio: RecordingAudioAvailability, timeline: LibraryPlaybackTimeline) -> LibraryPlayback.Decision {
+        LibraryPlayback.decision(isIdle: pause == nil, audio: audio, timeline: timeline)
     }
 
     public func rowDate(_ listing: MeetingListing) -> String { LibraryWindowText.rowDate(listing.startedAt, locale: locale, timeZone: timeZone) }
@@ -132,6 +138,12 @@ public enum LibraryDetailState: Equatable {
     /// for (it runs once Parley is idle), and the index is read again when it is done.
     public func open(root: URL) async {
         isOpen = true
+        if let previous = self.root, previous != root {
+            // Another recordings folder is another library: what was selected in the old one is not in it.
+            selection = nil
+            detail = .none
+            stopPlayback()
+        }
         self.root = root
         sources.reconcile(.all)
         probe = await sources.details.probe(root: root)
@@ -223,9 +235,12 @@ public enum LibraryDetailState: Equatable {
         total = page.total
     }
 
-    /// During a build, while the window is open and Parley idle: the index's progress, read again in a moment.
+    /// During a build — the index says building, or its file is not there (or not readable) yet while the first pass
+    /// makes it — while the window is open, Parley idle and a pass is actually running: the index's progress, read again in
+    /// a moment. A pass that ended (finished, failed, paused) stops it; `follow` reads the end.
     private func scheduleBuildingRefresh() {
-        guard isOpen, pause == nil, status?.state == .building, buildingTask == nil else { return }
+        let building = status?.state == .building || statusError == .indexMissing || statusError == .indexUnreadable
+        guard isOpen, pause == nil, building, buildingTask == nil, sources.isIndexing() else { return }
         let sleep = sources.sleep
         buildingTask = Task { [weak self] in
             do { try await sleep(Self.buildingRefresh) } catch { return }
@@ -248,7 +263,8 @@ public enum LibraryDetailState: Equatable {
             search = .idle
             return
         }
-        if case .done = search {} else { search = .running }
+        // Results already on screen stay while the next search runs; "no match" for the last query never stands for this one.
+        if case .done(let results) = search, !results.isEmpty {} else { search = .running }
         let generation = searchGeneration, sleep = sources.sleep
         pendingSearch = Task { [weak self] in
             do { try await sleep(Self.searchDelay) } catch { return }
@@ -288,7 +304,8 @@ public enum LibraryDetailState: Equatable {
         }
         detailGeneration += 1
         let generation = detailGeneration
-        detail = .loading(key)
+        // The same meeting read again (the window back to the front, the index caught up) stays on screen meanwhile.
+        if case .loaded(let shown, _) = detail, shown.key == key {} else { detail = .loading(key) }
         let loaded = await sources.details.load(key, in: root)
         let indexed = try? await sources.library.meeting(key)
         guard generation == detailGeneration else { return }
@@ -321,9 +338,16 @@ public enum LibraryDetailState: Equatable {
 
     // MARK: - Parley's activity and playback
 
-    /// Parley's phase: not idle, the index is paused (said in the footer) and playback stops and stays off.
-    public func setActivity(_ phase: AppState.Phase) {
-        let next = LibraryPause(phase)
+    /// A capture is about to start (`RecordingCoordinator.onCaptureWillStart`), before the phase says so: playback stops
+    /// now and stays off, as for a recording.
+    public func captureWillStart() {
+        setActivity(.idle, startInFlight: true)
+    }
+
+    /// Parley's phase, and whether a start is in flight: not idle, the index is paused (said in the footer) and playback
+    /// stops and stays off.
+    public func setActivity(_ phase: AppState.Phase, startInFlight: Bool = false) {
+        let next = LibraryPause(phase, startInFlight: startInFlight)
         if case .recording(let since) = phase { recordingSince = since } else { recordingSince = nil }
         let resumed = pause != nil && next == nil
         pause = next
@@ -342,7 +366,7 @@ public enum LibraryDetailState: Equatable {
     /// (a recording may have started meanwhile).
     public func play(from start: TimeInterval, timeline: LibraryPlaybackTimeline, audio: RecordingAudioAvailability) async {
         playbackMessage = nil
-        if case .disabled(let why) = playDecision(audio: audio) {
+        if case .disabled(let why) = playDecision(audio: audio, timeline: timeline) {
             playbackMessage = why
             return
         }
@@ -370,5 +394,12 @@ public enum LibraryDetailState: Equatable {
     /// The player reached the end of what it was given.
     public func playbackEnded() {
         isPlaying = false
+    }
+
+    /// The player could not play a file (damaged, or gone between the plan and the play): stopped, and said.
+    public func playbackFailed() {
+        sources.player.stop()
+        isPlaying = false
+        playbackMessage = LibraryWindowText.playbackFailed
     }
 }

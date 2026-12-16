@@ -21,7 +21,8 @@ public struct LibraryPlaybackTimeline: Equatable, Sendable {
 /// What a click on a line's time can play.
 public enum LibraryPlaybackPlan: Equatable, Sendable {
     case items([LibraryPlayback.Item])
-    /// No audio on disk at that moment (a gap, a removed chunk, past the end, an old two-file recording).
+    /// No audio on disk at that moment (a gap, a removed chunk, past the end). An old two-file recording is refused before
+    /// a plan is made (`LibraryPlayback.decision(isIdle:audio:timeline:)`).
     case nothingHere
     /// The audio's folder did not answer in time.
     case notAnswering
@@ -54,7 +55,16 @@ public enum LibraryPlayback {
     }
 
     public static func decision(isIdle: Bool, audio: RecordingAudioAvailability) -> Decision {
+        decision(isIdle: isIdle, audio: audio, timeline: nil)
+    }
+
+    /// With the transcript's timeline: an old two-file recording (`legacyDualStream`) is said to be a format playback does
+    /// not support — never that its audio is gone, when it is on disk.
+    public static func decision(isIdle: Bool, audio: RecordingAudioAvailability, timeline: LibraryPlaybackTimeline?) -> Decision {
         guard isIdle else { return .disabled(LibraryWindowText.playOffWhileRecording) }
+        if let timeline, case .legacyDualStream = timeline.layout {
+            return .disabled(LibraryWindowText.playUnsupportedFormat)
+        }
         switch audio.status {
         case .available, .removedByStorageLimit(all: false), .missing(all: false):
             return .allowed

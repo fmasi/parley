@@ -13,15 +13,17 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var model: LibraryModel?
     private var appState: AppState?
+    private var recording: RecordingCoordinator?
     /// The first becoming-key after `show` is the open itself, already read.
     private var skipNextBecomeKey = false
 
     /// Shows the window over the recordings folder `root`, asking the index to look at it again.
-    func show(root: URL, appState: AppState) {
+    func show(root: URL, appState: AppState, recording: RecordingCoordinator) {
         let service = LibraryIndexService.shared
-        service.follow(appState)
+        service.follow(appState, recording: recording)
         service.coordinator.setRoot(root)
         self.appState = appState
+        self.recording = recording
 
         if let window, let model {
             window.makeKeyAndOrderFront(nil)
@@ -33,17 +35,22 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         let player = LibraryPlayer()
         let coordinator = service.coordinator
         let model = LibraryModel(sources: LibraryModel.Sources(
-            library: service.reader, details: MeetingDetailReader(), player: player,
+            library: service.reader, details: service.details, player: player,
             reconcile: { coordinator.request($0) },
-            settled: { await coordinator.settled() }))
+            settled: { await coordinator.settled() },
+            isIndexing: { coordinator.isRunning }))
         player.onEnded = { [weak model] in model?.playbackEnded() }
+        player.onFailed = { [weak model] in model?.playbackFailed() }
         self.model = model
-        observeActivity(appState, model: model)
+        observeActivity(appState, recording, model: model)
 
         let view = LibraryView(
             model: model,
-            root: root,
-            onRename: { transcript in RenameWindowController.shared.openPastRecording(transcript) },
+            onRename: { [weak model] transcript in
+                // The rename dialog plays its own samples: never two things at once.
+                model?.stopPlayback()
+                RenameWindowController.shared.openPastRecording(transcript)
+            },
             onReveal: { url in NSWorkspace.shared.activateFileViewerSelecting([url]) },
             onOpenFolder: { NSWorkspace.shared.open(root) },
             onOpenSettings: {
@@ -66,16 +73,23 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         Task { await model.open(root: root) }
     }
 
-    /// The model follows Parley's phase while the window exists: paused while recording or transcribing, and playback
-    /// stops the moment a recording starts.
-    private func observeActivity(_ appState: AppState, model: LibraryModel) {
-        let phase = withObservationTracking { appState.phase } onChange: { [weak self, weak model] in
+    /// A capture is about to start (`RecordingCoordinator.onCaptureWillStart`), before the phase says so: playback stops
+    /// and the index pauses now, synchronously, before the helper is asked.
+    func captureWillStart() {
+        model?.captureWillStart()
+        LibraryIndexService.built?.captureWillStart()
+    }
+
+    /// The model follows Parley's phase and its start in flight while the window exists: paused while recording,
+    /// starting or transcribing. (`captureWillStart` already stopped playback before any of these lands.)
+    private func observeActivity(_ appState: AppState, _ recording: RecordingCoordinator, model: LibraryModel) {
+        let (phase, starting) = withObservationTracking { (appState.phase, recording.isStartInFlight) } onChange: { [weak self, weak model] in
             Task { @MainActor in
                 guard let self, let model, self.model === model else { return }
-                self.observeActivity(appState, model: model)
+                self.observeActivity(appState, recording, model: model)
             }
         }
-        model.setActivity(phase)
+        model.setActivity(phase, startInFlight: starting)
     }
 
     // MARK: - NSWindowDelegate

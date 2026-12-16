@@ -11,8 +11,12 @@ import os
 final class LibraryPlayer: LibraryAudioPlaying {
     /// Called when the last item has played to its end.
     var onEnded: (() -> Void)?
+    /// Called when an item could not be played (damaged, or gone since the plan).
+    var onFailed: (() -> Void)?
     private var player: AVQueuePlayer?
     private var endObserver: NSObjectProtocol?
+    private var failureObservers: [NSObjectProtocol] = []
+    private var statusObservations: [NSKeyValueObservation] = []
     private static let log = Logger(subsystem: "eu.fmasi.parley", category: "library")
 
     func play(_ items: [LibraryPlayback.Item]) {
@@ -29,6 +33,16 @@ final class LibraryPlayer: LibraryAudioPlaying {
                     self?.onEnded?()
                 }
             }
+        }
+        for item in playerItems {
+            failureObservers.append(NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.failed(queue) }
+            })
+            statusObservations.append(item.observe(\.status) { [weak self] item, _ in
+                guard item.status == .failed else { return }
+                Task { @MainActor in self?.failed(queue) }
+            })
         }
         // Seek the first item before playing: never a moment of the chunk's start before the line.
         queue.seek(to: CMTime(seconds: first.from, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak queue] finished in
@@ -48,5 +62,17 @@ final class LibraryPlayer: LibraryAudioPlaying {
         player = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        failureObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        failureObservers = []
+        statusObservations.forEach { $0.invalidate() }
+        statusObservations = []
+    }
+
+    /// Only the playback still current fails: a stopped one says nothing.
+    private func failed(_ queue: AVQueuePlayer) {
+        guard player === queue else { return }
+        Self.log.error("Library playback: an item failed")
+        stop()
+        onFailed?()
     }
 }
