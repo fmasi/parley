@@ -205,6 +205,7 @@ import Foundation
         #expect(try make(["metadata": metadata, "segments": []]).disclosure
                 == #"{"agent_access":{"clients":["Claude Desktop","a/b"]},"transcript_transmitted":true}"#)
         #expect(try make(["metadata": ["disclosure": "yes"], "segments": []]).disclosure == nil)
+        #expect(try make(["metadata": ["disclosure": ["airgapped"]], "segments": []]).disclosure == nil, "a list is not the block")
         // A block no JSON can hold (only a dictionary handed in can) is left out, never a crash.
         #expect(try make(["metadata": ["disclosure": ["at": Date()]], "segments": []]).disclosure == nil)
         #expect(try make(["segments": []]).disclosure == nil)
