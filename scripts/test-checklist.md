@@ -1755,3 +1755,24 @@ Activity Monitor's Memory column on Parley open, and `log stream --predicate 'su
 - [ ] **RA-05 Cancel mid-analysis.** Start a Re-detect, press the row's Cancel during "Detecting
       speakers…", then close the dialog. PASS: nothing rewritten, and the log ends with the
       analysis released (or never kept), not "kept for the dialog" after the close.
+
+## Transcribe an existing file (import) — added 2026-12-16
+
+Use synthetic media only: `say -o /tmp/import-test.aiff "This is a test of importing a file into Parley."`, and a
+screen recording without sound (`screencapture -v -V 3 /tmp/no-sound.mov`, no mic) for the refusal.
+
+1. Idle → menu → **Transcribe a File…** → choose `/tmp/import-test.aiff`. The header shows "Reading the file…",
+   "Transcribing…", then the completion notice and the rename dialog open. The day folder of TODAY holds
+   `HHMMSS-import-test.json` (+ `.txt`/`.srt`) and `HHMMSS-import-test.m4a`, no `.wav`; `/tmp/import-test.aiff` is unchanged.
+   `metadata.import.source_name` is `import-test.aiff`, `mode` `single_stream`. Auto-summary runs if configured.
+2. Import a video with sound (convert the aiff: `avconvert --preset PresetAppleM4V720pHD -s /tmp/import-test.aiff -o /tmp/import-test.m4v`
+   is fine, or any `.mov` with speech): same result.
+3. Import `/tmp/no-sound.mov`: notification "Couldn’t Transcribe the File … has no audio track", the menu's error row says so,
+   nothing is added to the day folder.
+4. Import a copy of a Parley archive (`HHMMSS-name.m4a` from the recordings folder, copied to `/tmp`): `mode` `parley_archive`,
+   lines tagged local and remote, the archive is stereo.
+5. While recording, and while a transcription runs: the row is greyed with "Not while recording" / "Wait until the current
+   transcription finishes".
+6. Drag `/tmp/import-test.aiff` onto the open menu panel: it is imported as in 1 (skip if the panel closes on drag).
+7. Import the same file twice within one second (double-drop): the second is `HHMMSS-import-test 2`.
+

@@ -339,6 +339,10 @@ In `session.json` the same stamp is persisted under `provenance`, with the per-s
 - `TranscriberCore/LMStudioSummaryProvider.swift` — self-correcting retry on context overflow
 - `TranscriberCore/TokenRatioCache.swift` — `~/Library/Application Support/Parley/token-ratios.json`
 
+### Imported files ("Transcribe a File…")
+
+The menu's "Transcribe a File…" (or a file dropped on the menu panel) turns an existing audio or video file into a normal recording, only while idle (`RecordingCoordinator+Import.swift`). The file is probed (`ImportedRecording.probe`): one with no audio track (a screen recording without sound) or that AVFoundation cannot read is refused with a notification and the menu's error row. Its audio is written into **today's** day folder as `HHmmss-<file name>.wav` (the import time, not the file's creation date, which copies and downloads reset; the file's own dates go in `metadata.import`). A Parley archive (stereo AAC named `HHmmss[-name].m4a`) is split back into `<base>.wav` (R, system) and `<base>_mic.wav` (L, mic) and transcribed dual-stream; every other file, stereo included, is mixed to one stream and transcribed and diarized as the remote side, as a recording with no mic stream is. `TranscriptionRunner.run` does the rest (Stages 3–9); the single-stream WAV is then archived with `AudioArchiver.archiveSystemOnly` to `<base>.m4a` (L silent, R the audio), so the import's archive is a Parley archive like any other (the storage limit applies to it; the transcript is kept). The transcript gets `metadata.import` (`source_name`, `source_created`, `source_modified`, `source_channels`, `mode`, `imported_at`). The completion notice, the rename dialog and the auto-summary follow as after a recording. The user's file is only read: never moved, renamed or deleted.
+
 ---
 
 ## 4. Echo Deduplication Deep Dive
