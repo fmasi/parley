@@ -4,7 +4,7 @@ import Testing
 
 /// Splitting a transcript into map chunks for the on-device model (zero-setup summaries, §4.3).
 /// Synthetic transcripts only.
-@Suite struct TranscriptChunkerTests {
+@Suite(.timeLimit(.minutes(1))) struct TranscriptChunkerTests {
 
     /// A token counter that charges `charsPerToken` and records every call.
     final class Counter: @unchecked Sendable {

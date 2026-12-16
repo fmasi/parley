@@ -129,6 +129,19 @@ import Testing
         #expect(notes.uncitedItems == 2)
     }
 
+    @Test func anActionWithNoCitationInItsChunkIsDroppedAndCounted() async throws {
+        let model = FakeNotesModel()
+        model.onExtract = { _ in
+            ChunkNotes(gist: ["g"], decisions: [], openQuestions: [], actions: [
+                ActionItem(owner: "Bob", task: "send the contract", deadline: nil, lines: [999]),
+                ActionItem(owner: "Bob", task: "book a room", deadline: nil, lines: []),
+            ])
+        }
+        let notes = try await Self.summarizer(model).summarize(segments: Self.short, language: Self.english)
+        #expect(notes.actions.isEmpty)
+        #expect(notes.uncitedItems == 2)
+    }
+
     @Test func anOwnerWhoIsNotASpeakerIsUnassignedAndCaseIsCanonical() async throws {
         let model = FakeNotesModel()
         model.onExtract = { _ in
@@ -507,7 +520,8 @@ import Testing
         model.contextTokens = 1600
         let long = String(repeating: "budget roadmap hiring ", count: 12)
         model.onExtract = { _ in ChunkNotes(gist: [long, long, long], decisions: [], openQuestions: [], actions: []) }
-        model.onOverview = { _ in MeetingOverview(title: "Budget", summary: long, topics: []) }
+        // Each group's summary is longer than two points together: grouping never shrinks the input.
+        model.onOverview = { _ in MeetingOverview(title: "Budget", summary: long + long + long, topics: []) }
         _ = try await Self.summarizer(model).summarize(segments: Self.long(turns: 60), language: Self.english)
         let groupCalls = model.calls(.overview).count - 1
         let gists = model.calls(.extract).count * 3

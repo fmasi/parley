@@ -36,11 +36,12 @@ public enum SuggestedTitlePolicy {
     /// `suggested` trimmed, when it is one line, short, specific and grounded; else nil.
     static func usableTitle(_ suggested: String, transcriptWords: Set<String>) -> String? {
         let title = suggested.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, !title.contains(where: \.isNewline), title.count <= maxLength else { return nil }
+        guard !title.contains(where: \.isNewline), title.count <= maxLength else { return nil }
         let bare = title.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
         guard !genericTitles.contains(bare) else { return nil }
         let long = EchoTextNormalizer.words(title).filter { $0.filter(\.isLetter).count >= groundedWordLength }
-        // No word long enough to check against the transcript: it cannot be shown to come from the meeting.
+        // No word long enough to check against the transcript (an empty title included): it cannot be
+        // shown to come from the meeting.
         guard !long.isEmpty else { return nil }
         let grounded = long.filter(transcriptWords.contains).count
         return Double(grounded) >= Double(long.count) * minGroundedShare ? title : nil

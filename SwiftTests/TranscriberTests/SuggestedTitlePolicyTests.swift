@@ -56,6 +56,15 @@ import Testing
         #expect(Self.adopt("", title) == nil)
     }
 
+    @Test(arguments: ["Meeting", "Call", "Meeting notes", "Catch-up"])
+    func aGenericTitleIsRejectedEvenWhenTheTranscriptSaysIt(title: String) {
+        let words = SuggestedTitlePolicy.transcriptWords([
+            SummarySegment(start: 0, end: 5, speaker: "Alice", text: "This meeting is a call to catch up; take notes."),
+        ])
+        #expect(SuggestedTitlePolicy.adopt(currentName: "", suggested: title, namedInDialog: false,
+                                           transcriptWords: words, setting: .on) == nil)
+    }
+
     @Test func anUngroundedTitleIsRejected() {
         #expect(Self.adopt("", "Quarterly hiring freeze discussion") == nil)
     }
