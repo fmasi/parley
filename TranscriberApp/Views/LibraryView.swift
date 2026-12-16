@@ -136,6 +136,9 @@ struct LibraryView: View {
             placeholder(title: nil, message: LibraryWindowText.pausedEmpty(pause))
         case .unreachable:
             placeholder(title: nil, message: LibraryWindowText.unreachableEmpty)
+        case .notReadYet(let count):
+            placeholder(title: nil, message: LibraryWindowText.notReadYet(count),
+                        action: (LibraryWindowText.tryAgain, { Task { await model.tryAgain() } }))
         case .noneReadable(let count):
             placeholder(title: nil, message: LibraryWindowText.noneReadable(count),
                         action: (LibraryWindowText.show, { showingProblems = true }))

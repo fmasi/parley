@@ -68,6 +68,8 @@ public enum LibraryListContent: Equatable, Sendable {
     case unreachable
     /// Every recording on disk failed to read.
     case noneReadable(Int)
+    /// Idle, no pass running, and recordings on disk the index has not read (a pass that failed or was cut off).
+    case notReadYet(Int)
     case failed(String)
     case meetings([LibraryMonthSection])
     case searching
@@ -134,7 +136,7 @@ public enum LibraryWindowState {
 
     public static func listContent(status: LibraryStatus?, error: MeetingLibraryError?, pause: LibraryPause?,
                                    probe: LibraryRootProbe?, rows: [MeetingListing], query: String, search: LibrarySearchPhase,
-                                   failures: Int, locale: Locale = .current) -> LibraryListContent {
+                                   failures: Int, indexing: Bool = true, locale: Locale = .current) -> LibraryListContent {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty { return searchContent(status: status, query: query, search: search) }
         if !rows.isEmpty { return .meetings(sections(rows, locale: locale)) }
@@ -155,8 +157,10 @@ public enum LibraryWindowState {
         if let pause {
             return neverListed || status.unreadRecordings > failures ? .paused(pause) : (failures > 0 ? .noneReadable(failures) : .empty)
         }
-        if neverListed || status.state == .building || status.unreadRecordings > failures {
-            return .firstBuild(read: status.meetings, of: status.onDisk)
+        if neverListed || status.state == .building { return .firstBuild(read: status.meetings, of: status.onDisk) }
+        if status.unreadRecordings > failures {
+            // Recordings on disk the index has not read: "reading" only while a pass runs, else said plainly (Try Again).
+            return indexing ? .firstBuild(read: status.meetings, of: status.onDisk) : .notReadYet(status.unreadRecordings)
         }
         if failures > 0 { return .noneReadable(failures) }
         return .empty

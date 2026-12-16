@@ -18,6 +18,10 @@ public enum LibraryWindowText {
     public static let openRecordingsFolder = "Open Recordings Folder"
 
     /// "Reading your recordings… 120 of 214." — the count only when it adds up.
+    public static func notReadYet(_ count: Int) -> String {
+        count == 1 ? "1 recording hasn’t been read yet." : "\(count) recordings haven’t been read yet."
+    }
+
     public static func firstBuildTitle(read: Int, of total: Int?) -> String {
         guard let total, total > 0, read <= total else { return "Reading your recordings…" }
         return "Reading your recordings… \(read) of \(total)."

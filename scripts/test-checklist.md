@@ -1876,6 +1876,9 @@ The window never changes a recording: after every step below, `ls -la` of the da
 - [ ] **MW-11 Skipped and unreadable files.** Put `notes.json` (any content) and a broken `HHMMSS-x.json` into a day folder;
       open Meetings. PASS: "1 file skipped" and "1 recording could not be read", Show… lists both with their reason,
       Reveal in Finder selects each file.
+- [ ] **MW-11b Not read, nothing reading.** Make a day folder unreadable (`chmod 000`) after the index listed it, add a
+      recording, open Meetings with no other meeting listed. PASS: "N recordings haven't been read yet." with Try Again —
+      never "Reading … 0 of N" once no pass runs. Restore the permission, Try Again: it reads.
 - [ ] **MW-12 Reveal in Finder.** On a meeting: Finder opens with its `.json` selected.
 - [ ] **MW-13 Cost on a MacBook Air M1.** Leave the window open on an idle Mac for 10 minutes (index current). PASS: Activity
       Monitor shows Parley's idle wake-ups unchanged from the window closed (no timer runs once the index is current);

@@ -110,7 +110,7 @@ public enum LibraryDetailState: Equatable {
 
     public var listContent: LibraryListContent {
         LibraryWindowState.listContent(status: status, error: statusError, pause: pause, probe: probe, rows: rows, query: query,
-                                       search: search, failures: failures.count, locale: locale)
+                                       search: search, failures: failures.count, indexing: sources.isIndexing(), locale: locale)
     }
 
     public var banners: [LibraryBanner] {
@@ -371,6 +371,8 @@ public enum LibraryDetailState: Equatable {
             return
         }
         let plan = await sources.details.playbackPlan(from: start, timeline: timeline)
+        // The window closed meanwhile: nothing plays for it (a player nobody can stop could run into the next recording).
+        guard isOpen else { return }
         guard pause == nil else {
             playbackMessage = LibraryWindowText.playOffWhileRecording
             return

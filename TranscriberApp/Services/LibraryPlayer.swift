@@ -36,12 +36,18 @@ final class LibraryPlayer: LibraryAudioPlaying {
         }
         for item in playerItems {
             failureObservers.append(NotificationCenter.default.addObserver(
-                forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.failed(queue) }
+                forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self, weak queue] _ in
+                MainActor.assumeIsolated {
+                    guard let queue else { return }
+                    self?.failed(queue)
+                }
             })
-            statusObservations.append(item.observe(\.status) { [weak self] item, _ in
+            statusObservations.append(item.observe(\.status) { [weak self, weak queue] item, _ in
                 guard item.status == .failed else { return }
-                Task { @MainActor in self?.failed(queue) }
+                Task { @MainActor in
+                    guard let queue else { return }
+                    self?.failed(queue)
+                }
             })
         }
         // Seek the first item before playing: never a moment of the chunk's start before the line.
@@ -56,10 +62,14 @@ final class LibraryPlayer: LibraryAudioPlaying {
         Self.log.info("Library playback: \(items.count, privacy: .public) file(s)")
     }
 
+    /// Stops at once — `pause()` only, synchronously: a recording's start calls this before the helper captures, and must
+    /// not wait on AVFoundation. The queue's items are let go on a later main-actor turn.
     func stop() {
-        player?.pause()
-        player?.removeAllItems()
-        player = nil
+        if let queue = player {
+            queue.pause()
+            player = nil
+            Task { @MainActor in queue.removeAllItems() }
+        }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         failureObservers.forEach { NotificationCenter.default.removeObserver($0) }
