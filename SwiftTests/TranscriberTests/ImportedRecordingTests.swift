@@ -920,8 +920,27 @@ enum ImportFixtures {
         #expect(await h.coordinator.prepareForQuit(confirm: { false }, confirmImport: { Issue.record("asked with the recording"); return true })
                 == false)
         #expect(!job.token.isCancelled && h.appState.isRecording, "Cancel keeps both")
+        #expect(await h.coordinator.prepareForQuit(confirm: { true }, confirmImport: { Issue.record("asked with the recording"); return true }))
+        #expect(job.token.isCancelled, "Quit: the import is stopped with the recording")
         await gate.open()
-        #expect(await task.value != nil)
+        _ = await task.value
+    }
+
+    @Test func aRecoveredDamagedArchiveIsNamedInTheCompletionNotice() async throws {
+        let h = try Harness(); defer { try? FileManager.default.removeItem(at: h.tmp) }
+        let url = h.tmp.appendingPathComponent("090807-call.json")
+        try JSONSerialization.data(withJSONObject: [
+            "metadata": ["processing_issues": [
+                ["chunk": 0, "code": "transcribed_from_archive"],
+                ["chunk": 0, "code": "archive_truncated", "count": 23, "detail": "23.4 s of 60.0 s readable"],
+            ]],
+            "segments": [["start": 0.0, "end": 1.0, "text": "x", "speaker": "Remote Speaker 1", "source": "remote"]],
+        ]).write(to: url)
+        h.appState.phase = .transcribing(progress: "")
+        await h.coordinator.presentCompletedTranscription(TranscriptionResult(jsonPath: url))
+        let notice = try #require(h.notified.value.last)
+        #expect(notice.title == "Transcription Complete — 1 chunk had processing problems")
+        #expect(notice.body.contains("only 23.4 s of 60.0 s readable; the rest of it is missing"), "\(notice.body)")
     }
 
     @Test func quitAsksThenStopsAnImportAndLeavesNoWorkFiles() async throws {
