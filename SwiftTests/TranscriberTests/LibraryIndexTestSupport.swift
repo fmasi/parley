@@ -104,6 +104,16 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
 
     func put(_ relative: String, text: String) { put(relative, Data(text.utf8)) }
 
+    /// Says `relative` is `size` bytes long (its contents unchanged): a file too large to read, without the bytes.
+    func claimSize(_ relative: String, _ size: Int64) {
+        lock.withLock {
+            let path = base.appendingPathComponent(relative).path
+            if let file = files[path] {
+                files[path] = (file.data, SourceStamp(size: size, modifiedNanoseconds: file.stamp.modifiedNanoseconds))
+            }
+        }
+    }
+
     func put(_ relative: String, transcript lines: [LabeledSegment], recordedAt: Date? = nil) throws {
         put(relative, try LibraryFixture.data(LibraryFixture.transcript(lines, recordedAt: recordedAt)))
     }
@@ -173,7 +183,10 @@ final class FakeLibraryFolder: LibraryFolder, @unchecked Sendable {
         }
     }
 
-    func fileExists(_ path: String) -> Bool { lock.withLock { files[path] != nil } }
+    /// A file, or a folder (one that holds something, or was added empty) — as `FileManager.fileExists` answers.
+    func fileExists(_ path: String) -> Bool {
+        lock.withLock { files[path] != nil || emptyFolders.contains(path) || files.keys.contains { $0.hasPrefix(path + "/") } }
+    }
 }
 
 /// The gate the indexer and the coordinator ask before scanning or writing: open while Parley is idle.

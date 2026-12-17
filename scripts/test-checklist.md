@@ -1836,3 +1836,50 @@ screen recording without sound (`screencapture -v -V 3 /tmp/no-sound.mov`, no mi
 12. Import a file longer than 3 hours (`say` a short phrase, then `sox` or `afconvert` it looped past 3 h, or any long
     synthetic file): refused at once, "… is 3.x hours long; Parley transcribes files of up to 3 hours", nothing written.
 
+---
+
+## The Meetings window (#152, PR 4) — added 2026-12-16
+
+Menu → **Meetings…** (above Open Recordings Folder). Keep `log stream --predicate 'subsystem == "eu.fmasi.parley" AND category == "library"'` running.
+The window never changes a recording: after every step below, `ls -la` of the day folders shows the same files, sizes and dates (except where Rename… is used on purpose).
+
+- [ ] **MW-01 First open builds the index.** With no `library-index.sqlite` yet (move it aside), open Meetings. PASS: the
+      window opens at once, says "Building the meeting library — N of M recordings read" with the count rising about once
+      a second, then lists the meetings by month, newest first; the footer ends "Search is up to date".
+- [ ] **MW-02 Rows and paging.** With more than 100 recordings, scroll to the bottom. PASS: the next rows load; each row shows
+      the name, the date and length, and the people ("Ana, Marc +2" or "3 speakers").
+- [ ] **MW-03 Search as you type.** Type a word from a meeting, one letter at a time. PASS: results after a short pause, up
+      to three lines per meeting with the word in bold, the summary excerpt when there is one; a word nobody said says
+      "No meetings match "…"."; clearing the field brings the list back.
+- [ ] **MW-04 Open on a hit.** Click a hit's line. PASS: the meeting opens on the Transcript tab, scrolled to that line,
+      highlighted, the word in bold. Repeat with a hit near the END of a long (1 h+) meeting: it scrolls there too (the
+      turn holding the line is at the top), not to the start.
+- [ ] **MW-05 The detail.** Select a meeting with a summary. PASS: the Summary tab first; the header has the date, length,
+      people, the quality line; a meeting with hidden (echo) lines says how many are hidden.
+- [ ] **MW-06 Play from a line.** Click a line's time. PASS: playback starts at that line (not the chunk's start), carries
+      on into the next chunk of a long recording; Stop stops it. A recording whose audio the storage limit removed says
+      so and offers no Play; an old two-file (WAV pair) recording says playing from a line isn't supported for its
+      format. Rename… stops playback. Delete a chunk's `.m4a` while it plays: playback stops and says it couldn't play.
+- [ ] **MW-07 Recording pauses it.** With the window open and playing, start a recording. PASS: playback stops at once —
+      the moment Start is clicked, before the timer appears; the new recording's first seconds (its `.m4a`, right
+      channel) hold none of the old meeting's audio;
+      the list stays, a "Recording now · mm:ss" row ticks at the top, the footer says updating is paused; Play is disabled
+      with its reason. Stop: while transcribing it says so; back to idle, the new meeting appears without reopening.
+- [ ] **MW-08 Rename… and back.** Rename… opens the rename dialog on that meeting; change its name, Save, return to the
+      window. PASS: the list shows the new name and the same meeting stays selected.
+- [ ] **MW-09 A changed file.** With a meeting selected, edit its transcript JSON by hand (a copy of a synthetic one), then
+      click the window. PASS: the detail shows the file as it is now and says it changed since Parley last read it; the
+      notice goes after the index re-reads it (a second or two).
+- [ ] **MW-10 Folder unreachable.** Point the recordings folder at an external drive, open Meetings, eject the drive, click
+      Try Again. PASS: "Recordings folder not answering — last read at …" (or "Recordings folder not found" with
+      Open Settings…), the last list stays; never "No meetings". Reconnect, Try Again: the banner goes.
+- [ ] **MW-11 Skipped and unreadable files.** Put `notes.json` (any content) and a broken `HHMMSS-x.json` into a day folder;
+      open Meetings. PASS: "1 file skipped" and "1 recording could not be read", Show… lists both with their reason,
+      Reveal in Finder selects each file.
+- [ ] **MW-11b Not read, nothing reading.** Make a day folder unreadable (`chmod 000`) after the index listed it, add a
+      recording, open Meetings with no other meeting listed. PASS: "N recordings haven't been read yet." with Try Again —
+      never "Reading … 0 of N" once no pass runs. Restore the permission, Try Again: it reads.
+- [ ] **MW-12 Reveal in Finder.** On a meeting: Finder opens with its `.json` selected.
+- [ ] **MW-13 Cost on a MacBook Air M1.** Leave the window open on an idle Mac for 10 minutes (index current). PASS: Activity
+      Monitor shows Parley's idle wake-ups unchanged from the window closed (no timer runs once the index is current);
+      record the figure in the PR. Opening the window on a 1,000-meeting library lists within a second.

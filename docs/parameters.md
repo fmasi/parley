@@ -313,6 +313,16 @@ The search index over the recordings folder (#152, docs/pipeline.md "The library
 | Hit scan | `LibraryDatabase.hitScanLimit` | `5000` | Matching lines of one meeting ranked per query unit when choosing the hits to show. |
 | Ranking | `LibraryDatabase.search` | `8·name + 4·people + 3·summary + min(3, ln(1 + lines))` | Units of the query found in each place; ties newest first. |
 
+The Meetings window (#152), also constants:
+
+| Parameter | Location | Value | Description |
+|-----------|----------|-------|-------------|
+| Page | `LibraryModel.pageSize` | `100` | Rows read from the index at a time; the next page when the last row shows. |
+| Search delay | `LibraryModel.searchDelay` | `150` ms | The pause in typing before a search runs; the word being typed is a prefix. |
+| Search results | `LibraryModel.searchLimit` / `hitsPerMeeting` | `50` / `3` | Meetings a search lists, and matching lines shown under each. A full page says there may be more. |
+| Build progress | `LibraryModel.buildingRefresh` | `1` s | Only while an index pass is running and the index is building (or not created yet), the window is open and Parley is idle: how often the window reads the index's progress again. The poll ends with the pass, however it ended. Nothing runs otherwise. |
+| Detail deadline | `MeetingDetailReader.deadlineSeconds` | `10` s | Bound on reading one transcript and its summary, on looking at the recordings folder, and on the audio lengths a playback needs. Past it the window says the folder is not answering. |
+
 ---
 
 ## Token Ratio Cache

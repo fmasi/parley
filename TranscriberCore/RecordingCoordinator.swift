@@ -237,6 +237,11 @@ public final class RecordingCoordinator {
     /// the app re-checks crash protection there, since the hand-over (an exit) cannot happen under a recording (final
     /// review A-I2).
     public var onRecordingStarted: (() -> Void)?
+    /// Called the moment a capture is about to start — a dialog's commit (`announceStart`), a start itself, a relaunch's
+    /// resume — synchronously, BEFORE the helper is asked: the Meetings window stops playback and the library index
+    /// pauses here (#152 review). The phase turns `.recording` only once the helper has answered, and the system-audio
+    /// tap excludes no process: a meeting still playing then would be in the new recording's head.
+    public var onCaptureWillStart: (() -> Void)?
     /// Run on the same transition, before `onRecordingStarted`: lets go of every rename dialog's kept
     /// speaker analysis (#341 review), so a dialog left open from an earlier call (about 0.36 GB an
     /// hour of its audio) never sits under this recording's chunk processing. Its next Re-detect just
@@ -303,7 +308,10 @@ public final class RecordingCoordinator {
     /// The UI committed to a Start (the session dialog closed): in flight from this very turn. The
     /// caller's Task always reaches `startRecording`, which takes it over at its first line — even
     /// when it then declines to start.
-    public func announceStart() { startAnnounced = true }
+    public func announceStart() {
+        startAnnounced = true
+        onCaptureWillStart?()
+    }
     /// True once the helper has reported which device it is actually capturing on (post auto-switch).
     /// When false, `helperMicId` is meaningless and the UI falls back to the user's selection.
     public private(set) var helperMicKnown: Bool = false
@@ -477,6 +485,7 @@ public final class RecordingCoordinator {
             return
         }
         startRunning = true
+        onCaptureWillStart?()   // before any await: nothing of Parley's own may play into this capture (#152 review)
         defer {
             startRunning = false
             // A crash reported during this start — even during its failure path's helper stop — is this
@@ -2794,6 +2803,7 @@ public final class RecordingCoordinator {
         // disabled, a user Start is ignored, and a crash reported meanwhile is handled once it is up (L5).
         startRunning = true
         defer { startRunning = false }
+        onCaptureWillStart?()   // the resume's capture, as a user's start (#152 review)
         crashBeforeRecording = false
         // Wired (before the ping) and armed BEFORE the start, as every start site: first frames reported
         // during `start()` are the resume's, and "Resumed" waits for them (§8.4).

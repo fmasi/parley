@@ -579,7 +579,34 @@ public final class LibraryDatabase {
 
     func forgetFolder(_ day: String) throws {
         try run("DELETE FROM folders WHERE day = ?", [.text(day)])
+        try setSkipped([], day: day)
     }
+
+    /// The `.json` files in day folders the library cannot key (`LibraryReconcile.skipped`), per folder, as a meta row
+    /// `skipped/<day>` holding a JSON array of names: no schema change. Replaced whenever the folder lists; gone with it.
+    func setSkipped(_ names: [String], day: String) throws {
+        let key = Self.skippedPrefix + day
+        guard !names.isEmpty, let data = try? JSONSerialization.data(withJSONObject: names.sorted()),
+              let json = String(data: data, encoding: .utf8)
+        else {
+            try run("DELETE FROM meta WHERE key = ?", [.text(key)])
+            return
+        }
+        try run("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", [.text(key), .text(json)])
+    }
+
+    /// Every skipped file, by day folder (oldest first), then name.
+    func skipped() throws -> [LibrarySkippedFile] {
+        let rows = try query("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ? ORDER BY key",
+                             [.integer(Int64(Self.skippedPrefix.count)), .text(Self.skippedPrefix)]) { ($0.text(0), $0.text(1)) }
+        return rows.flatMap { key, value -> [LibrarySkippedFile] in
+            let day = String(key.dropFirst(Self.skippedPrefix.count))
+            let names = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String] ?? []
+            return names.map { LibrarySkippedFile(day: day, name: $0) }
+        }
+    }
+
+    static let skippedPrefix = "skipped/"
 
     /// The day folders with a count.
     func countedDays() throws -> Set<String> {

@@ -75,6 +75,9 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
         request(.all)
     }
 
+    /// Whether a pass is running now. The Meetings window reads the build's progress only while one is (#152 review).
+    public var isRunning: Bool { lock.withLock { running } }
+
     /// Returns once no pass is running and none can start. For the window's "up to date", and for tests.
     public func settled() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

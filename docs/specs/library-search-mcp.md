@@ -209,7 +209,10 @@ file (readers keep seeing a consistent database). Only an unopenable or corrupt 
   (the helper rewrites WAV headers every 0.5 s; a live stream would wake the app all recording long), no playback.
   A pass under way stops after the file it is on. Everything resumes on the return to idle with one reconcile.
   Searching and reading the index stay available: local SQLite reads, nothing in the helper, nothing on an audio queue.
-- **No timers, no polling**: every trigger is an event. Idle wakeups stay at zero.
+- **No timers, no polling**: every trigger is an event. Idle wakeups stay at zero. One exception (PR 4 review): while
+  an index pass is actually running (`LibraryIndexCoordinator.isRunning`) and the index is building or not created yet,
+  and the Meetings window is open and Parley idle, the window reads the build's progress once a second
+  (`LibraryModel.buildingRefresh`). The poll ends with the pass, whether it finished, failed or paused.
 - Targets on an M1 Air: full build of 1,000 one-hour transcripts in under 60 s at utility
   QoS with under 50 MB extra memory (one transcript in memory at a time); search under 50 ms.
   PR 2 measured a debug build on the development Mac only (not an M1 Air, not a release build): 300 synthetic

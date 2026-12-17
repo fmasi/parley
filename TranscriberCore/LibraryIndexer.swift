@@ -127,19 +127,21 @@ public final class LibraryIndexer: LibraryIndexing {
 
             // 3. The day folders asked about, newest first: their transcripts and stamps.
             var scanned: [String: LibraryReconcile.Day] = [:]
+            var skipped: [String: [String]] = [:]
             for day in dayFolders.filter(scope.includes).sorted(by: >) {
                 guard gate.mayIndex else { return Outcome(end: .paused) }
                 guard case .answered(let result) = await reads.scan(day: day, in: root) else {
                     try await markUnreachable()
                     return Outcome(end: .unreachable)
                 }
-                scanned[day] = result
+                scanned[day] = result.day
+                skipped[day] = result.skipped
             }
 
             // 4. The plan, and everything in it that needs no file read: removals and the folders' counts.
             guard gate.mayIndex else { return Outcome(end: .paused) }
             let listing = LibraryReconcile.Listing(dayFolders: dayFolders, days: scanned)
-            let listedDays = scanned
+            let listedDays = scanned, skippedByDay = skipped
             let rulesVersion = rulesVersion
             let planned = try await index.perform { database -> LibraryReconcile.Plan? in
                 var indexed: [LibraryReconcile.Indexed] = [], failures: [LibraryFailure] = []
@@ -169,7 +171,11 @@ public final class LibraryIndexer: LibraryIndexing {
                     for key in plan.forget { try database.forgetFailure(key) }
                     for day in plan.goneDays { try database.forgetFolder(day) }
                     for (day, result) in listedDays {
-                        if case .listed(let entries) = result { try database.setOnDisk(entries.count, day: day) }
+                        if case .listed(let entries) = result {
+                            try database.setOnDisk(entries.count, day: day)
+                            // What the folder holds that the library cannot key: listed as skipped, never dropped.
+                            try database.setSkipped(skippedByDay[day] ?? [], day: day)
+                        }
                     }
                     if !plan.read.isEmpty { try database.setMeta(.state, LibraryStatus.State.building.rawValue) }
                 }

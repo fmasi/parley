@@ -191,6 +191,18 @@ public enum LibraryReconcile {
         PastRecordings.transcripts(in: names).compactMap { MeetingKey(day: day, sessionId: $0.id) }.sorted()
     }
 
+    /// The `.json` files among a day folder's `names` that are not named like a recording, so the library cannot key them
+    /// (#152): a transcript renamed by hand, a copy. Listed as skipped, never dropped in silence. Not one of Parley's own
+    /// `.json` files that are not transcripts: a hidden file, session state (`session.json`, `session-*.json`), a sidecar
+    /// (`<id>.diag.coverage.json`, a `.damaged` copy — they carry a recording's id, so they are named like one).
+    public static func skipped(names: [String]) -> [String] {
+        names.filter { name in
+            name.hasSuffix(".json") && !name.hasPrefix(".")
+                && name != "session.json" && !name.hasPrefix("session-")
+                && SessionRenamer.sessionId(ofTranscript: URL(fileURLWithPath: name, isDirectory: false)) == nil
+        }.sorted()
+    }
+
     /// The day folders among a recordings folder's entries (`StorageManager.isDayFolderName`: one rule).
     public static func dayFolders(among names: [String]) -> Set<String> {
         Set(names.filter(StorageManager.isDayFolderName))

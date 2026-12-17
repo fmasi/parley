@@ -103,17 +103,24 @@ public struct LibraryFolderReads: Sendable {
         })
     }
 
-    /// One day folder's transcripts with their stamps and their summaries'.
-    func scan(day: String, in root: URL) async -> Answer<LibraryReconcile.Day> {
+    /// What listing one day folder found: its transcripts, and the `.json` files it skipped (`LibraryReconcile.skipped`).
+    struct ScannedDay: Sendable {
+        let day: LibraryReconcile.Day
+        /// File names; empty when the folder could not be listed.
+        let skipped: [String]
+    }
+
+    /// One day folder's transcripts with their stamps and their summaries', and the files it skipped.
+    func scan(day: String, in root: URL) async -> Answer<ScannedDay> {
         let folder = folder
         let dayFolder = root.appendingPathComponent(day, isDirectory: true)
         return Self.answer(await reads.outcome("library: day folder", folder: dayFolder.path, key: "library: day \(dayFolder.path)",
                                                seconds: listSeconds) {
-            guard let names = folder.names(in: dayFolder) else { return LibraryReconcile.Day.unreadable }
-            return .listed(LibraryReconcile.transcripts(day: day, names: names).map { key in
+            guard let names = folder.names(in: dayFolder) else { return ScannedDay(day: .unreadable, skipped: []) }
+            return ScannedDay(day: .listed(LibraryReconcile.transcripts(day: day, names: names).map { key in
                 LibraryReconcile.OnDisk(key: key, source: folder.stamp(of: key.transcript(in: root)),
                                         summary: folder.stamp(of: key.summary(in: root)))
-            })
+            }), skipped: LibraryReconcile.skipped(names: names))
         })
     }
 
