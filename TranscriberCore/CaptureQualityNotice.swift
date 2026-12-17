@@ -139,8 +139,22 @@ public enum CaptureQualityNotice {
                                    remoteStatus: String?, localStatus: String?, echoLines: Int, remoteUncertainSeconds: Double?,
                                    remoteUncertainIsLowerBound: Bool, echoNotRemovedChunks: Int,
                                    recognitionFailedChunks: Int, otherProblemChunks: Int) -> String {
+        let parts = recordParts(anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
+                                remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
+                                remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
+                                echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
+                                otherProblemChunks: otherProblemChunks)
+        guard !parts.isEmpty else { return fileName }
+        return "\(fileName) — " + parts.joined(separator: "; ")
+    }
+
+    /// What the body says after the file name, one part per problem in the title's order; empty for a clean record.
+    private static func recordParts(anomalyCount: Int, problemChunkCount: Int, segmentCount: Int,
+                                    remoteStatus: String?, localStatus: String?, echoLines: Int, remoteUncertainSeconds: Double?,
+                                    remoteUncertainIsLowerBound: Bool, echoNotRemovedChunks: Int,
+                                    recognitionFailedChunks: Int, otherProblemChunks: Int) -> [String] {
         if [anomalyCount, problemChunkCount, segmentCount, recognitionFailedChunks, otherProblemChunks].contains(unreadable) {
-            return "\(fileName) — \(couldNotCheck)"
+            return [couldNotCheck]
         }
         var parts: [String] = []
         // A failed engine (#223): first, with what to do — the audio is kept (`asr_failed` keeps a chunk's WAVs, P3).
@@ -186,8 +200,7 @@ public enum CaptureQualityNotice {
             parts.append("echo cancellation did not work on \(chunks) of the recording; echo may show")
         }
         if let echo = EchoNotice.completionNotice(lines: echoLines) { parts.append(echo) }
-        guard !parts.isEmpty else { return fileName }
-        return "\(fileName) — " + parts.joined(separator: "; ")
+        return parts
     }
 
     /// A side's verdict worth saying: `neverDelivered`, `compromised` or `degraded`; nil otherwise (absent, unknown, idle,
@@ -219,7 +232,11 @@ public enum CaptureQualityNotice {
     /// recognition — for the body beside the failed recognition (#223 review). 0 when absent, `unreadable` when the
     /// transcript can't be read back. Synchronous file I/O — call off the main actor.
     public static func otherProblemChunkCount(inTranscriptAt url: URL) -> Int {
-        guard let root = readRoot(url) else { return unreadable }
+        readRoot(url).map(otherProblemChunkCount(json:)) ?? unreadable
+    }
+
+    /// `otherProblemChunkCount(inTranscriptAt:)` of an already parsed transcript (its root object): no file access.
+    public static func otherProblemChunkCount(json root: [String: Any]) -> Int {
         guard let metadata = root["metadata"] as? [String: Any],
               let issues = metadata["processing_issues"] as? [[String: Any]]
         else { return 0 }
@@ -231,7 +248,11 @@ public enum CaptureQualityNotice {
     /// transcript's issues carry no chunk: it counts as one. Synchronous file I/O — call off the main actor, like
     /// `anomalyCount(inTranscriptAt:)`.
     public static func recognitionFailedChunkCount(inTranscriptAt url: URL) -> Int {
-        guard let root = readRoot(url) else { return unreadable }
+        readRoot(url).map(recognitionFailedChunkCount(json:)) ?? unreadable
+    }
+
+    /// `recognitionFailedChunkCount(inTranscriptAt:)` of an already parsed transcript: no file access.
+    public static func recognitionFailedChunkCount(json root: [String: Any]) -> Int {
         guard let metadata = root["metadata"] as? [String: Any],
               let issues = metadata["processing_issues"] as? [[String: Any]]
         else { return 0 }
@@ -257,7 +278,11 @@ public enum CaptureQualityNotice {
     ///   so call this OFF the main actor (`RecordingCoordinator` uses a detached task) — blocking
     ///   the UI to decide how to phrase a notification would be a poor trade.
     public static func anomalyCount(inTranscriptAt url: URL) -> Int {
-        guard let root = readRoot(url) else { return unreadable }
+        readRoot(url).map(anomalyCount(json:)) ?? unreadable
+    }
+
+    /// `anomalyCount(inTranscriptAt:)` of an already parsed transcript: no file access.
+    public static func anomalyCount(json root: [String: Any]) -> Int {
         guard let metadata = root["metadata"] as? [String: Any],
               let provenance = metadata["capture_provenance"] as? [String: Any]
         else { return 0 }
@@ -276,7 +301,11 @@ public enum CaptureQualityNotice {
     /// 0 when absent (never invent an alarm), `unreadable` when the transcript can't be read back.
     /// Synchronous file I/O — call off the main actor, like `anomalyCount(inTranscriptAt:)`.
     public static func problemChunkCount(inTranscriptAt url: URL) -> Int {
-        guard let root = readRoot(url) else { return unreadable }
+        readRoot(url).map(problemChunkCount(json:)) ?? unreadable
+    }
+
+    /// `problemChunkCount(inTranscriptAt:)` of an already parsed transcript: no file access.
+    public static func problemChunkCount(json root: [String: Any]) -> Int {
         guard let metadata = root["metadata"] as? [String: Any],
               let issues = metadata["processing_issues"] as? [[String: Any]]
         else { return 0 }
@@ -287,7 +316,11 @@ public enum CaptureQualityNotice {
     /// or `echo_cancel_ineffective` in `metadata.processing_issues`. 0 when absent, `unreadable` when the transcript
     /// can't be read back. Synchronous file I/O — call off the main actor, like `anomalyCount(inTranscriptAt:)`.
     public static func echoNotRemovedChunkCount(inTranscriptAt url: URL) -> Int {
-        guard let root = readRoot(url) else { return unreadable }
+        readRoot(url).map(echoNotRemovedChunkCount(json:)) ?? unreadable
+    }
+
+    /// `echoNotRemovedChunkCount(inTranscriptAt:)` of an already parsed transcript: no file access.
+    public static func echoNotRemovedChunkCount(json root: [String: Any]) -> Int {
         guard let metadata = root["metadata"] as? [String: Any],
               let issues = metadata["processing_issues"] as? [[String: Any]]
         else { return 0 }
@@ -302,7 +335,12 @@ public enum CaptureQualityNotice {
     /// read back, or holds no segment list, answers `unreadable`, not 0: failing to read it is not
     /// evidence that no speech was transcribed, and "no speech" is an alarm.
     public static func segmentCount(inTranscriptAt url: URL) -> Int {
-        guard let segments = readRoot(url)?["segments"] as? [[String: Any]] else { return unreadable }
+        readRoot(url).map(segmentCount(json:)) ?? unreadable
+    }
+
+    /// `segmentCount(inTranscriptAt:)` of an already parsed transcript: `unreadable` when it holds no segment list.
+    public static func segmentCount(json root: [String: Any]) -> Int {
+        guard let segments = root["segments"] as? [[String: Any]] else { return unreadable }
         return segments.filter { !TranscriptAssembler.isFlagged($0) }.count
     }
 
@@ -321,7 +359,12 @@ public enum CaptureQualityNotice {
     /// seconds too — the body then says "at least".
     public static func sideStatuses(inTranscriptAt url: URL)
         -> (remote: String?, local: String?, remoteUncertainSeconds: Double?, remoteUncertainIsLowerBound: Bool)? {
-        guard let root = readRoot(url) else { return nil }
+        readRoot(url).map(sideStatuses(json:))
+    }
+
+    /// `sideStatuses(inTranscriptAt:)` of an already parsed transcript: no file access, so never nil.
+    public static func sideStatuses(json root: [String: Any])
+        -> (remote: String?, local: String?, remoteUncertainSeconds: Double?, remoteUncertainIsLowerBound: Bool) {
         let provenance = (root["metadata"] as? [String: Any])?["capture_provenance"] as? [String: Any]
         func status(_ key: String) -> String? { (provenance?[key] as? [String: Any])?["status"] as? String }
         let remote = provenance?["remote_coverage"] as? [String: Any]
@@ -329,6 +372,87 @@ public enum CaptureQualityNotice {
         return (remoteUnannounced ? nil : status("remote_coverage"), status("local_coverage"),
                 TrackAccounting.uncertainSilenceSeconds(inRemoteSide: remote), remote?["exact_zero_seconds_is_lower_bound"] as? Bool == true)
     }
+
+    // MARK: - From one parse
+
+    /// Every fact the completion notice is built from, read from one already parsed transcript (#152): the library reads
+    /// a meeting's file once, for its lines and for this. The per-file readers above answer the same for the same
+    /// document (`CaptureQualityNoticeJSONTests`).
+    public struct Facts: Equatable, Sendable {
+        public let anomalyCount: Int
+        public let problemChunkCount: Int
+        public let segmentCount: Int
+        public let remoteStatus: String?
+        public let localStatus: String?
+        public let remoteUncertainSeconds: Double?
+        public let remoteUncertainIsLowerBound: Bool
+        /// `EchoNotice.Findings.completionLines`.
+        public let echoLines: Int
+        public let echoNotRemovedChunks: Int
+        public let recognitionFailedChunks: Int
+        public let otherProblemChunks: Int
+        /// Whether the transcript has a capture record (`metadata.capture_provenance`). An older build's or the CLI's
+        /// has none: nothing says how its audio was captured.
+        public let captureRecorded: Bool
+
+        public init(json root: [String: Any]) {
+            let sides = CaptureQualityNotice.sideStatuses(json: root)
+            anomalyCount = CaptureQualityNotice.anomalyCount(json: root)
+            problemChunkCount = CaptureQualityNotice.problemChunkCount(json: root)
+            segmentCount = CaptureQualityNotice.segmentCount(json: root)
+            remoteStatus = sides.remote
+            localStatus = sides.local
+            remoteUncertainSeconds = sides.remoteUncertainSeconds
+            remoteUncertainIsLowerBound = sides.remoteUncertainIsLowerBound
+            echoLines = EchoNotice.Findings(json: root).completionLines
+            echoNotRemovedChunks = CaptureQualityNotice.echoNotRemovedChunkCount(json: root)
+            recognitionFailedChunks = CaptureQualityNotice.recognitionFailedChunkCount(json: root)
+            otherProblemChunks = CaptureQualityNotice.otherProblemChunkCount(json: root)
+            captureRecorded = (root["metadata"] as? [String: Any])?["capture_provenance"] is [String: Any]
+        }
+
+        /// `completionTitle` of these facts.
+        public var title: String {
+            CaptureQualityNotice.completionTitle(
+                anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
+                remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
+                remoteUncertainSeconds: remoteUncertainSeconds, echoNotRemovedChunks: echoNotRemovedChunks,
+                recognitionFailedChunks: recognitionFailedChunks)
+        }
+
+        /// `completionBody` of these facts.
+        public func body(fileName: String, removedRecordings: Int = 0) -> String {
+            CaptureQualityNotice.completionBody(
+                fileName: fileName, anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
+                remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines, removedRecordings: removedRecordings,
+                remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
+                echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
+                otherProblemChunks: otherProblemChunks)
+        }
+
+        /// The body's words after the file name, as one line starting with a capital; nil for a clean record — the title a
+        /// plain "Transcription Complete" and a capture record present. A transcript with no capture record says so
+        /// (`notRecorded`), last: nil would read as clean, and nothing vouches for its audio. The completion notice does not
+        /// say it (it is posted for the app's own recordings, which always have one).
+        public var qualityLine: String? {
+            var parts = CaptureQualityNotice.recordParts(
+                anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
+                remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
+                remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
+                echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
+                otherProblemChunks: otherProblemChunks)
+            if !captureRecorded, parts != [CaptureQualityNotice.couldNotCheck] { parts.append(CaptureQualityNotice.notRecorded) }
+            guard let first = parts.first?.first else { return nil }
+            return first.uppercased() + String(parts.joined(separator: "; ").dropFirst())
+        }
+    }
+
+    /// The quality line's part for a transcript with no capture record.
+    static let notRecorded = "capture quality not recorded"
+
+    /// The one line a meeting's header shows about its record (#152): what the completion notice's body says, nil when it
+    /// has nothing to say. From an already parsed transcript; no file access.
+    public static func qualityLine(json root: [String: Any]) -> String? { Facts(json: root).qualityLine }
 
     private static func readRoot(_ url: URL) -> [String: Any]? {
         guard let data = try? Data(contentsOf: url) else { return nil }

@@ -16,7 +16,13 @@ public struct PastRecording: Equatable, Sendable, Identifiable {
     /// When the recording started, read from its day folder and timestamp in `calendar`'s time zone (the recording's
     /// own, as `RecordingCoordinator.startNaming` wrote it). nil when they are no real date and time of day.
     public func startDate(calendar: Calendar = .current) -> Date? {
-        let day = self.day.split(separator: "-").compactMap { Int($0) }
+        Self.startDate(day: day, time: time, calendar: calendar)
+    }
+
+    /// `startDate(calendar:)` of a day folder's name and an `HHMMSS` timestamp (`MeetingRecord` dates an older transcript
+    /// with it, #152).
+    static func startDate(day: String, time: String, calendar: Calendar) -> Date? {
+        let day = day.split(separator: "-").compactMap { Int($0) }
         let digits = Array(time)
         guard day.count == 3, digits.count == 6,
               let hour = Int(String(digits[0...1])), let minute = Int(String(digits[2...3])),

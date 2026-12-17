@@ -16,6 +16,32 @@ public enum SystemAudioSource: String, Codable, Equatable, Sendable {
     case coreAudioTap = "core_audio_tap"
 }
 
+/// Whether AI agents on this Mac may read the meetings through Parley's MCP server (#152): `read` lets them search and
+/// read every transcript and summary, never change one; `off` (the default) answers every call with how to turn it on.
+/// Decode-tolerant: anything but exactly `"read"` — an unknown word, another type, `null` — is `off`, and never stops
+/// the rest of config.json from loading. Fail closed: access is granted only by the one value that says so.
+public enum AgentAccessMode: String, Codable, Equatable, Sendable {
+    case off
+    case read
+
+    public init(from decoder: Decoder) throws {
+        self = AgentAccessMode(configValue: try? decoder.singleValueContainer().decode(String.self))
+    }
+
+    /// The one rule: exactly the string `"read"` is `.read`; anything else, of any type, or nothing, is `.off`.
+    public init(configValue: Any?) {
+        self = (configValue as? String).flatMap(AgentAccessMode.init(rawValue:)) ?? .off
+    }
+
+    /// `agent_access` read straight from config.json's bytes, by the same rule as the decode: what the MCP process uses,
+    /// which must not go through `ConfigManager` (it migrates the Keychain on every load). Not JSON, not an object, or
+    /// no such top-level key: `.off`.
+    public init(configJSON data: Data) {
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        self.init(configValue: root?[Config.CodingKeys.agentAccess.rawValue])
+    }
+}
+
 public struct SummaryConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var provider: SummaryProviderType
@@ -199,6 +225,8 @@ public struct Config: Codable, Equatable, Sendable {
     /// copy of each chunk's mic that ASR and diarization read; the raw mic stays the recording.
     /// Default `.off` until the device test.
     public var micEchoCancel: MicEchoCancelMode
+    /// Agent access (#152): whether the MCP server may answer AI agents' reads. Default `.off`; no Settings UI yet.
+    public var agentAccess: AgentAccessMode
     public var summary: SummaryConfig?
     /// The summary model in use (zero-setup summaries §3). `nil` = an install from before the key: the
     /// `summary` block alone decides, as it always did. Read only through `SummaryRoute.resolve`.
@@ -261,6 +289,7 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing: .prompt,
         meetingSensingIgnoredApps: [],
         micEchoCancel: .off,
+        agentAccess: .off,
         summary: nil,
         summaryModel: nil,
         summaryNamesRecordings: .on,
@@ -303,6 +332,7 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing: MeetingSenseMode = .prompt,
         meetingSensingIgnoredApps: [String] = [],
         micEchoCancel: MicEchoCancelMode = .off,
+        agentAccess: AgentAccessMode = .off,
         summary: SummaryConfig? = nil,
         summaryModel: SummaryModelChoice? = nil,
         summaryNamesRecordings: SummaryNamingMode = .on,
@@ -343,6 +373,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.meetingSensing = meetingSensing
         self.meetingSensingIgnoredApps = meetingSensingIgnoredApps
         self.micEchoCancel = micEchoCancel
+        self.agentAccess = agentAccess
         self.summary = summary
         self.summaryModel = summaryModel
         self.summaryNamesRecordings = summaryNamesRecordings
@@ -385,6 +416,7 @@ public struct Config: Codable, Equatable, Sendable {
         case meetingSensing = "meeting_sensing"
         case meetingSensingIgnoredApps = "meeting_sensing_ignored_apps"
         case micEchoCancel = "mic_echo_cancel"
+        case agentAccess = "agent_access"
         case summary
         case summaryModel = "summary_model"
         case summaryNamesRecordings = "summary_names_recordings"
@@ -431,6 +463,8 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing = try c.decodeIfPresent(MeetingSenseMode.self, forKey: .meetingSensing) ?? .prompt
         meetingSensingIgnoredApps = (try? c.decodeIfPresent(LossyStrings.self, forKey: .meetingSensingIgnoredApps))?.values ?? []
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
+        // A value of the wrong type is off, never a config that fails to load (`AgentAccessMode.init(from:)`).
+        agentAccess = try c.decodeIfPresent(AgentAccessMode.self, forKey: .agentAccess) ?? .off
         summary = try c.decodeIfPresent(SummaryConfig.self, forKey: .summary)
         // Hand-written decoder: every new key is decoded here too (see `request_timeout_seconds`).
         summaryModel = try c.decodeIfPresent(SummaryModelChoice.self, forKey: .summaryModel)

@@ -1,5 +1,6 @@
 {
   "app_config_defaults": {
+    "agent_access": "off",
     "archive_bitrate_kbps": 64,
     "audio_archive_limit_hours": 15,
     "calendar_lookahead_minutes": 10,
