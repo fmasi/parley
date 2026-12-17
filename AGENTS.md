@@ -102,8 +102,16 @@ a release (see `docs/release-checklist.md`).
 - **Real-time audio.** Nothing on an audio callback or capture queue blocks, takes a contended
   lock, awaits, allocates or logs per buffer, or hops to the main actor. The main thread never
   waits on a device, the HAL or XPC.
-- **Airgap.** Meeting audio and transcripts leave the Mac only through the user's configured
-  summary endpoint, stamped by `SummaryDisclosure`. No telemetry, analytics or crash reporting.
+- **Airgap.** Meeting audio and transcripts leave the Mac by two paths only, both off by default and
+  both stamped in the transcript. (1) The user's configured summary endpoint, stamped by
+  `SummaryDisclosure`. (2) A local MCP client the user enables in Settings (`agent_access`), over
+  stdio only (`Parley mcp`), read-only: no network listener, no write tools, and no audio. Every
+  read is logged before anything is returned (if the log line cannot be written, nothing is
+  returned) and the app stamps it into the transcript's `metadata.disclosure`. Parley cannot see
+  where the client sends what it reads, so a content read counts as transmitted. Not a third path:
+  the user moving their own meeting to another app on this Mac by an explicit click (Copy, Send to
+  Notes/Obsidian/Bear, Reveal in Finder), never automatic and never in the background; the UI says
+  that app may sync it. Nothing else may carry meeting content out. No telemetry, analytics or crash reporting.
   Models download only during Setup or on Settings Save, never at recording or transcription time.
 - **Privacy and secrets.** Log privacy per docs/pipeline.md: names and transcript text `.private`,
   paths `.sensitive`, only counts and status `.public`. The summary API key lives in the Keychain

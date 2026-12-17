@@ -20,6 +20,12 @@ public struct EngineDescriptor: Sendable {
         }
         return current.minorVersion >= requiredMinor
     }
+
+    func named(_ displayName: String, _ description: String) -> EngineDescriptor {
+        EngineDescriptor(displayName: displayName, description: description,
+                         requiresModelDownload: requiresModelDownload, approximateSizeMB: approximateSizeMB,
+                         minimumMacOS: minimumMacOS, isUsableEndToEnd: isUsableEndToEnd)
+    }
 }
 
 public enum EngineID: String, Codable, CaseIterable, Sendable, Identifiable {
@@ -44,25 +50,26 @@ public enum EngineID: String, Codable, CaseIterable, Sendable, Identifiable {
         allCases.filter { $0.descriptor.isAvailableOnThisOS }
     }
 
+    /// Its size, OS floor and usability come from `ModelCatalog`, the one copy of those numbers.
     public var descriptor: EngineDescriptor {
+        let model = ModelCatalog.model(for: self)
+        let base = EngineDescriptor(
+            displayName: "", description: "",
+            requiresModelDownload: (model?.downloadBytes ?? 0) > 0,
+            approximateSizeMB: Int((model?.downloadBytes ?? 0) / 1_000_000),
+            minimumMacOS: model?.minOS.description ?? "15.0",
+            isUsableEndToEnd: model?.usableEndToEnd ?? false
+        )
         switch self {
         case .speechAnalyzer:
-            EngineDescriptor(
-                displayName: "Apple Speech — not yet usable (#223)",
-                description: "Apple's on-device model. Produces blank transcripts on the live chunk path until it gets a language setting (#223). No download. Requires macOS 26.",
-                requiresModelDownload: false,
-                approximateSizeMB: 0,
-                minimumMacOS: "26.0",
-                isUsableEndToEnd: false
+            return base.named(
+                "Apple Speech — not yet usable (#223)",
+                "Apple's on-device model. Produces blank transcripts on the live chunk path until it gets a language setting (#223). No download. Requires macOS 26."
             )
         case .fluidAudio:
-            EngineDescriptor(
-                displayName: "FluidAudio (recommended)",
-                description: "Fastest engine, best accuracy for European languages. Downloads ~500MB on first use. macOS 15+.",
-                requiresModelDownload: true,
-                approximateSizeMB: 500,
-                minimumMacOS: "15.0",
-                isUsableEndToEnd: true
+            return base.named(
+                "FluidAudio (recommended)",
+                "Fastest engine, best accuracy for European languages. Downloads ~500MB on first use. macOS 15+."
             )
         }
     }

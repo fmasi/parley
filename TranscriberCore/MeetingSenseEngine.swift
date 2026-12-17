@@ -28,6 +28,10 @@ public enum MeetingSenseInput: Equatable, Sendable {
     case notNow
     /// The user answered "Keep recording" to the stop offer.
     case keepRecording
+    /// The ignored-apps list changed ("Never ask for <App>" or a removal in Settings). The list itself comes in with
+    /// every `step` (`ignored:`); this input only makes the engine act on the change now: an offer on screen for an
+    /// app that just became ignored is withdrawn, and an app taken off the list that is capturing right now is offered.
+    case ignoredChanged
 }
 
 public enum MeetingSenseAction: Equatable, Sendable {
@@ -64,6 +68,8 @@ public struct MeetingSenseState: Equatable, Sendable {
     public var releasedAt: Date? = nil
     /// The stop offer for the current release span was emitted (exactly once per span).
     public var stopOffered = false
+    /// The ignored list as of the last `.ignoredChanged`, so a removal can be told from a list that did not change.
+    public var lastIgnored: Set<String> = []
 
     public init() {}
 }
@@ -78,10 +84,18 @@ public enum MeetingSenseEngine {
     /// switches re-acquire within this window and cancel it.
     public static let stopDebounce: TimeInterval = 30
 
+    /// `ignored`: `MeetingApp.id`s the user chose to never be asked for (`Config.meetingSensingIgnoredApps`). An ignored
+    /// app never produces a START offer: not for a new call, not for a withdrawal's take-over, not for an offer already on
+    /// screen. It is still tracked like any other app — in `capturing` and, once a recording runs, in `watched` — so a
+    /// recording started by hand while an ignored app holds the mic still gets its STOP offer when the call ends.
+    /// Ignoring is about being nagged to start; a recording left running after the call is the costlier mistake, and the
+    /// stop offer is one click that ends nothing on its own. The stop offer waits for the watched apps that are NOT ignored to
+    /// release the mic; ignored ones decide only when nothing else is watched. An id no family carries matches nothing.
     public static func step(
         _ state: MeetingSenseState,
         input: MeetingSenseInput,
         mode: MeetingSenseMode,
+        ignored: Set<String> = [],
         now: Date
     ) -> (state: MeetingSenseState, actions: [MeetingSenseAction]) {
         var s = state
@@ -118,7 +132,25 @@ public enum MeetingSenseEngine {
             if s.stopOffered { s.suppressed.formUnion(s.watched) }
             withdrawStop(&s, &out)
         case .snapshot(let snapshot):
-            applySnapshot(snapshot, &s, &out, mode: mode, now: now)
+            applySnapshot(snapshot, &s, &out, mode: mode, ignored: ignored, now: now)
+        case .ignoredChanged:
+            let removed = s.lastIgnored.subtracting(ignored)
+            s.lastIgnored = ignored
+            if mode == .prompt, s.phase != .recording {
+                var justWithdrew = false
+                if let pending = s.pendingStart, ignored.contains(pending.id) {
+                    withdrawStart(&s, &out)
+                    justWithdrew = true
+                }
+                // An app taken off the list while it holds the mic: the user wants offers for it again, and nothing else
+                // will say so — no transition is coming. Only a removal does this; a list that did not change never offers.
+                // After a withdrawal any other app still capturing takes over, as in the snapshot path (Chrome ignored
+                // while Zoom holds the mic must not leave the user with no surface).
+                if s.pendingStart == nil {
+                    let back = justWithdrew ? Set(s.capturing.keys) : Set(s.capturing.keys.filter { removed.contains($0.id) })
+                    offerStart(from: Set(back.subtracting(s.suppressed).filter { !ignored.contains($0.id) }), &s, &out, now: now)
+                }
+            }
         }
 
         if mode == .off {
@@ -143,6 +175,7 @@ public enum MeetingSenseEngine {
         _ s: inout MeetingSenseState,
         _ out: inout [MeetingSenseAction],
         mode: MeetingSenseMode,
+        ignored: Set<String>,
         now: Date
     ) {
         var nowCapturing: [MeetingApp: Date] = [:]
@@ -171,13 +204,17 @@ public enum MeetingSenseEngine {
                 s.watchedBundleIDs.formUnion(ids)
                 out.append(.watch(bundleIDs: s.watchedBundleIDs))
             }
-            if !s.watched.isDisjoint(with: nowCapturing.keys) {
+            // The call is over when the apps that count have released the mic. An ignored app only counts when nothing else
+            // is watched: a browser tab that keeps the mic open must not hold back the stop offer for the call app.
+            let counting = s.watched.filter { !ignored.contains($0.id) }
+            let decisive = counting.isEmpty ? s.watched : counting
+            if !decisive.isDisjoint(with: nowCapturing.keys) {
                 s.releasedAt = nil
                 withdrawStop(&s, &out)
             } else if let releasedAt = s.releasedAt {
                 let elapsed = now.timeIntervalSince(releasedAt)
                 if elapsed >= stopDebounce {
-                    let candidates = s.watched.subtracting(s.suppressed)
+                    let candidates = decisive.subtracting(s.suppressed)
                     if !s.stopOffered, let app = first(of: candidates) {
                         s.stopOffered = true
                         out.append(.offerStop(app))
@@ -203,14 +240,25 @@ public enum MeetingSenseEngine {
         s.suppressed.formIntersection(nowCapturing.keys)
 
         var justWithdrew = false
-        if let pending = s.pendingStart, nowCapturing[pending] == nil {
+        // `ignored.contains` is reachable: the list arrives with every step, so a snapshot can carry a list that
+        // `.ignoredChanged` has not yet announced (the presenter hops to the main actor to feed it).
+        if let pending = s.pendingStart, nowCapturing[pending] == nil || ignored.contains(pending.id) {
             withdrawStart(&s, &out)
             justWithdrew = true
         }
         guard s.pendingStart == nil else { return }
         // Normally only transitions offer; after a withdrawal, any other app still capturing takes over
         // (Zoom dropped while Chrome holds the mic must not leave the user with no surface).
-        let candidates = (justWithdrew ? Set(nowCapturing.keys) : started).subtracting(s.suppressed)
+        let candidates = (justWithdrew ? Set(nowCapturing.keys) : started)
+            .subtracting(s.suppressed)
+            .filter { !ignored.contains($0.id) }
+        offerStart(from: Set(candidates), &s, &out, now: now)
+    }
+
+    /// Offers the first of `candidates` (alphabetical), expanded unless that app was expanded within the cooldown.
+    private static func offerStart(
+        from candidates: Set<MeetingApp>, _ s: inout MeetingSenseState, _ out: inout [MeetingSenseAction], now: Date
+    ) {
         guard let app = first(of: candidates) else { return }
         let expand = s.lastExpanded[app].map { now.timeIntervalSince($0) >= expansionCooldown } ?? true
         if expand { s.lastExpanded[app] = now }
