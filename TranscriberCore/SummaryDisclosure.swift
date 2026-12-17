@@ -52,6 +52,17 @@ public struct SummaryDisclosure: Equatable, Sendable {
         build(endpoint: endpoint, generated: true)
     }
 
+    /// What `summary_endpoint` says for a summary Apple's on-device model wrote.
+    public static let onDeviceLabel = "on-device (Apple Intelligence)"
+
+    /// Disclosure for the on-device route (zero-setup summaries §4.7): nothing is transmitted and no host
+    /// is named. `generated: false` is the attempt, stamped before the first model call; it names no
+    /// `summary_endpoint`, as `attempted(endpoint:)` does not.
+    public static func onDevice(generated: Bool) -> SummaryDisclosure {
+        SummaryDisclosure(summaryGenerated: generated, summaryEndpoint: generated ? onDeviceLabel : nil,
+                          transcriptTransmitted: false)
+    }
+
     private static func build(endpoint: String, generated: Bool) -> SummaryDisclosure {
         let (label, isRemote) = classify(endpoint: endpoint)
         return SummaryDisclosure(

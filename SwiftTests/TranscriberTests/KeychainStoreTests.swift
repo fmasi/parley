@@ -151,4 +151,18 @@ struct KeychainStoreTests {
         #expect(SummaryAPIKeyStore.load(keychain: AlwaysThrows()) == "")
         SummaryAPIKeyStore.save("sk-x", keychain: AlwaysThrows())  // must not throw/crash
     }
+
+    // MARK: - the real Keychain refuses in the test process
+
+    @Test func theRealKeychainKnowsItIsInTheTestProcess() {
+        #expect(KeychainStore.isTestProcess)
+    }
+
+    @Test func theRealKeychainRefusesInsideTheTestProcess() {
+        // An item that does not exist: even before the guard, these could not prompt or write.
+        let service = "eu.fmasi.parley.test-guard-probe", account = "never-stored"
+        #expect(throws: KeychainError.refusedInTestProcess) { _ = try KeychainStore().get(service: service, account: account) }
+        #expect(throws: KeychainError.refusedInTestProcess) { try KeychainStore().delete(service: service, account: account) }
+        #expect(SummaryAPIKeyStore.load(keychain: KeychainStore()) == "")
+    }
 }

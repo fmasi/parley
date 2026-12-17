@@ -228,6 +228,13 @@ public struct Config: Codable, Equatable, Sendable {
     /// Agent access (#152): whether the MCP server may answer AI agents' reads. Default `.off`; no Settings UI yet.
     public var agentAccess: AgentAccessMode
     public var summary: SummaryConfig?
+    /// The summary model in use (zero-setup summaries §3). `nil` = an install from before the key: the
+    /// `summary` block alone decides, as it always did. Read only through `SummaryRoute.resolve`.
+    public var summaryModel: SummaryModelChoice?
+    /// Name an unnamed recording ("" or "<App> call") from its summary's suggested title. Default `.on`.
+    public var summaryNamesRecordings: SummaryNamingMode
+    /// The model-catalog revision whose "New models available" prompt was answered. Default 0.
+    public var modelsPromptSeen: Int
 
     /// Returns `chunkDurationMinutes` clamped to a minimum of 10.
     public var validatedChunkDuration: Int {
@@ -283,7 +290,10 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensingIgnoredApps: [],
         micEchoCancel: .off,
         agentAccess: .off,
-        summary: nil
+        summary: nil,
+        summaryModel: nil,
+        summaryNamesRecordings: .on,
+        modelsPromptSeen: 0
     )
 
     public init(
@@ -323,7 +333,10 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensingIgnoredApps: [String] = [],
         micEchoCancel: MicEchoCancelMode = .off,
         agentAccess: AgentAccessMode = .off,
-        summary: SummaryConfig? = nil
+        summary: SummaryConfig? = nil,
+        summaryModel: SummaryModelChoice? = nil,
+        summaryNamesRecordings: SummaryNamingMode = .on,
+        modelsPromptSeen: Int = 0
     ) {
         self.recordingDirectory = recordingDirectory
         self.silenceTimeoutMinutes = silenceTimeoutMinutes
@@ -362,6 +375,9 @@ public struct Config: Codable, Equatable, Sendable {
         self.micEchoCancel = micEchoCancel
         self.agentAccess = agentAccess
         self.summary = summary
+        self.summaryModel = summaryModel
+        self.summaryNamesRecordings = summaryNamesRecordings
+        self.modelsPromptSeen = modelsPromptSeen
     }
 
     enum CodingKeys: String, CodingKey {
@@ -402,6 +418,9 @@ public struct Config: Codable, Equatable, Sendable {
         case micEchoCancel = "mic_echo_cancel"
         case agentAccess = "agent_access"
         case summary
+        case summaryModel = "summary_model"
+        case summaryNamesRecordings = "summary_names_recordings"
+        case modelsPromptSeen = "models_prompt_seen"
     }
 
     public init(from decoder: Decoder) throws {
@@ -447,6 +466,10 @@ public struct Config: Codable, Equatable, Sendable {
         // A value of the wrong type is off, never a config that fails to load (`AgentAccessMode.init(from:)`).
         agentAccess = try c.decodeIfPresent(AgentAccessMode.self, forKey: .agentAccess) ?? .off
         summary = try c.decodeIfPresent(SummaryConfig.self, forKey: .summary)
+        // Hand-written decoder: every new key is decoded here too (see `request_timeout_seconds`).
+        summaryModel = try c.decodeIfPresent(SummaryModelChoice.self, forKey: .summaryModel)
+        summaryNamesRecordings = try c.decodeIfPresent(SummaryNamingMode.self, forKey: .summaryNamesRecordings) ?? .on
+        modelsPromptSeen = try c.decodeIfPresent(Int.self, forKey: .modelsPromptSeen) ?? 0
     }
 }
 
