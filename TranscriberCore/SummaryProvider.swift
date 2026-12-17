@@ -123,10 +123,14 @@ public struct SummaryResponse: Equatable, Sendable {
     public let markdown: String
     /// The model ran out of output tokens: the summary may end mid-thought or miss later sections.
     public let truncated: Bool
+    /// The structured notes behind `markdown`, from the on-device route (zero-setup summaries §4.7): the
+    /// facts `metadata.summary` records and the suggested title. nil from an endpoint provider.
+    public let notes: MeetingNotes?
 
-    public init(markdown: String, truncated: Bool) {
+    public init(markdown: String, truncated: Bool, notes: MeetingNotes? = nil) {
         self.markdown = markdown
         self.truncated = truncated
+        self.notes = notes
     }
 }
 
