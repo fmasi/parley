@@ -244,6 +244,28 @@ public enum TranscriptRediarizer {
         /// (`SpeakerNameCarryOver`). Only lines that are somebody's vote, and an echo cluster is not
         /// among the new labels.
         public var labelOverlap: SpeakerNameCarryOver.Overlap = .none
+        /// Speaker memory (#68): how many fresh voice prints the re-detected channel gave; nil when
+        /// speaker memory was not asked for, or off.
+        public var printsMade: Int?
+    }
+
+    /// What a re-detect does for speaker memory (#68): the channel's old prints are dropped from the
+    /// store and fresh ones made from the audio the re-detect itself decoded (the re-cancelled mic on
+    /// a recording made with echo cancellation), never from a second read of the archive.
+    public struct SpeakerPrints: Sendable {
+        public let embedder: any SpeakerEmbedding
+        public let store: VoiceprintStore
+
+        public init(embedder: any SpeakerEmbedding, store: VoiceprintStore) {
+            self.embedder = embedder
+            self.store = store
+        }
+
+        /// nil unless `speaker_memory` is on: off, the store is not opened and nothing is embedded.
+        public static func ifOn(_ config: Config, embedder: any SpeakerEmbedding, store: VoiceprintStore? = nil) -> SpeakerPrints? {
+            guard config.speakerMemory == .on else { return nil }
+            return SpeakerPrints(embedder: embedder, store: store ?? .atDefaultLocation(for: config))
+        }
     }
 
     /// A coarse phase report for a running `rediarize`, so a caller can show more than a bare
@@ -358,10 +380,11 @@ public enum TranscriptRediarizer {
         echoTemporalThreshold: Double? = nil,
         echoTextThreshold: Double? = nil,
         echoLocalLeadMarginSeconds: Double? = nil,
+        speakerPrints: SpeakerPrints? = nil,
         onProgress: (@Sendable (Progress) -> Void)? = nil
     ) async throws -> Outcome {
         try await rediarize(transcript: url, source: source, speakerCount: speakerCount, diarizer: diarizer,
-                            speakerAnalysis: speakerAnalysis,
+                            speakerAnalysis: speakerAnalysis, speakerPrints: speakerPrints,
                             scratchDirectory: scratchDirectory, echoCanceller: echoCanceller,
                             echoTemporalThreshold: echoTemporalThreshold, echoTextThreshold: echoTextThreshold,
                             echoLocalLeadMarginSeconds: echoLocalLeadMarginSeconds,
@@ -381,6 +404,7 @@ public enum TranscriptRediarizer {
         speakerCount: Int,
         diarizer: any DiarizationProvider,
         speakerAnalysis: SpeakerAnalysisCache? = nil,
+        speakerPrints: SpeakerPrints? = nil,
         scratchDirectory: URL = FileManager.default.temporaryDirectory,
         echoCanceller: (any MicEchoSampleCancelling)? = nil,
         echoTemporalThreshold: Double? = nil,
@@ -737,9 +761,53 @@ public enum TranscriptRediarizer {
         }
         json["metadata"] = metadata
 
+        // Speaker memory (#68): this channel's rows are new, so its prints are too — made now, from the
+        // audio this re-detect decoded (the re-cancelled mic where the recording was echo-cancelled),
+        // under the labels just written, with every line rule of recipe 1 and the echo verdicts above.
+        // One embedding call per row, no diarization pass. The transcript gets the recording's reference
+        // when it has none and there is a print to file under it: never a vector, never a name.
+        var freshPrints: [CandidatePrint] = []
+        let recordedRef = SpeakerRecognitionRecord.reference(in: metadata)
+        var newRef: UUID?
+        if let speakerPrints {
+            let extraction: SpeakerPrintExtractor.Extraction?
+            if case .samples(let samples)? = decoded {
+                extraction = await SpeakerPrintExtractor.extract(json: json, track: source, mode: .on, embedder: speakerPrints.embedder, timeline: samples)
+            } else if let samples = analysis?.samples {
+                extraction = await SpeakerPrintExtractor.extract(json: json, track: source, mode: .on, embedder: speakerPrints.embedder, timeline: samples)
+            } else if case .path? = decoded {
+                // A two-file recording: its channel is its own file, never echo-cancelled.
+                extraction = await SpeakerPrintExtractor.extract(json: json, tracks: [source], mode: .on, embedder: speakerPrints.embedder)
+            } else {
+                extraction = nil
+            }
+            freshPrints = extraction?.candidates ?? []
+            if recordedRef == nil, !freshPrints.isEmpty { newRef = UUID() }
+        }
+
         // Last check before the only irreversible step. Cancelling after diarization has run just
         // wastes the work; cancelling after this leaves a transcript the user asked us not to write.
         try Task.checkCancellation()
+
+        // The channel's old prints, when the recording has any (it has a reference): their labels are
+        // about to mean other rows, so they go from the store BEFORE the transcript says so — a failed
+        // write after this loses prints, never files a voice under another row's name. When they
+        // cannot be dropped — speaker memory is off (the store is not opened), or the store did not
+        // answer in its bound — the transcript marks the channel stale instead, and nothing reads that
+        // channel's prints (`SpeakerRecognitionRecord.usablePrints`) until a later re-detect or the
+        // back-fill drops them. A drop that succeeds clears an earlier mark. (A cancel that arrives while
+        // the store is asked is past the last check above: the drop is abandoned, the mark written.)
+        var oldPrintsDropped = recordedRef == nil
+        if let recordedRef {
+            if let store = speakerPrints?.store {
+                oldPrintsDropped = await VoiceprintStore.onTheWayOut("dropping a re-detected channel's prints") {
+                    try await store.replacePrints(of: recordedRef, track: source, with: [])
+                }
+            }
+        }
+
+        // The reference the fresh prints may be filed under once the transcript is written (nil: none).
+        var filesUnder: UUID?
         try TranscriptWrites.exclusive(url) {
             // The file was read before diarization, which can take minutes: a storage-limit pass may
             // have marked it since (#224). Keep the mark on disk now, not the one read then.
@@ -749,6 +817,14 @@ public enum TranscriptRediarizer {
             // And a summary, or an agent's read, may have been stamped since (#152): the disclosure the file holds now
             // is kept — a stamp once written is never removed.
             TranscriptDisclosure.carry(onDisk: onDisk, into: &metadata)
+            // The same for `speaker_recognition`: the back-fill may have stamped it, given it a reference
+            // or cleared a mark since. The record on disk now, with this re-detect's own changes
+            // (`SpeakerRecognitionRecord.merged`); the one read then only when the file cannot be read now.
+            let recordNow = (onDisk ?? metadata)[SpeakerMemoryBackfill.recordKey] as? [String: Any]
+            let merged = SpeakerRecognitionRecord.merged(
+                onDisk: recordNow, readRef: recordedRef, track: source, oldPrintsDropped: oldPrintsDropped, newRef: newRef)
+            metadata[SpeakerMemoryBackfill.recordKey] = merged.record
+            filesUnder = merged.filesUnder
             json["metadata"] = metadata
             let out = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
             // Keep the transcript as the pipeline wrote it (P5): written once, before the FIRST
@@ -760,9 +836,21 @@ public enum TranscriptRediarizer {
             }
             try DurableFile.replace(url, with: out)
         }
-        let outcome = Outcome(speakerCount: found, segmentsRelabeled: visible.count,
+        var outcome = Outcome(speakerCount: found, segmentsRelabeled: visible.count,
                               echoClusters: echo?.echoLabels.count ?? 0, echoFlagged: echo?.result.flaggedCount ?? 0,
                               labelOverlap: overlap)
+        if let speakerPrints {
+            outcome.printsMade = freshPrints.count
+            // The transcript is written: the fresh prints are filed under its labels, unless the old
+            // ones are still there (the channel is marked stale: nothing fresh beside them). Bounded,
+            // never this re-detect's failure.
+            if let filesUnder, !freshPrints.isEmpty {
+                let (store, fresh) = (speakerPrints.store, freshPrints)
+                await VoiceprintStore.onTheWayOut("keeping a re-detected channel's prints") {
+                    try await store.replacePrints(of: filesUnder, track: source, with: fresh)
+                }
+            }
+        }
         Logger.transcription.info(
             "Re-diarized \(source, privacy: .public) at \(speakerCount, privacy: .public) speakers: \(found, privacy: .public) label(s) across \(outcome.segmentsRelabeled, privacy: .public) segments, \(outcome.echoClusters, privacy: .public) echo cluster(s), \(outcome.echoFlagged, privacy: .public) segment(s) flagged as echo")
         return outcome
@@ -1328,7 +1416,8 @@ enum AudioDecode {
         return monoSamples
     }
 
-    private static func resample(_ samples: [Float], from inputRate: Double, to outputRate: Double) throws -> [Float] {
+    /// Not private: `SpeakerSpanAudio` resamples the one span it read (#68).
+    static func resample(_ samples: [Float], from inputRate: Double, to outputRate: Double) throws -> [Float] {
         guard !samples.isEmpty else { return [] }
 
         guard let inputFormat = AVAudioFormat(

@@ -19,6 +19,8 @@
     "recording_directory": "~/Documents/Recordings",
     "silence_detection_enabled": true,
     "silence_timeout_minutes": 5,
+    "speaker_memory": "off",
+    "speaker_memory_apply": "on_save",
     "summary_names_recordings": "on",
     "suppress_capture_warning": false,
     "system_audio_source": "core_audio_tap"
@@ -91,6 +93,14 @@
   "resolved": {
     "chunk_duration_minutes": 30,
     "chunk_processing_qos": "utility",
-    "diarization_exclude_overlap": true
+    "diarization_exclude_overlap": true,
+    "speaker_memory_apply": "on_save",
+    "speaker_memory_auto_min_recordings": 1,
+    "speaker_memory_auto_threshold": 0.7,
+    "speaker_memory_can_recognise": false,
+    "speaker_memory_consistency": 0.5,
+    "speaker_memory_margin": 0.1,
+    "speaker_memory_pending_days": 30,
+    "speaker_memory_suggest_threshold": 0.5
   }
 }

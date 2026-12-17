@@ -84,6 +84,27 @@ struct ForcedManagerSlotsTests {
         #expect(slots.makeRoom(for: 1) == [])
     }
 
+    @Test("an embedding's own manager is held like a forced one, and handed over without an eviction")
+    func theEmbeddingsManagerSharesTheSlot() {
+        var slots = ForcedManagerSlots()
+        let own = FluidAudioDiarizer.embeddingSlot
+        #expect(own < 0, "never a speaker count")
+        #expect(slots.makeRoom(for: own) == [])
+        slots.loaded(own)
+        // A re-detect at a stated count: the embedding's manager goes before the forced one loads.
+        #expect(slots.makeRoom(for: 2) == [own])
+        slots.loaded(2)
+        #expect(slots.held == [2])
+        // And the other way: an unforced pass takes the embedding's manager over.
+        var other = ForcedManagerSlots()
+        other.loaded(own)
+        other.handedOver(own)
+        #expect(other.held.isEmpty)
+        #expect(other.makeRoom(for: 3) == [], "nothing left to evict: the manager lives on as the unforced one")
+        other.handedOver(7)   // not held: nothing happens
+        #expect(other.held.isEmpty)
+    }
+
     @Test("no forced manager is held while another loads, and one at most after")
     func theBoundHolds() {
         var slots = ForcedManagerSlots()

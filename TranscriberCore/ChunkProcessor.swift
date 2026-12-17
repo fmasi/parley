@@ -17,6 +17,9 @@ public final class ChunkProcessor {
     private nonisolated let outputDirectory: URL
     private nonisolated let transcriber: any TranscriptionEngine
     private nonisolated let diarizer: (any DiarizationProvider)?
+    /// This recording's voice prints, made chunk by chunk (#68): nil unless `speaker_memory` is on and
+    /// the diarizer can embed. In memory only — never part of the session state, so never in session.json.
+    public nonisolated let speakerPrints: SpeakerChunkPrints?
     private nonisolated let vadSpeechMap = VadSpeechMap()
     private nonisolated let stateStore: StateStore
     /// The bound on one session.json write — and on the quota pass after a chunk's archive (#226).
@@ -237,6 +240,10 @@ public final class ChunkProcessor {
         )
         self.transcriber = transcriber
         self.diarizer = diarizer
+        // Speaker memory (#68): off, or with a diarizer that makes no speaker vectors, nothing is
+        // embedded and there is nothing to keep.
+        self.speakerPrints = config.speakerMemory == .on && diarizer is any SpeakerEmbedding
+            ? SpeakerChunkPrints(session: SpeakerChunkPrints.key(sessionId: sessionState.sessionId, in: outputDirectory)) : nil
         self.scratchDirectory = scratchDirectory
         self.taskPriority = switch config.resolvedQos {
         case .userInteractive: .high
@@ -480,6 +487,30 @@ public final class ChunkProcessor {
             echoFlagged = dedupResult.flaggedCount
             echoClusters = dedupResult.clusters
             issues.append(contentsOf: dedupResult.issues)
+        }
+
+        // 3c. Speaker memory (#68): this chunk's speaker rows embedded now, from the files their
+        // diarizer just read — the cleaned copy of the mic when there is one, before its `defer` above
+        // deletes it. Lines as they stand after the echo check: an echo line, and a cluster judged the
+        // other side's voice, give nothing. Held in memory until finalize pools them; never in
+        // session.json. One embedding call per row, no diarization pass.
+        if let speakerPrints, let embedder = diarizer as? any SpeakerEmbedding {
+            var diarized: Set<String> = []
+            if !systemResult.speakerDatabase.isEmpty { diarized.insert(SpeakerRow.remoteTrack) }
+            if hasDualStream, !micResult.speakerDatabase.isEmpty { diarized.insert(SpeakerRow.localTrack) }
+            let printsStarted = ContinuousClock.now
+            let prints = await SpeakerPrintExtractor.embedChunk(
+                segments: allSegments,
+                echoLabels: Set(echoClusters.filter { $0.verdict == .echo }.map(\.label)),
+                diarizedTracks: diarized,
+                audio: [SpeakerRow.remoteTrack: systemURL, SpeakerRow.localTrack: echo.cleanedMic ?? micURL],
+                embedder: embedder)
+            if let prints { speakerPrints.add(prints, chunk: chunk.index) }
+            let took = ContinuousClock.now - printsStarted
+            let milliseconds = Int(took.components.seconds) * 1000 + Int(took.components.attoseconds / 1_000_000_000_000_000)
+            // Counts only: no label, no score.
+            Logger.transcription.info(
+                "Chunk \(chunk.index, privacy: .public) speaker prints: \(prints?.rows.count ?? 0, privacy: .public) row(s), \(prints?.rows.values.reduce(0) { $0 + $1.count } ?? 0, privacy: .public) span(s) in \(milliseconds, privacy: .public) ms")
         }
 
         // 4. Convert to ProcessedChunk.Segment

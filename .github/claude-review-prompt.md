@@ -60,6 +60,14 @@ Report only material problems: no praise, no summary of what the code does, no s
    path under a home directory, a person's name or words quoted from a real transcript or summary
    in code, comments, tests, docs or scripts: describe the recording or use a synthetic lowercase
    name (`110851-standup`). The `recording-names` pre-commit hook catches only the name pattern.
+   Voice prints (#68, AGENTS.md): a print never leaves `VoiceprintStore` and process memory. Flag one
+   in a transcript, a `.diag` file, a log line, a notification, a fixture or a test snapshot; a
+   speaker vector in `session.json` that is keyed by a name or a person id, read by a path that
+   builds or matches a print, or still there after the session finalizes (its per-chunk vectors under
+   chunk-local labels, deleted at finalize, are the one exception); network code in a speaker-memory file; a score logged `.public` beside a name or a person
+   id; a recognise or learn path that runs with `speaker_memory` off; and anything else that opens
+   the store besides Settings → Voices and the launch sweep, or a sweep that does more than delete
+   expired unnamed prints.
 6. **The updater and dependencies.** Sparkle: the feed URL, `SUPublicEDKey`, EdDSA verification
    (`VerifyEdSignatureCore`), `scripts/release.sh` / `publish.sh` and the appcast tooling. Any
    weakening is Critical. `Package.swift` / `Package.resolved` changes: say what moved (FluidAudio

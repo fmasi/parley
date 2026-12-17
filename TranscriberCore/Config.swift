@@ -227,6 +227,20 @@ public struct Config: Codable, Equatable, Sendable {
     public var micEchoCancel: MicEchoCancelMode
     /// Agent access (#152): whether the MCP server may answer AI agents' reads. Default `.off`; no Settings UI yet.
     public var agentAccess: AgentAccessMode
+    /// Speaker memory (#68): `.on` keeps an encrypted voice print of each person the user names and
+    /// recognises them later. Default `.off`: opt-in, asked once in the rename dialog.
+    public var speakerMemory: SpeakerMemoryMode
+    /// When recognised names are applied. Only `.onSave` exists before PR E; `.atFinish` is read and
+    /// written back but not acted on (`resolvedSpeakerMemoryApply`).
+    public var speakerMemoryApply: SpeakerMemoryApply
+    /// Overrides of the matcher's thresholds, clamped by `SpeakerMemoryPolicy.resolve`. nil = calibrated.
+    public var speakerMemoryAutoThreshold: Double?
+    public var speakerMemorySuggestThreshold: Double?
+    public var speakerMemoryMargin: Double?
+    public var speakerMemoryAutoMinRecordings: Int?
+    /// Days an unnamed speaker's voice print is kept before it is dropped (`SpeakerMemoryPolicy.pendingDays`:
+    /// nil = 30, clamped to 1…365). No Settings control: config.json only.
+    public var speakerMemoryPendingDays: Int?
     public var summary: SummaryConfig?
     /// The summary model in use (zero-setup summaries §3). `nil` = an install from before the key: the
     /// `summary` block alone decides, as it always did. Read only through `SummaryRoute.resolve`.
@@ -290,6 +304,8 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensingIgnoredApps: [],
         micEchoCancel: .off,
         agentAccess: .off,
+        speakerMemory: .off,
+        speakerMemoryApply: .onSave,
         summary: nil,
         summaryModel: nil,
         summaryNamesRecordings: .on,
@@ -333,6 +349,13 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensingIgnoredApps: [String] = [],
         micEchoCancel: MicEchoCancelMode = .off,
         agentAccess: AgentAccessMode = .off,
+        speakerMemory: SpeakerMemoryMode = .off,
+        speakerMemoryApply: SpeakerMemoryApply = .onSave,
+        speakerMemoryAutoThreshold: Double? = nil,
+        speakerMemorySuggestThreshold: Double? = nil,
+        speakerMemoryMargin: Double? = nil,
+        speakerMemoryAutoMinRecordings: Int? = nil,
+        speakerMemoryPendingDays: Int? = nil,
         summary: SummaryConfig? = nil,
         summaryModel: SummaryModelChoice? = nil,
         summaryNamesRecordings: SummaryNamingMode = .on,
@@ -374,6 +397,13 @@ public struct Config: Codable, Equatable, Sendable {
         self.meetingSensingIgnoredApps = meetingSensingIgnoredApps
         self.micEchoCancel = micEchoCancel
         self.agentAccess = agentAccess
+        self.speakerMemory = speakerMemory
+        self.speakerMemoryApply = speakerMemoryApply
+        self.speakerMemoryAutoThreshold = speakerMemoryAutoThreshold
+        self.speakerMemorySuggestThreshold = speakerMemorySuggestThreshold
+        self.speakerMemoryMargin = speakerMemoryMargin
+        self.speakerMemoryAutoMinRecordings = speakerMemoryAutoMinRecordings
+        self.speakerMemoryPendingDays = speakerMemoryPendingDays
         self.summary = summary
         self.summaryModel = summaryModel
         self.summaryNamesRecordings = summaryNamesRecordings
@@ -417,6 +447,13 @@ public struct Config: Codable, Equatable, Sendable {
         case meetingSensingIgnoredApps = "meeting_sensing_ignored_apps"
         case micEchoCancel = "mic_echo_cancel"
         case agentAccess = "agent_access"
+        case speakerMemory = "speaker_memory"
+        case speakerMemoryApply = "speaker_memory_apply"
+        case speakerMemoryAutoThreshold = "speaker_memory_auto_threshold"
+        case speakerMemorySuggestThreshold = "speaker_memory_suggest_threshold"
+        case speakerMemoryMargin = "speaker_memory_margin"
+        case speakerMemoryAutoMinRecordings = "speaker_memory_auto_min_recordings"
+        case speakerMemoryPendingDays = "speaker_memory_pending_days"
         case summary
         case summaryModel = "summary_model"
         case summaryNamesRecordings = "summary_names_recordings"
@@ -465,6 +502,13 @@ public struct Config: Codable, Equatable, Sendable {
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
         // A value of the wrong type is off, never a config that fails to load (`AgentAccessMode.init(from:)`).
         agentAccess = try c.decodeIfPresent(AgentAccessMode.self, forKey: .agentAccess) ?? .off
+        speakerMemory = try c.decodeIfPresent(SpeakerMemoryMode.self, forKey: .speakerMemory) ?? .off
+        speakerMemoryApply = try c.decodeIfPresent(SpeakerMemoryApply.self, forKey: .speakerMemoryApply) ?? .onSave
+        speakerMemoryAutoThreshold = try c.decodeIfPresent(Double.self, forKey: .speakerMemoryAutoThreshold)
+        speakerMemorySuggestThreshold = try c.decodeIfPresent(Double.self, forKey: .speakerMemorySuggestThreshold)
+        speakerMemoryMargin = try c.decodeIfPresent(Double.self, forKey: .speakerMemoryMargin)
+        speakerMemoryAutoMinRecordings = try c.decodeIfPresent(Int.self, forKey: .speakerMemoryAutoMinRecordings)
+        speakerMemoryPendingDays = try c.decodeIfPresent(Int.self, forKey: .speakerMemoryPendingDays)
         summary = try c.decodeIfPresent(SummaryConfig.self, forKey: .summary)
         // Hand-written decoder: every new key is decoded here too (see `request_timeout_seconds`).
         summaryModel = try c.decodeIfPresent(SummaryModelChoice.self, forKey: .summaryModel)

@@ -77,7 +77,10 @@ public enum ChunkedSessionRecovery {
         }
         // A rebuild's capture facts are the relaunch's, not the recording's: said so (round 4 item 7).
         if let provenance { state.provenance = rebuilding ? provenance.markedReconstructed() : provenance }
-        return try await runner.finalize(sessionState: state, outputDirectory: outputDirectory, config: config)
+        // The prints of the chunks this pass processed (#68): those of chunks a crashed process had
+        // already processed went with it — fewer seconds in a print, or none, never another's voice.
+        return try await runner.finalize(sessionState: state, outputDirectory: outputDirectory, config: config,
+                                         speakerPrints: processor.speakerPrints)
     }
 
     /// Everything the recovery reads — and the leftovers it cleans up, the damaged record it moves aside — before it

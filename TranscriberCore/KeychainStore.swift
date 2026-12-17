@@ -24,6 +24,32 @@ public protocol KeychainStoring: Sendable {
     func get(service: String, account: String) throws -> String?
     /// Removes the item at (`service`, `account`). Not an error when nothing was stored.
     func delete(service: String, account: String) throws
+    /// `set`, with the item's accessibility stated. `set(_:service:account:)` is `.afterFirstUnlock`.
+    func set(_ value: String, service: String, account: String, accessibility: KeychainAccessibility) throws
+}
+
+extension KeychainStoring {
+    /// For a store with no notion of accessibility (a test fake): stores the value as `set` does.
+    /// `KeychainStore` implements it.
+    public func set(_ value: String, service: String, account: String, accessibility: KeychainAccessibility) throws {
+        try set(value, service: service, account: account)
+    }
+}
+
+/// When a Keychain item can be read (`kSecAttrAccessible`). macOS honours it only in the data
+/// protection keychain; `KeychainStore` uses the file-based login keychain (no
+/// `kSecUseDataProtectionKeychain`), where it is stored and ignored. Stated anyway, so the intent
+/// carries over if the store ever moves to the data protection keychain.
+public enum KeychainAccessibility: Sendable, Equatable {
+    case afterFirstUnlock
+    case afterFirstUnlockThisDeviceOnly
+
+    var attribute: CFString {
+        switch self {
+        case .afterFirstUnlock: kSecAttrAccessibleAfterFirstUnlock
+        case .afterFirstUnlockThisDeviceOnly: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+    }
 }
 
 /// Real macOS Keychain-backed implementation of `KeychainStoring`, via `SecItemAdd` /
@@ -57,6 +83,10 @@ public final class KeychainStore: KeychainStoring, @unchecked Sendable {
     public init() {}
 
     public func set(_ value: String, service: String, account: String) throws {
+        try set(value, service: service, account: account, accessibility: .afterFirstUnlock)
+    }
+
+    public func set(_ value: String, service: String, account: String, accessibility: KeychainAccessibility) throws {
         try Self.refuseInTestProcess()
         let data = Data(value.utf8)
         let query = Self.query(service: service, account: account)
@@ -72,7 +102,7 @@ public final class KeychainStore: KeychainStoring, @unchecked Sendable {
             // read the key before the session is unlocked.
             let attrs: [String: Any] = [
                 kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+                kSecAttrAccessible as String: accessibility.attribute,
             ]
             let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
             guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
@@ -82,7 +112,7 @@ public final class KeychainStore: KeychainStoring, @unchecked Sendable {
             // AfterFirstUnlock, not the (default) WhenUnlocked: a launch-agent relaunch after a
             // crash (RecordingCoordinator) can happen before the user unlocks the session, and a
             // summary run started from the CLI shouldn't fail to read its own key at that point.
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            add[kSecAttrAccessible as String] = accessibility.attribute
             let status = SecItemAdd(add as CFDictionary, nil)
             guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
         default:
@@ -176,5 +206,20 @@ public enum SummaryAPIKeyStore {
         } catch {
             Logger.config.warning("Failed to save summary API key to Keychain: \(String(describing: error), privacy: .private)")
         }
+    }
+}
+
+/// The Keychain item holding the voice-print store's key (spec §4.2). A debug build uses its own
+/// service and its own file (`VoiceprintStore.defaultFileURL`), so a differently signed
+/// `dev.py --debug-build` can neither be refused the release key nor seal the release file with
+/// its own (spec §8, risk 4).
+public enum VoiceprintKeyStore {
+    public static let baseService = "eu.fmasi.parley.voiceprints"
+    public static let account = "default"
+
+    public static var service: String { service(isDebug: BuildConfiguration.isDebug) }
+
+    public static func service(isDebug: Bool) -> String {
+        isDebug ? baseService + ".debug" : baseService
     }
 }

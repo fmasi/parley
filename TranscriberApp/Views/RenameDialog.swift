@@ -388,6 +388,8 @@ struct RenameDialog: View {
                     echoTemporalThreshold: ConfigManager.shared.config.echoTemporalThreshold,
                     echoTextThreshold: ConfigManager.shared.config.echoTextThreshold,
                     echoLocalLeadMarginSeconds: ConfigManager.shared.config.resolvedEchoLocalLeadMarginSeconds,
+                    // Speaker memory (#68): the channel's old prints go, fresh ones are made from this decode.
+                    speakerPrints: .ifOn(ConfigManager.shared.config, embedder: diarizer),
                     // Fires from off-main work (chunk decode loop, the diarizer's own background
                     // progress callback) — hop back to the main actor per update rather than
                     // requiring the whole signature be @MainActor, which the diarizer isn't. The

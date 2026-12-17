@@ -2060,3 +2060,51 @@ The three owner device tests of the spec (§6: (a), (d), (f)) come first.
 - [ ] **LC-05 Idle cost on a MacBook Air M1.** Parley idle, Meetings closed, index current, 10 minutes. PASS: Activity
       Monitor's idle wake-ups for Parley are unchanged from before this PR (the FSEvents stream is silent when nothing
       changes; no timer).
+
+## Speaker memory: voice-print extraction and calibration (#68, PR B) — added 2026-12-16
+
+Since 2026-12-17 the recording pipeline makes the prints (spec §4.9); the recogniser and the dialog are
+later PRs, so nothing is named or shown yet. What to check by hand:
+
+- [ ] **SM-B1 Off: nothing changed for a recording.** With no `speaker_memory` key in config.json (or
+      `"off"`): record a short call, Stop, open the rename dialog, Re-detect one channel. PASS: as before.
+      The log has no "Speaker prints:" line, no `voices/` folder appears under
+      `~/Library/Application Support/Parley`, and the transcript has no `speaker_recognition` key.
+      (Every diarization pass goes through `SpeakerModelGate`; with no embedding in flight it must not
+      slow or block one.)
+- [ ] **SM-B4 On: a recording's prints are kept, unnamed.** Set `"speaker_memory": "on"` in config.json,
+      relaunch. Record a call of a few minutes with both sides speaking, Stop. PASS: the log has
+      "Speaker prints: N row(s) of this recording kept unnamed" (N = the speakers with 10 s of clean
+      speech); `voices/voiceprints.bin` exists, mode 0600, and is not readable text; the transcript's
+      `metadata.speaker_recognition` holds `ref` and nothing else; while it recorded, `session.json`
+      had no key it did not have before. Each chunk logs "Chunk N speaker prints: R row(s), S span(s)
+      in X ms": note X (expected under a second per 30-minute chunk), and that Stop to "Complete"
+      takes no longer than with it off.
+- [ ] **SM-B5 On, with `mic_echo_cancel` on, on speakers.** The same call played through the Mac's
+      speakers. PASS: as SM-B4, and each chunk's echo-cancellation line comes before its
+      "Chunk N speaker prints:" line (the mic row's print is made from the cleaned copy).
+- [ ] **SM-B6 On: a re-detect replaces that channel's prints.** After SM-B4, Re-detect "This side" at
+      another count. PASS: it finishes as before, with no second "FluidAudio diarization starting"
+      beyond the re-detect's own, and no "did not complete" line from "Voice prints".
+- [ ] **SM-B7 Unnamed prints go after their days, at launch, also when off.** After SM-B4 note the
+      size of `voices/voiceprints.bin`. Set `"speaker_memory_pending_days": 1` and
+      `"speaker_memory": "off"`, quit, and launch again a day later. PASS: within a few seconds of the
+      launch the file is smaller (the old recording's rows are gone) with no recording made; the launch
+      is not slower, and no "did not complete" line from "Voice prints". On a Mac (or user account)
+      that never turned speaker memory on: `ls ~/Library/Application\ Support/Parley/voices` says
+      "No such file or directory" before and after a launch, and no Keychain prompt appears.
+- [ ] **SM-B8 Off: a re-detect marks the channel, and opens no store.** After SM-B4 set
+      `"speaker_memory": "off"`, relaunch, open that recording and Re-detect "This side". PASS: the
+      transcript's `metadata.speaker_recognition` now has `"stale_tracks": ["local"]`, the modification
+      date of `voices/voiceprints.bin` did not change, and the re-detect is as fast as before. Turn
+      speaker memory on again and Re-detect "This side" once more. PASS: `stale_tracks` is gone.
+- [ ] **SM-B2 The calibration repeats.** `bash scripts/fetch-speaker-calibration-fixtures.sh`, then
+      `PARLEY_SPEAKER_CALIBRATION=fixtures/speaker-calibration bash scripts/swift-test.sh SpeakerMemoryCalibration`.
+      PASS: `fixtures/speaker-calibration/results/scores.md` gives the constants of
+      docs/benchmarks/2026-12-speaker-memory-calibration.md (auto 0.68, suggest 0.48). Run it again
+      whenever `Repo.diarizer.revision`, the embedding model files or `SpeakerPrintExtractor.recipeVersion`
+      change: each voids every stored print and every threshold.
+- [ ] **SM-B3 M1 Air (owed).** The cost part alone, on the Air, both ways:
+      `PARLEY_SPEAKER_CALIBRATION_PARTS=cost` and again with `PARLEY_SPEAKER_COST_UNITS=neural_engine`.
+      Record the times and the peak next to the M5 Pro's in the report (0.85 s on a loaded diarizer;
+      1.5 s and a 692 MB peak on the GPU from nothing loaded, 1.7 s and 114 MB on the Neural Engine).

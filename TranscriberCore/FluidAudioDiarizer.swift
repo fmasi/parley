@@ -36,7 +36,7 @@ public enum DiarizationComputeUnits: String, Codable, Equatable, Sendable {
 /// Speaker diarization using FluidAudio's OfflineDiarizerManager.
 /// Uses pyannote segmentation + WeSpeaker embeddings + VBx clustering.
 /// Models must be pre-downloaded via preDownloadModels() during setup.
-public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
+public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
     /// Keyed by effective forced speaker count; 0 = unforced (the hot path).
     private var managers: [Int: OfflineDiarizerManager] = [:]
 
@@ -110,6 +110,12 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
         return config
     }
 
+    /// One embedding at a time, never beside a pass, on these managers' models (`SpeakerModelGate`, #68).
+    /// Not private: the tests hold it to see that every pass and every embedding goes through it.
+    let modelGate = SpeakerModelGate()
+    /// The embedding model's identity, hashed from its files once per diarizer.
+    private var cachedEmbeddingIdentity: VoiceprintModelIdentity?
+
     /// Where the models run (`DiarizationComputeUnits`).
     private let computeUnits: DiarizationComputeUnits
     public nonisolated var computeUnitsSetting: DiarizationComputeUnits { computeUnits }
@@ -130,8 +136,9 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
         let startTime = ContinuousClock.now
         Logger.transcription.info("FluidAudio diarization starting: \(audioPath.lastPathComponent, privacy: .sensitive)")
 
-        let mgr = try await ensureLoaded(forcedSpeakerCount: numSpeakers)
-        let result = try await mgr.process(audioPath)
+        let result = try await modelGate.pass {
+            try await self.ensureLoaded(forcedSpeakerCount: numSpeakers).process(audioPath)
+        }
         return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
     }
 
@@ -145,8 +152,9 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
         let startTime = ContinuousClock.now
         Logger.transcription.info("FluidAudio diarization starting: \(audio.count, privacy: .public) samples (pre-decoded)")
 
-        let mgr = try await ensureLoaded(forcedSpeakerCount: numSpeakers)
-        let result = try await mgr.process(audio: audio, progressCallback: progress)
+        let result = try await modelGate.pass {
+            try await self.ensureLoaded(forcedSpeakerCount: numSpeakers).process(audio: audio, progressCallback: progress)
+        }
         return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
     }
 
@@ -170,12 +178,14 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
         progress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> PreparedSpeakerAnalysis {
         let startTime = ContinuousClock.now
-        let mgr = try await ensureLoaded(forcedSpeakerCount: speakerCountHint)
-        let prepared = try await mgr.prepare(audio: audio, progressCallback: progress)
+        let prepared = try await modelGate.pass {
+            try await self.ensureLoaded(forcedSpeakerCount: speakerCountHint).prepare(audio: audio, progressCallback: progress)
+        }
         let elapsed = ContinuousClock.now - startTime
         Logger.transcription.info(
             "FluidAudio speaker analysis prepared: \(prepared.embeddingCount, privacy: .public) embeddings over \(audio.count, privacy: .public) samples in \(elapsed.components.seconds, privacy: .public)s")
-        return PreparedSpeakerAnalysis(payload: prepared, sampleCount: audio.count, embeddingCount: prepared.embeddingCount)
+        // `audio` is the buffer `prepared` already holds (an array's storage is shared, never copied here).
+        return PreparedSpeakerAnalysis(payload: prepared, sampleCount: audio.count, embeddingCount: prepared.embeddingCount, samples: audio)
     }
 
     /// FluidAudio's `cluster` of a prepared analysis, on the manager for `numSpeakers`: what
@@ -183,9 +193,92 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
     public func cluster(_ prepared: PreparedSpeakerAnalysis, numSpeakers: Int?) async throws -> DiarizationResult {
         guard let analysis = prepared.payload as? PreparedDiarization else { throw ForeignSpeakerAnalysis() }
         let startTime = ContinuousClock.now
-        let mgr = try await ensureLoaded(forcedSpeakerCount: numSpeakers)
-        let result = try mgr.cluster(analysis)
+        let result = try await modelGate.pass {
+            try await self.ensureLoaded(forcedSpeakerCount: numSpeakers).cluster(analysis)
+        }
         return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
+    }
+
+    // MARK: - Speaker embedding (speaker memory, #68)
+
+    /// The folders of the two models a speaker vector is made by (FBANK features, then WeSpeaker).
+    static func embeddingModelFolders(baseDir: URL = OfflineDiarizerModels.defaultModelsDirectory()) -> [URL] {
+        let repoDir = baseDir.appendingPathComponent(Repo.diarizer.folderName)
+        return [ModelNames.OfflineDiarizer.fbankPath, ModelNames.OfflineDiarizer.embeddingPath].map {
+            repoDir.appendingPathComponent($0)
+        }
+    }
+
+    /// Length of a WeSpeaker vector.
+    static let embeddingDimension = 256
+    static let embeddingProvider = "fluidaudio-offline-diarizer"
+
+    /// Which model makes the speaker vectors of the diarizer cached under `baseDir`: the pinned
+    /// revision and the SHA-256 of the two model folders. A look at the files, never a load and never a
+    /// download. It throws unless the cache is this revision's (`isDiarizationCached`: files under
+    /// another revision's marker are another model, whatever they hash to).
+    static func embeddingIdentity(baseDir: URL = OfflineDiarizerModels.defaultModelsDirectory()) throws -> VoiceprintModelIdentity {
+        guard isDiarizationCached(baseDir: baseDir) else { throw FluidAudioEngineError.modelNotDownloaded }
+        return VoiceprintModelIdentity(
+            provider: embeddingProvider, revision: Repo.diarizer.revision,
+            digest: try SpeakerEmbeddingModelDigest.digest(ofModelFoldersAt: embeddingModelFolders(baseDir: baseDir)),
+            dimension: embeddingDimension, recipe: SpeakerPrintExtractor.recipeVersion)
+    }
+
+    /// The identity of this diarizer's embedding model, hashed from its files once per diarizer.
+    public func embeddingIdentity() async throws -> VoiceprintModelIdentity {
+        if let cachedEmbeddingIdentity { return cachedEmbeddingIdentity }
+        // About 20 MB of files: hashed off the actor, once.
+        let identity = try await Task.detached(priority: .utility) { try Self.embeddingIdentity() }.value
+        cachedEmbeddingIdentity = identity
+        return identity
+    }
+
+    /// How many of the managers (model stacks) this diarizer made are still alive, held in `managers`
+    /// or by a call in flight: the tests' view of what is loaded. One an eviction dropped while a
+    /// caller still holds it is alive, and counts.
+    var liveManagerCount: Int { made.filter { $0.manager != nil }.count }
+
+    /// The forced counts whose managers are held, least recently used first (the tests' view).
+    var heldForcedCounts: [Int] { forcedSlots.held }
+
+    /// Loads the manager of a forced count as a pass does once it is inside the gate, for a test that
+    /// holds the gate's pass itself: a second pass begun while an embedding waits goes after that
+    /// embedding (`SpeakerModelGate`), so the test cannot run a whole `diarize` there.
+    func loadManagerAsAPassDoes(forcedSpeakerCount: Int) async throws {
+        _ = try await ensureLoaded(forcedSpeakerCount: forcedSpeakerCount)
+    }
+
+    private final class MadeManager {
+        weak var manager: OfflineDiarizerManager?
+        init(_ manager: OfflineDiarizerManager) { self.manager = manager }
+    }
+    private var made: [MadeManager] = []
+
+    /// One vector per span of `audio` (16 kHz mono), as the model gives it: FluidAudio's `embedSpans`,
+    /// the same kind of vector as a diarization's speaker database. No segmentation, no clustering.
+    ///
+    /// Runs on a manager that is already loaded when there is one (the vectors do not depend on the
+    /// clustering settings, the only thing the managers differ in), so a diarizer that has diarized
+    /// loads nothing more. With none loaded it loads an unforced one from the local cache (FluidAudio
+    /// offline, #351) into the forced managers' slot (`embeddingSlot`), not the unforced slot, which
+    /// is never evicted: a later re-detect at a stated count releases it before its own manager
+    /// loads, and a later unforced pass takes it over. One model stack either way.
+    ///
+    /// The manager is chosen inside the gate, as every pass loads its own inside the gate: while an
+    /// embedding runs nothing is loaded or evicted, and a manager picked before the wait could have
+    /// been evicted during it, alive as a second model stack for as long as the embedding held it.
+    public func embed(audio: [Float], spans: [Range<TimeInterval>]) async throws -> [[Float]] {
+        guard !spans.isEmpty else { return [] }
+        return try await modelGate.embedding {
+            let mgr: OfflineDiarizerManager
+            if let loaded = self.managers[0] ?? self.forcedSlots.held.last.flatMap({ self.managers[$0] }) {
+                mgr = loaded
+            } else {
+                mgr = try await self.ensureLoaded(key: Self.embeddingSlot)
+            }
+            return try await mgr.embedSpans(audioSource: ArrayAudioSampleSource(samples: audio), spans: spans)
+        }
     }
 
     /// Shared segment-mapping + completion logging behind both `diarize` overloads above.
@@ -283,15 +376,31 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
     /// manager only after the new one had loaded.
     private var forcedSlots = ForcedManagerSlots()
 
+    /// The key of the unforced manager an embedding loaded for itself (`embed`). Held in the forced
+    /// managers' slot, so it is evicted like one of them; never a speaker count.
+    static let embeddingSlot = -1
+
     private func ensureLoaded(forcedSpeakerCount: Int? = nil) async throws -> OfflineDiarizerManager {
         // A non-positive count is a NO-OP by design, not an error: it means "no hint", and maps to
         // the same unforced slot as nil. Callers that consider 0 a caller bug reject it themselves —
         // `TranscriptRediarizer.rediarize` throws `invalidSpeakerCount` before reaching here — because
         // there it also disables absorption, which makes it meaningful rather than merely absent.
-        let key = forcedSpeakerCount.map { $0 > 0 ? $0 : 0 } ?? 0
+        try await ensureLoaded(key: forcedSpeakerCount.map { $0 > 0 ? $0 : 0 } ?? 0)
+    }
+
+    /// - Parameter key: a forced speaker count, 0 for the unforced manager, or `embeddingSlot`.
+    private func ensureLoaded(key: Int) async throws -> OfflineDiarizerManager {
         if let mgr = managers[key] {
             if key != 0 { forcedSlots.used(key) }
             return mgr
+        }
+        // An embedding's own manager is an unforced one: the first unforced pass takes it over
+        // rather than loading the same models beside it.
+        if key == 0, let own = managers[Self.embeddingSlot] {
+            managers[Self.embeddingSlot] = nil
+            forcedSlots.handedOver(Self.embeddingSlot)
+            managers[0] = own
+            return own
         }
 
         guard Self.isDiarizationCached() else {
@@ -313,7 +422,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
                 "Diarization: excludeOverlap is FALSE — speaker embeddings will blend overlapping voices and are expected to collapse into a single speaker. On a 4-speaker reference meeting it once gave 1 speaker instead of 4 (older FluidAudio, gotcha 108). Remove diarization_exclude_overlap from config.json."
             )
         }
-        let config = makeOfflineConfig(forcedSpeakerCount: forcedSpeakerCount)
+        let config = makeOfflineConfig(forcedSpeakerCount: key > 0 ? key : nil)
         Logger.transcription.info(
             "Diarizer clustering: threshold=\(self.clusteringThreshold.map { String($0) } ?? "default", privacy: .public) maxSpeakers=\(config.clustering.maxSpeakers.map(String.init) ?? "default", privacy: .public) forcedByUser=\(key > 0 ? String(key) : "no", privacy: .public) excludeOverlap=\(self.excludeOverlap, privacy: .public) computeUnits=\(self.computeUnits.rawValue, privacy: .public)"
         )
@@ -322,6 +431,8 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
             for evicted in forcedSlots.makeRoom(for: key) { managers[evicted] = nil }
         }
         let mgr = OfflineDiarizerManager(config: config)
+        made.removeAll { $0.manager == nil }
+        made.append(MadeManager(mgr))
         try await mgr.prepareModels(configuration: computeUnits.modelConfiguration)
 
         let elapsed = ContinuousClock.now - loadStart
@@ -367,6 +478,12 @@ struct ForcedManagerSlots {
         let evicted = Array(held.prefix(excess))
         held.removeFirst(excess)
         return evicted
+    }
+
+    /// `count`'s manager now lives elsewhere (an embedding's own, taken over as the unforced one): no
+    /// longer held here, and not evicted.
+    mutating func handedOver(_ count: Int) {
+        held.removeAll { $0 == count }
     }
 
     /// `count` finished loading and is held: the counts the bound drops (normally none).

@@ -36,6 +36,59 @@ public func withDeadline<T: Sendable, C: Clock>(
 /// `ResumeOnce`, so whichever comes first wins — a late reply is ignored, a continuation is never resumed
 /// twice or leaked. `send` gets the one completion the reply AND the error handler call. A timeout is
 /// `CaptureCallTimeout`; recording it is the caller's (it knows the session the call was made for).
+/// As `withDeadline`, for a body that checks for cancellation: its task is cancelled when the deadline
+/// passes, and when the caller is cancelled, so work nobody waits for any more stops at its next check
+/// instead of running on (reading a recording's audio, changing a file).
+public func withCancellingDeadline<T: Sendable, C: Clock>(
+    seconds: Double, label: String, clock: C = SuspendingClock(),
+    _ body: @escaping @Sendable () async throws -> T
+) async throws -> T where C.Duration == Duration {
+    let work = CancellableWork()
+    let outcome: Result<T, any Error> = await withTaskCancellationHandler {
+        await withCheckedContinuation { cont in
+            let once = ResumeOnce(cont)
+            let deadline = Task {
+                do {
+                    try await clock.sleep(for: .seconds(seconds))
+                    once.resume(.failure(DeadlineError.timedOut(label)))
+                    work.cancel()
+                } catch {}   // cancelled: the body finished first
+            }
+            work.set(Task {
+                do { once.resume(.success(try await body())) } catch { once.resume(.failure(error)) }
+                deadline.cancel()
+            })
+        }
+    } onCancel: {
+        work.cancel()
+    }
+    return try outcome.get()
+}
+
+/// The body's task of one `withCancellingDeadline`, cancellable from its deadline and from the caller's
+/// cancellation handler, whichever comes first — also before the task was handed in.
+private final class CancellableWork: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var cancelled = false
+
+    func set(_ task: Task<Void, Never>) {
+        let cancelNow = lock.withLock { () -> Bool in
+            self.task = task
+            return cancelled
+        }
+        if cancelNow { task.cancel() }
+    }
+
+    func cancel() {
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            cancelled = true
+            return self.task
+        }
+        task?.cancel()
+    }
+}
+
 public func boundedReply<T: Sendable, C: Clock>(
     _ call: String, seconds: Double, clock: C = SuspendingClock(),
     _ send: (@escaping @Sendable (Result<T, Error>) -> Void) -> Void
