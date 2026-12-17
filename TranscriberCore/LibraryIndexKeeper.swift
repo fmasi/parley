@@ -30,15 +30,12 @@ public enum LibraryFolderEvents {
     ///   over an unchanged folder only lists it; a change missed is a wrong answer.
     ///
     /// `roots`: the recordings folder as the app knows it and as it is on disk (its real path); matched case-insensitively,
-    /// component by component.
+    /// component by component (`LibraryReconcile.placed`, the rule a file the app wrote is placed by).
     public static func scope(paths: [String], rescan: Bool, roots: [String]) -> LibraryReconcile.Scope? {
         if rescan { return .all }
-        let roots = roots.map(components)
         var days: Set<String> = []
         for path in paths {
-            let parts = components(path)
-            guard let rest = roots.lazy.compactMap({ root in Self.relative(parts, to: root) }).first else { return .all }
-            guard let first = rest.first else { return .all }
+            guard let rest = LibraryReconcile.placed(path, under: roots), let first = rest.first else { return .all }
             if StorageManager.isDayFolderName(first) { days.insert(first) }
         }
         return days.isEmpty ? nil : .days(days)
@@ -52,14 +49,6 @@ public enum LibraryFolderEvents {
         return flags.contains { $0 & rescan != 0 }
     }
 
-    private static func components(_ path: String) -> [String] {
-        path.split(separator: "/", omittingEmptySubsequences: true).map { $0.lowercased() }.filter { $0 != "." }
-    }
-
-    private static func relative(_ path: [String], to root: [String]) -> [String]? {
-        guard path.count >= root.count, Array(path.prefix(root.count)) == root else { return nil }
-        return Array(path.dropFirst(root.count))
-    }
 }
 
 /// Keeps the library index current while Parley runs (#152, spec §4.2 and §4.3, PR 5). Every trigger lands here and only
@@ -72,7 +61,8 @@ public enum LibraryFolderEvents {
 /// - The recordings folder (`setRoot`), a file the app wrote (`fileChanged`: a recording finished, a rename, a summary,
 ///   every `TranscriptWrites` write), a wake or a mount (`folderMayHaveChanged`).
 ///
-/// No timer, no polling. Main actor for the phase and the watcher; `fileChanged` and `folderMayHaveChanged` from any thread.
+/// No timer, no polling. Main actor, but for `fileChanged` (from any thread: `TranscriptWrites` observers run on the
+/// writer's).
 @MainActor public final class LibraryIndexKeeper {
     public nonisolated let coordinator: LibraryIndexCoordinator
     private let watcher: any LibraryFolderWatching
@@ -105,8 +95,9 @@ public enum LibraryFolderEvents {
         coordinator.setIdle(isIdle)
     }
 
-    /// A capture is about to start: the watcher stops and the gate closes now, synchronously, before the helper is asked.
-    /// The phase reopens both once Parley is idle again.
+    /// A capture is about to start: the gate closes now, synchronously, before the helper is asked — no pass reads or
+    /// writes from here on (one under way stops after its file). The watcher's stop is queued on its own queue: a batch it
+    /// delivers meanwhile only asks the closed gate, and waits. The phase reopens both once Parley is idle again.
     public func captureWillStart() {
         isIdle = false
         updateWatch()
@@ -118,8 +109,9 @@ public enum LibraryFolderEvents {
         coordinator.fileChanged(file)
     }
 
-    /// A wake or a volume mount: everything may have changed (a share is back, a drive was plugged in). A mount also
-    /// re-arms the watcher: a stream over a volume that went away is not trusted to deliver again.
+    /// A wake or a volume mount (main actor: `SystemEventObserver`): everything may have changed (a share is back, a drive
+    /// was plugged in). A mount also re-arms the watcher: a stream over a volume that went away is not trusted to deliver
+    /// again.
     public func folderMayHaveChanged(volumeMounted: Bool = false) {
         if volumeMounted, let watching = watched {
             watcher.watch(nil)

@@ -65,6 +65,9 @@ final class LibraryFolderWatcher: LibraryFolderWatching, @unchecked Sendable {
         }
         stream = created
         Self.log.info("Library watcher: watching the recordings folder \(path, privacy: .sensitive)")
+        // The stream reports only what happens from now: whatever changed between the last listing and now (a pass may have
+        // listed a day folder just before the stream went live) is found by one full reconcile (#152 PR 5 review).
+        onChange(.all)
     }
 
     private func stop() {

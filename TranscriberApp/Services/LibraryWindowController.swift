@@ -38,7 +38,8 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
             library: service.reader, details: service.details, player: player,
             reconcile: { coordinator.request($0) },
             settled: { await coordinator.settled() },
-            isIndexing: { coordinator.isRunning }))
+            isIndexing: { coordinator.isRunning },
+            passesEnded: { coordinator.passesEnded() }))
         player.onEnded = { [weak model] in model?.playbackEnded() }
         player.onFailed = { [weak model] in model?.playbackFailed() }
         self.model = model

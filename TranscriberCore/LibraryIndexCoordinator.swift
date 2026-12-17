@@ -32,7 +32,10 @@ public final class LibraryIndexGate: LibraryIndexGating, @unchecked Sendable {
 /// - Triggers that arrive during a pass run as ONE pass after it, over all their folders.
 /// - Nothing runs while the gate is closed (Parley records or transcribes). The return to idle runs one full reconcile,
 ///   whatever was asked for meanwhile: a pass a recording stopped is finished by it.
-/// - A folder that did not answer is not retried on a timer: the next event does.
+/// - A folder that did not answer is not retried on a timer: the next event does — and, after any pass that did not
+///   finish, that next pass lists everything, whatever the event named (#152 PR 5 review).
+/// - Every pass that ends is announced (`passesEnded`): the Meetings window follows the index while it is open, whoever
+///   asked for the pass.
 public final class LibraryIndexCoordinator: @unchecked Sendable {
     private let indexer: any LibraryIndexing
     private let gate: LibraryIndexGate
@@ -40,9 +43,19 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     /// The recordings folder, as the app last set it. A value: a pass never reads the app's configuration.
     private var root: URL?
+    /// `root` as it is on disk (a symlink, `/var` → `/private/var`), once resolved: a file the app names by it is the
+    /// library's too.
+    private var realRoot: URL?
     private var pending: LibraryReconcile.Scope?
     private var running = false
+    /// The last pass did not finish (a folder did not answer, the index could not be written, a recording stopped it):
+    /// the next one lists everything.
+    private var widen = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var listeners: [UInt64: AsyncStream<Void>.Continuation] = [:]
+    private var nextListener: UInt64 = 0
+    /// Resolves the root's real path: a share that does not answer holds this queue, never the caller nor the pool.
+    private let resolver = DispatchQueue(label: "eu.fmasi.parley.library-root", qos: .utility)
 
     /// `root`: the recordings folder (`recording_directory`) as it is now; nil when there is none to read. The app's
     /// configuration lives on the main actor and a pass does not: the coordinator is handed the folder as a value, here
@@ -51,6 +64,7 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
         self.indexer = indexer
         self.gate = gate
         self.root = root
+        resolveRealPath(of: root)
     }
 
     /// A day folder (or everything) may have changed.
@@ -62,7 +76,8 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// The app wrote `file` (a transcript, its summary): its day folder may have changed. Nothing for a file outside the
     /// recordings folder's day folders (`LibraryReconcile.scope(ofFile:root:)`). From any thread; never blocks.
     public func fileChanged(_ file: URL) {
-        guard let root = lock.withLock({ root }), let scope = LibraryReconcile.scope(ofFile: file, root: root) else { return }
+        let roots = lock.withLock { [root, realRoot].compactMap { $0 } }
+        guard let scope = LibraryReconcile.scope(ofFile: file, roots: roots) else { return }
         request(scope)
     }
 
@@ -71,9 +86,50 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     public func setRoot(_ root: URL?) {
         let changed = lock.withLock { () -> Bool in
             defer { self.root = root }
-            return self.root != root
+            guard self.root != root else { return false }
+            realRoot = nil
+            return true
         }
-        if changed, root != nil { request(.all) }
+        guard changed else { return }
+        resolveRealPath(of: root)
+        if root != nil { request(.all) }
+    }
+
+    /// Every pass that ends from now on, whoever asked for it, as one element; ends that pile up while nobody reads arrive
+    /// as one. The stream ends when its reader stops (the window closed).
+    public func passesEnded() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let id = lock.withLock { () -> UInt64 in
+            nextListener += 1
+            listeners[nextListener] = continuation
+            return nextListener
+        }
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            _ = self.lock.withLock { self.listeners.removeValue(forKey: id) }
+        }
+        return stream
+    }
+
+    /// Readers of `passesEnded` now. For tests.
+    var passListeners: Int { lock.withLock { listeners.count } }
+
+    /// Returns once the root's real path, as last set, is resolved (or found not to exist). For tests.
+    func rootResolved() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in resolver.async { continuation.resume() } }
+    }
+
+    private func resolveRealPath(of root: URL?) {
+        guard let root else { return }
+        resolver.async { [weak self] in
+            // `realpath(3)`: a symlink anywhere in the path, and `/var`, `/tmp` to `/private/…`. Nil when it is not there.
+            let real = realpath(root.path, nil).map { pointer -> URL in
+                defer { free(pointer) }
+                return URL(fileURLWithPath: String(cString: pointer), isDirectory: true)
+            }
+            guard let self else { return }
+            self.lock.withLock { if self.root == root { self.realRoot = real } }
+        }
     }
 
     /// Parley became idle, or stopped being idle. The return to idle runs one full reconcile.
@@ -98,16 +154,24 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
 
     /// The one place a pass ends and the next is decided, under one lock: there is never a moment where a finished pass
     /// has a follow-up waiting and the coordinator looks settled.
-    private func advance(finished: Bool = false) {
+    private func advance(finished end: LibraryIndexer.Outcome.End? = nil) {
         var settledWaiters: [CheckedContinuation<Void, Never>] = []
+        var announce: [AsyncStream<Void>.Continuation] = []
         let start = lock.withLock { () -> (URL, LibraryReconcile.Scope)? in
             // A pass a recording stopped (`.paused`) asks for nothing here: the return to idle reconciles everything.
-            if finished { running = false }
+            // A pass that did not finish leaves part of the library unlisted: the next event lists everything.
+            if let end {
+                running = false
+                if end != .finished { widen = true }
+                announce = Array(listeners.values)
+            }
             guard !running else { return nil }
-            if let scope = pending, gate.mayIndex {
+            if var scope = pending, gate.mayIndex {
                 pending = nil
                 // No recordings folder: nothing to reconcile, and nothing to keep asking about.
                 if let root {
+                    if widen { scope = .all }
+                    widen = false
                     running = true
                     return (root, scope)
                 }
@@ -116,11 +180,12 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
             waiters = []
             return nil
         }
+        announce.forEach { $0.yield() }
         settledWaiters.forEach { $0.resume() }
         guard let (root, scope) = start else { return }
         Task.detached(priority: .utility) { [self] in
-            _ = await indexer.reconcile(root: root, scope: scope)
-            advance(finished: true)
+            let outcome = await indexer.reconcile(root: root, scope: scope)
+            advance(finished: outcome.end)
         }
     }
 }
