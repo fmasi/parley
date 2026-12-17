@@ -278,15 +278,17 @@ import Testing
     @Test func everyPassThatEndsIsAnnounced() async throws {
         let indexer = FakeIndexer()
         let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true))
-        var ends = coordinator.passesEnded().makeAsyncIterator()
+        let ends = coordinator.passesEnded(), heard = Counter()
+        let listening = Task { for await _ in ends { heard.increment() } }
+        defer { listening.cancel() }
         #expect(coordinator.passListeners == 1)
 
         coordinator.request(.days(["2026-01-05"]))
-        #expect(await ends.next() != nil)
+        try await waitUntil { heard.value == 1 }
         indexer.answer(.unreachable)
         coordinator.request(.all)
-        #expect(await ends.next() != nil, "a pass that did not finish too")
-        #expect(indexer.passes.count == 2)
+        try await waitUntil { heard.value == 2 }
+        #expect(indexer.passes.count == 2, "a pass that did not finish is announced too")
     }
 
     /// A listener that stops listening (the window closed) is forgotten; nothing is announced while nothing runs.
@@ -330,13 +332,15 @@ import Testing
         await coordinator.settled()
         #expect(indexer.passes == [.days(["2026-01-05"]), .days(["2026-01-06"])])
 
+        // Another folder: the old one's real path stops matching at once, before the new one's is resolved.
         let other = scratch.appendingPathComponent("Other", isDirectory: true)
+        coordinator.resolver.suspend()
         coordinator.setRoot(other)
-        await coordinator.rootResolved()
         await coordinator.settled()
         let passes = indexer.passes.count
         coordinator.fileChanged(real.appendingPathComponent("2026-01-07/100000-weekly.json"))
         await coordinator.settled()
+        coordinator.resolver.resume()
         #expect(indexer.passes.count == passes, "the old folder's real path is not the new library's")
     }
 

@@ -55,7 +55,7 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     private var listeners: [UInt64: AsyncStream<Void>.Continuation] = [:]
     private var nextListener: UInt64 = 0
     /// Resolves the root's real path: a share that does not answer holds this queue, never the caller nor the pool.
-    private let resolver = DispatchQueue(label: "eu.fmasi.parley.library-root", qos: .utility)
+    let resolver = DispatchQueue(label: "eu.fmasi.parley.library-root", qos: .utility)
 
     /// `root`: the recordings folder (`recording_directory`) as it is now; nil when there is none to read. The app's
     /// configuration lives on the main actor and a pass does not: the coordinator is handed the folder as a value, here

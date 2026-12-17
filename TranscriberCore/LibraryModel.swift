@@ -198,14 +198,15 @@ public enum LibraryDetailState: Equatable {
         let passes = sources.passesEnded()
         passesTask = Task { [weak self] in
             for await _ in passes {
-                guard !Task.isCancelled, let self else { return }
+                guard let self else { return }
                 await self.passEnded()
             }
         }
     }
 
     /// A pass ended: the rows, the footer and the banners as the index is now. The folder is asked again when it last was
-    /// not there or did not answer — a drive plugged back in clears its banner without a click.
+    /// not there or did not answer — a drive plugged back in clears its banner without a click. Nothing for a closed
+    /// window (an end already delivered when it closed).
     private func passEnded() async {
         guard isOpen, let root else { return }
         if probe != .present { probe = await sources.details.probe(root: root) }

@@ -127,6 +127,20 @@ import Testing
         #expect(h.library.statusCalls == reads, "a closed window reads nothing")
     }
 
+    /// A pass that ends as the window closes: nothing is read for a closed window.
+    @Test func aPassThatEndsAsTheWindowClosesReadsNothing() async {
+        let h = Harness()
+        h.library.currentStatus = Self.status(meetings: 1)
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        let reads = h.library.statusCalls, probes = h.details.probes.count
+        h.passes.announce()
+        h.model.close()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(h.library.statusCalls == reads)
+        #expect(h.details.probes.count == probes)
+    }
+
     // MARK: - Search
 
     @Test func typingIsDebouncedAndOnlyTheLastQueryRuns() async {
