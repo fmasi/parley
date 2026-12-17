@@ -140,20 +140,23 @@ keeps its own parse this week (only `promptSpeaker`'s visibility changes); #160 
 
 ### 4.2 The index
 
-**File**: `<Application Support>/Parley/library-index.sqlite` (+ `-wal`, `-shm`), mode 0600. WAL, `synchronous=NORMAL`
+**File**: `<Application Support>/Parley/library-index.sqlite` (+ `-wal`, `-shm`), mode 0600. Excluded from backup (`isExcludedFromBackup`, all
+three files): the index is a plaintext copy of every transcript that Parley rebuilds from the recordings folder, so a
+backup never needs it and should not hold a second copy. WAL, `synchronous=NORMAL`
 (it is a cache), `busy_timeout=2000`, `PRAGMA user_version` = schema version. Use nothing newer than SQLite 3.27.
 
 ```sql
-meta(key TEXT PRIMARY KEY, value TEXT)   -- root, state, checked_at, on_disk_count, app_version
+meta(key TEXT PRIMARY KEY, value TEXT)   -- root, root_volume (the volume's UUID), state, checked_at
+folders(day TEXT PRIMARY KEY, on_disk INT)   -- transcripts listed per day folder: a scoped pass keeps the count right
 meetings(id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, day TEXT, time TEXT, name TEXT, started_at REAL,
          duration REAL, language TEXT, line_count INT, hidden_lines INT, word_count INT, quality TEXT, audio TEXT,
          disclosure TEXT, has_summary INT, summary TEXT,
          json_size INT, json_mtime_ns INT, summary_size INT, summary_mtime_ns INT, rules_version INT, indexed_at REAL)
-meeting_people(meeting_id INT, label TEXT, named INT, source TEXT, seconds REAL)
-line_fts  USING fts5(text, speaker UNINDEXED, source UNINDEXED, start UNINDEXED, end UNINDEXED,
+meeting_people(meeting_id INT, position INT, label TEXT, folded TEXT, named INT, source TEXT, seconds REAL)   -- folded: the person filter's stored name fold
+line_fts  USING fts5(text, speaker UNINDEXED, source UNINDEXED, start_s UNINDEXED, end_s UNINDEXED,   -- `end` is a keyword
                      tokenize='unicode61 remove_diacritics 2', prefix='2 3')   -- rowid = meetings.id*1000000 + ordinal
 meeting_fts USING fts5(title, people, summary, tokenize='unicode61 remove_diacritics 2', prefix='2 3')  -- rowid = meetings.id
-failures(key TEXT PRIMARY KEY, reason TEXT, json_size INT, json_mtime_ns INT, seen_at REAL)
+failures(key TEXT PRIMARY KEY, day TEXT, reason TEXT, json_size INT, json_mtime_ns INT, seen_at REAL)
 ```
 
 `line_fts` is the only copy of the text (no shadow table, no triggers); the rowid scheme makes "replace one
@@ -176,7 +179,7 @@ and the MCP server depend on this, tests use a fake), `LibraryIndexer` (apply a 
    the library.
 3. Read: stat, read, parse, stat again; a stamp that moved in between is retried on the next pass. A file that will
    not parse goes to `failures` and stays out of search, visibly.
-4. Write `checked_at`, `on_disk_count`, `state` (`current` / `building` / `folder_unreachable`).
+4. Write `checked_at`, the per-folder `on_disk` counts, `state` (`current` / `building` / `folder_unreachable`).
 
 A changed root (`recording_directory`), a schema change or an older `rules_version` rebuilds in place inside the
 file (readers keep seeing a consistent database). Only an unopenable or corrupt file is deleted and rebuilt.
@@ -207,13 +210,17 @@ file (readers keep seeing a consistent database). Only an unopenable or corrupt 
   A pass under way stops after the file it is on. Everything resumes on the return to idle with one reconcile.
   Searching and reading the index stay available: local SQLite reads, nothing in the helper, nothing on an audio queue.
 - **No timers, no polling**: every trigger is an event. Idle wakeups stay at zero.
-- Targets on an M1 Air, to be measured in PR 2: full build of 1,000 one-hour transcripts in under 60 s at utility
+- Targets on an M1 Air: full build of 1,000 one-hour transcripts in under 60 s at utility
   QoS with under 50 MB extra memory (one transcript in memory at a time); search under 50 ms.
+  PR 2 measured a debug build on the development Mac only (not an M1 Air, not a release build): 300 synthetic
+  one-hour meetings (800 lines each, 40 MB of JSON) built in 12.7 s, about 42 ms a meeting; a pass over the
+  unchanged folder 0.24 s; searches 10 to 48 ms, the slowest a three-letter prefix that matches every meeting.
+  The M1 Air measurement, on a release build, is still owed before the window ships.
 
 ### 4.4 Search
 
 One grammar for the window and MCP (`LibrarySearchQuery`, pure): words are ANDed; `"a phrase"`; `OR`; a trailing
-`*` is a prefix. Every unit is passed to FTS5 double-quoted, so FTS syntax in user or agent input is inert. The
+`*` is a prefix (from two letters on; one letter is the word). Every unit is passed to FTS5 double-quoted, so FTS syntax in user or agent input is inert. The
 window treats the word being typed as a prefix.
 
 - **Which meetings**: every AND-unit must match somewhere in the meeting: its name, its people, its summary or a
@@ -335,9 +342,10 @@ input schemas are JSON Schema 2020-12 with `additionalProperties: false`; listed
 | Failure | Behaviour |
 |---|---|
 | Index behind the folder | Window: the detail is read from disk; the footer and banners say what is unread. MCP: `index` on every result; a meeting not yet read is "not read yet", never "no such meeting" |
-| Recordings folder gone, slow or unmounted | Rows kept, never deleted on a failed listing; the banner and `state: folder_unreachable` with the last check time |
+| Recordings folder gone, slow or unmounted | Rows kept, never deleted on a failed listing, nor on a listing that is not the library's: a root with no day folder while the index holds anything (a mount point left behind), or the same path on another volume holding none of the indexed transcripts. The window and the agent are told "folder not reachable" with the meetings still listed, never "no meetings"; the banner and `state: folder_unreachable` with the last check time |
 | Transcript unreadable or not JSON | In `failures`, shown in the window, counted in `unread_recordings` |
 | Index corrupt or unopenable | App: delete, rebuild, say "Reading your recordings…". MCP: `isError`, "Open Parley so it can rebuild its index" |
+| A search that runs too long | Cut off at 3 s (`MeetingLibraryError.searchTookTooLong`): `isError`, "narrow the search", never part of an answer. A prefix needs two letters |
 | No FTS5 in the system SQLite | Probed at open. The list works, search says it is unavailable, `search_meetings` returns `isError` |
 | App updated under a running server | Per-call open sees the new `user_version`: `isError`, "Parley was updated. Restart this MCP server" |
 | Access log not writable (disk full, permissions) | No content returned; `isError` says the read could not be recorded |
