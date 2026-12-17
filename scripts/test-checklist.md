@@ -1836,6 +1836,138 @@ screen recording without sound (`screencapture -v -V 3 /tmp/no-sound.mov`, no mi
 12. Import a file longer than 3 hours (`say` a short phrase, then `sox` or `afconvert` it looped past 3 h, or any long
     synthetic file): refused at once, "… is 3.x hours long; Parley transcribes files of up to 3 hours", nothing written.
 
+## Ask your AI about your meetings: the MCP server (#152, PR 3) — added 2026-12-16
+
+Synthetic recordings only. The server reads the app's library index, which Parley builds at launch and keeps
+current while idle; before any index exists (Parley never ran on this Mac) every tool answers "Parley has no
+meeting index yet".
+Claude Code is the client here (`claude mcp add`); Claude Desktop, "no privacy prompt in the agent's name" and
+the stamp in the transcript are the next section (device tests (b) and (c)).
+
+- [ ] **MCP-01 Off by default.** Fresh Settings → Agents: the toggle "Let AI agents on this Mac read your
+      meetings" is off, "Off. No agent can search or read your meetings through Parley." No snippet.
+- [ ] **MCP-02 Turning it on asks first.** Toggle on: "Let agents read your meetings?" with the cloud, access
+      log and "transmitted" sentences. Cancel: still off. Toggle again, Turn On: the snippets appear (the
+      bundle's real path) and "Save to apply…" in orange until Save. Copy each: the clipboard holds exactly the
+      text shown. From a `dist/` or translocated copy the section says "Move Parley to Applications first".
+- [ ] **MCP-03 Connect Claude Code.** Paste the Claude Code snippet in Terminal (`claude mcp add --scope user
+      parley -- /Applications/Parley.app/Contents/MacOS/Parley mcp`), then `claude mcp list`: parley is
+      connected. In Claude Code, `/mcp` lists the six tools, all read-only.
+- [ ] **MCP-04 List, search, read.** Ask Claude Code to list your meetings, search a phrase you said, read a
+      transcript page and a summary. PASS: ids look like `2026-12-16/140211-…`; quotes carry a line number, a time
+      and a speaker; transcript text arrives between `<<MEETING-TEXT id=…>>` lines; a meeting with hidden lines
+      says how many.
+- [ ] **MCP-05 The toggle off refuses.** Settings → Agents, toggle off, Save. Without restarting the server, ask
+      again: the tool answers "Agent access is off in Parley…Settings → Agents…", and nothing new is appended to
+      the access log. Turn it back on and Save: the next request works.
+- [ ] **MCP-06 The disclosure log.** `tail -n 5 ~/Library/Application\ Support/Parley/agent-access.jsonl`: one
+      line per tool call of MCP-04, written before the answer, with `client` ("Claude Code"), `protocol`, `tool`,
+      `kind` (metadata / excerpt / summary / transcript), meeting ids, line and hit counts, and NEVER the query or
+      any text (grep the log for a word you searched: no match). `ls -l` shows `-rw-------`.
+- [ ] **MCP-07 A log that can't be written returns nothing.** `chmod 400` the log file, ask for a transcript:
+      the answer is "Parley could not record this read in its access log, so it returned nothing…", with no
+      meeting text. `chmod 600` it back.
+- [ ] **MCP-08 The server leaves the app alone.** With Parley running (and recording, once), start a session in
+      Claude Code and call a tool. PASS: the menu-bar app is unaffected (no second icon, no window, no relaunch,
+      the recording continues), `ls ~/Library/Application\ Support/Parley/instance.lock` unchanged, and
+      `launchctl print gui/$UID/eu.fmasi.parley` still names the app's pid. Quit Parley: the server keeps
+      answering (from the index); quit Claude Code: the `Parley mcp` process exits.
+- [ ] **MCP-09 The entry point still starts everything else.** Launch from Finder; kill the app (`kill -9`) and
+      watch the LaunchAgent relaunch it; `Parley transcribe`, `rename`, `summarize`, `download-models` still run.
+- [ ] **MCP-10 Clean up.** `claude mcp remove parley --scope user`; toggle access off and Save.
+
+---
+
+## Agent access in the record (#152, PR 6): device tests (b) and (c) — added 2026-12-17
+
+**For the owner, on a real Mac, with the installed build.** Synthetic recordings only (two `say` recordings are
+enough; call them A and B). Agent access on (MCP-02), the index built (MW-01), Parley idle. Keep
+`log stream --predicate 'subsystem == "eu.fmasi.parley" AND category == "library"'` running, and set:
+
+```bash
+DATA=~/Library/Application\ Support/Parley
+disc() { python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))["metadata"].get("disclosure"),indent=1))' "$1"; }
+```
+
+**(b) Two agents connect, search and read; the transcript gains the stamp**
+
+- [ ] **AR-01 Before any read.** `disc <A.json>`: `transcript_transmitted` is `false` and there is no
+      `agent_access`. The Meetings window's detail of A shows no "Read by an agent" line. Settings → Agents says
+      "No agent has read your meetings yet." (with a fresh access log).
+- [ ] **AR-02 Claude Desktop connects with no privacy prompt.** Add the Claude Desktop snippet (Settings → Agents),
+      restart Claude Desktop, ask it to list your meetings and to search a phrase said in A. PASS: it answers
+      with the quote, the speaker and the time; **macOS shows no privacy prompt at all** — none naming Claude,
+      none naming Parley (no Documents, Desktop, removable-volume or microphone prompt); System Settings →
+      Privacy & Security → Files and Folders has no new entry for Claude.
+- [ ] **AR-03 The search stamps A.** Within a few seconds of AR-02's search, with Parley idle: `disc <A.json>`
+      shows `"transcript_transmitted": true`, `"transcript_transmitted_to": ["agent (Claude Desktop)"]` (the
+      name Claude Desktop reports) and `"agent_access": {"first_at": "<the time of the search, UTC>",
+      "clients": [...], "kinds": ["excerpt"]}`. Every other key of the transcript is as it was (`diff` against
+      a copy taken in AR-01 shows the `disclosure` block only). B, which was only listed, is unchanged: a
+      listing is logged, never stamped. The log stream has "Agent access stamp: N log lines read, 1 transcripts
+      stamped, 0 still owed": counts only, no name, no path.
+- [ ] **AR-04 Claude Code reads the transcript.** Connect Claude Code (MCP-03) and ask it to read A's transcript
+      and its summary. PASS: `disc <A.json>` now lists both agents in `clients` and in
+      `transcript_transmitted_to`, `kinds` holds `excerpt`, `transcript` (and `summary` when A has one), and
+      `first_at` is still AR-03's time. Ask for the transcript three more times: `stat -f %m <A.json>` does not
+      change (rewritten once per new client or kind, not once per read).
+- [ ] **AR-05 Where it shows.** Meetings window → A: the header says "Read by an agent: Claude Desktop, Claude
+      Code, first on <date>." B has no such line. Settings → Agents: "Last read: Claude Code, today HH:MM ·
+      1 meeting"; Show Access Log reveals `agent-access.jsonl`. The Agents tab shows the toggle, both snippets,
+      the last-read line and its caption with nothing clipped and no scroll bar (the tab's height was
+      estimated, not measured). `ls -l "$DATA"/agent-access*`: both files `-rw-------`.
+- [ ] **AR-05b What is not marked yet is said.** Have an agent read a recording, then move that recording's day
+      folder out of the recordings folder before Parley is idle (or point Settings at another folder). Open
+      Settings → Agents. PASS: an orange line under the caption, "1 meeting an agent read is not marked in its
+      transcript yet…", nothing clipped. Move the folder back, start and stop a short recording (a return to
+      idle), reopen Settings: the line is gone and `disc` shows the stamp.
+- [ ] **AR-06 A summary never un-says it.** With a local summary endpoint configured, run Summarize on A (or
+      `Parley summarize -i <A.json>`). PASS: `disc` still has `transcript_transmitted: true`, both agents and
+      `agent_access`, and now `summary_generated: true` with the local endpoint.
+- [ ] **AR-06b A re-detect never un-says it.** Open A in the rename dialog (Rename Speakers…), press Re-detect on
+      a channel of a long recording and, WHILE it runs, ask an agent that has not read A yet (or a third client)
+      for A's transcript. When the re-detect ends: PASS: `disc <A.json>` has the new client in
+      `agent_access.clients` and in `transcript_transmitted_to` (stamped during or right after the re-detect, never
+      lost), with the earlier ones.
+- [ ] **AR-06c A read during a summary is stamped when the summary ends.** With a slow local summary model, run
+      Summarize on A and, while the summary runs, ask an agent that has not read A yet for A's transcript. PASS: within
+      seconds of the summary's notification, `disc <A.json>` has the read, with no recording started or stopped
+      in between.
+- [ ] **AR-07 A read while Parley records is stamped afterwards.** Start a recording, ask an agent to read B's
+      transcript while it records. PASS: the agent gets it (the log has the line), `disc <B.json>` is unchanged
+      while Parley records and transcribes, the recording's `IO cycles` lines show no new overruns; within
+      seconds of Parley returning to idle, B has the stamp.
+- [ ] **AR-08 A read while Parley is not running is stamped at the next launch.** Quit Parley. Ask an agent to
+      read a third recording C. PASS: answered from the index; `disc <C.json>` unchanged. Launch Parley: C has
+      the stamp once the launch settles.
+- [ ] **AR-09 A transcript written again says it again.** Quit Parley, restore A's AR-01 copy over `A.json`
+      (`cp`), launch Parley. PASS: `disc <A.json>` has both agents and AR-03's `first_at` again.
+- [ ] **AR-10 A renamed recording.** Have an agent read B, quit Parley before it stamps (or read while it
+      records), rename B in the rename dialog ("Recording name"), let Parley return to idle. PASS: the renamed
+      transcript has the stamp; no other recording of that day gained one.
+- [ ] **AR-11 The stamp's memory is a cache.** Quit Parley, delete `"$DATA"/agent-access-stamps.json`, launch.
+      PASS: no transcript changes (`stat -f %m` of A, B, C as before), and the file is back.
+
+**(c) Toggle off: the next call is refused**
+
+- [ ] **AR-12 Off refuses at once.** Settings → Agents, toggle off, Save. Without restarting either agent, ask
+      each for a transcript. PASS: both answer "Agent access is off in Parley…Settings → Agents…" with no
+      meeting text; `wc -l "$DATA"/agent-access.jsonl` is unchanged (a refused call is not a read); no
+      transcript's `disclosure` changes; the stamps already written stay.
+- [ ] **AR-13 On again.** Toggle on, confirm, Save: the next request works, is logged, and stamps as in AR-03.
+- [ ] **AR-14 An index that is behind says so.** With the recordings folder on an external drive: unplug it, ask
+      an agent to search a word nobody said. PASS: the agent reports that Parley could not reach the recordings
+      folder and that the list may be incomplete, not "no meetings match". Plug it back in: the next answer has
+      no such note.
+- [ ] **AR-14b Files Parley could not read are not "not read yet".** Put `notes.json` (any content) and a broken
+      `HHMMSS-x.json` ("not json") into a day folder, wait for the index (the Meetings window lists both under
+      its problems, MW-11), and ask an agent to search a word nobody said. PASS: the agent says two files in
+      the recordings folder could not be read as meetings and are not searchable, and does not say they are
+      still being read or suggest trying again later; in the raw answer `index.unread_recordings` is 0 and
+      `index.not_searchable_files` is 2. Remove both files: the next answer has no note.
+- [ ] **AR-15 Clean up.** Remove the two agents' entries (`claude mcp remove parley --scope user`, the Claude
+      Desktop JSON), toggle access off, Save.
+
 ---
 
 ## The Meetings window (#152, PR 4) — added 2026-12-16

@@ -66,8 +66,9 @@ benchmark proves it ([evaluation](docs/fluidaudio-evaluation-2026-10.md), [bench
 Parley as a context source your agents can query — the part no cloud note-taker can safely offer.
 
 - **A typed transcript** — one schema that every reader and writer shares, the foundation for the rest
-- **Agent-queryable meeting history (RAG + MCP)** — search and retrieve across your own meetings
-  through an MCP interface, fully on-device
+- **Agent-queryable meeting history (MCP)** — your agents search and read your own meetings through a
+  read-only MCP server on this Mac: off until you turn it on, every read logged, and every transcript
+  an agent read says so
 - **Meeting threads** — follow a topic across a recurring meeting series
 - **Grounded summaries** — decisions and action items that cite the lines they came from
 - **Provable provenance** — tamper-evident transcripts; an auditable guarantee that a recording never

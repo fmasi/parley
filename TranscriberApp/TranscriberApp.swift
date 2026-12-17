@@ -112,7 +112,7 @@ final class ManifestHealthStore {
     }
 }
 
-@main
+/// The menu-bar app. Started by `ParleyMain` (the executable's one entry point, #152) for every launch but `Parley mcp`.
 struct TranscriberApp: App {
     /// `applicationShouldTerminate`: a logout, shutdown or outside quit stops the helper first (L10 review 53).
     @NSApplicationDelegateAdaptor(AppTerminationDelegate.self) private var terminationDelegate
@@ -301,6 +301,13 @@ struct TranscriberApp: App {
         // session, and until the gate runs `permissionsReady` is false (it decides MenuView vs the Setup panel).
         Task { @MainActor in
             await gate.checkAndGate(configManager: cm)
+        }
+        // Agent access in the record (#152): the reads the MCP server logged are folded into their transcripts'
+        // `metadata.disclosure` — at launch, on every return to idle and when the access log changes. After recovery: a
+        // relaunch mid-recording re-attaches inside it, and nothing is stamped while Parley records or transcribes.
+        Task(priority: .utility) { @MainActor in
+            await recovery.value
+            AgentAccessStampService.shared.start(appState: state, recording: c, configManager: cm)
         }
         // Sensing, and only sensing, waits for recovery: a relaunch mid-recording re-attaches inside
         // recoverAtLaunch, and a sensor started before that would see an `.idle` phase with a call in

@@ -746,6 +746,9 @@ public enum TranscriptRediarizer {
             let onDisk = (try? Data(contentsOf: url))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["metadata"] as? [String: Any]
             metadata[TranscriptAudioMark.key] = onDisk?[TranscriptAudioMark.key]
+            // And a summary, or an agent's read, may have been stamped since (#152): the disclosure the file holds now
+            // is kept — a stamp once written is never removed.
+            TranscriptDisclosure.carry(onDisk: onDisk, into: &metadata)
             json["metadata"] = metadata
             let out = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
             // Keep the transcript as the pipeline wrote it (P5): written once, before the FIRST

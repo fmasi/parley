@@ -33,4 +33,11 @@ import Testing
     func anythingElseIsTheApp(_ arguments: [String]) {
         #expect(LaunchMode.decide(arguments) == .app)
     }
+
+    /// `mcp` is the entry point's, not a CLI subcommand (those run inside `TranscriberApp.init()`, after the coordinator
+    /// and the XPC client exist), but the usage text still lists it.
+    @Test func mcpIsListedInTheUsageButIsNoCLISubcommand() {
+        #expect(!CLIParser.subcommands.contains(LaunchMode.mcpArgument))
+        #expect(CLIParser.ParseError.missingSubcommand.errorDescription?.contains("mcp") == true)
+    }
 }

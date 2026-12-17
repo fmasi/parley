@@ -65,4 +65,11 @@ public enum TranscriptWrites {
         defer { entry.lock.unlock() }
         return try body()
     }
+
+    /// Whether a writer is inside (or waiting for) `exclusive` for `url` right now. For tests: a rewrite seen from
+    /// its own file calls can tell it runs under the lock.
+    static func isInUse(_ url: URL) -> Bool {
+        let key = url.standardizedFileURL.resolvingSymlinksInPath().path
+        return table.withLock { entries[key] != nil }
+    }
 }

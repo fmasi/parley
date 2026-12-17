@@ -384,8 +384,15 @@ public final class TranscriptsInUse: @unchecked Sendable {
     public static let shared = TranscriptsInUse()
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
+    private var endObservers: [@Sendable (URL) -> Void] = []
 
     public init() {}
+
+    /// `observer` is told the transcript when its last use ends (#152): what was left alone while it was in use — the
+    /// agent-access stamp — is done then. Called on the thread that ended it, outside the lock; it must not block.
+    public func addEndObserver(_ observer: @escaping @Sendable (URL) -> Void) {
+        lock.withLock { endObservers.append(observer) }
+    }
 
     private static func key(_ url: URL) -> String { url.standardizedFileURL.path }
 
@@ -394,10 +401,14 @@ public final class TranscriptsInUse: @unchecked Sendable {
     }
 
     public func end(_ transcript: URL) {
-        lock.withLock {
+        let freed = lock.withLock { () -> [@Sendable (URL) -> Void] in
             let key = Self.key(transcript)
-            if let n = counts[key], n > 1 { counts[key] = n - 1 } else { counts[key] = nil }
+            guard let n = counts[key] else { return [] }
+            if n > 1 { counts[key] = n - 1; return [] }
+            counts[key] = nil
+            return endObservers
         }
+        freed.forEach { $0(transcript) }
     }
 
     public func contains(_ transcript: URL) -> Bool {

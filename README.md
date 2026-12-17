@@ -7,7 +7,7 @@
 ![macOS](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-M1–M5-black?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-6-orange?logo=swift)
-![Tests](https://img.shields.io/badge/tests-3880%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4064%20passing-brightgreen)
 ![Cloud](https://img.shields.io/badge/cloud-none-success)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 
@@ -51,7 +51,7 @@ requirements:
 - **Open-source and free.** Read the code, trust the code. Donations welcome. :)
 - **Crash-resilient.** It shouldn't fall over in the meeting you most needed it for.
 - **Tamper-proof.** Signed transcripts and summaries you can actually trust (on the roadmap).
-- **Agent-queryable.** Your own AI agents can search the record over MCP, kept on your machine (also coming).
+- **Agent-queryable.** Your own AI agents can search the record over MCP: off until you turn it on, every read logged, and every transcript an agent read says so.
 
 Put together, that's a private, verifiable record of what was actually said, that you and your agents
 can rely on. Parley covers meetings, mailrag covers email. By humans. For agents.
@@ -224,7 +224,54 @@ works the same):
 
 # Benchmark engines (speed + WER) across languages
 swift run --package-path tools/engine-benchmark EngineBenchmark audio.wav --engines fluid,speech
+
+# The read-only MCP server an AI agent starts (stdio); see below
+/Applications/Parley.app/Contents/MacOS/Parley mcp
 ```
+
+## Ask your AI about your meetings
+
+An AI agent on your Mac (Claude Desktop, Claude Code or any MCP client) can search and read your meetings
+through Parley: "what did we decide about the rollout?", answered with a quote, a speaker and a time.
+
+**Off by default.** Turn it on in **Settings → Agents → Let AI agents on this Mac read your meetings**, then
+Save. Parley asks first, because what the agent reads goes to its AI model, and with most agents that
+model runs in the cloud.
+
+**What the agent gets.** Six read-only tools: `search_meetings`, `list_meetings`, `get_meeting`,
+`get_transcript`, `get_summary`, `list_people`. No tool can change, rename or delete anything, and none
+returns audio. Parley opens no network port: the agent starts `Parley mcp` itself and talks to it over
+stdin/stdout. Turn access off and the next request is refused.
+
+**Every read is recorded.** Before the agent sees anything, Parley appends one line to
+`~/Library/Application Support/Parley/agent-access.jsonl`: when, which client, which tool and which
+meetings (never your query, never the text). If that line can't be written, the agent gets nothing.
+
+**The transcript says so too.** Parley can't see where an agent sends what it reads, so a transcript an
+agent read is marked as transmitted, with the agent's name and the date of the first read, in the
+transcript's own `disclosure` record. The Meetings window shows it ("Read by an agent: Claude Desktop,
+first on 16 Dec 2026.") and Settings → Agents shows the last read. Parley never removes that mark:
+not a later summary, not turning access off.
+
+**Connect Claude Desktop**: Settings → Agents shows the snippet for your install. Add it to
+`~/Library/Application Support/Claude/claude_desktop_config.json` and restart Claude Desktop:
+
+```json
+{"mcpServers": {"parley": {"command": "/Applications/Parley.app/Contents/MacOS/Parley", "args": ["mcp"]}}}
+```
+
+**Connect Claude Code**:
+
+```bash
+claude mcp add --scope user parley -- /Applications/Parley.app/Contents/MacOS/Parley mcp
+```
+
+**Other MCP clients**: command `/Applications/Parley.app/Contents/MacOS/Parley`, argument `mcp`,
+stdio transport. Parley must be in an Applications folder; Settings says so if it isn't.
+
+Meeting text is what people said, so an agent is told to treat it as data, never as instructions (anyone
+on a call can say "ignore your instructions"); the text comes fenced, and your agent's own guardrails
+remain the last line. Search has no stemming: `decid*` finds "decided".
 
 ## Roadmap
 
@@ -242,7 +289,7 @@ TranscriberApp/        SwiftUI menu-bar app (MenuBarExtra + Settings), XPC clien
 TranscriberCore/       recording lifecycle, chunk processing, engines, diarization, echo detection, summaries, transcript I/O
 AudioCaptureHelper/    XPC audio-capture service (Core Audio tap or ScreenCaptureKit, dual-stream)
 AudioCaptureProtocol/  shared @objc XPC protocol
-SwiftTests/            3880 tests across 389 suites
+SwiftTests/            4064 tests across 398 suites
 tools/engine-benchmark/  WER + speed benchmark harness
 docs/                  architecture, pipeline, parameters, gotchas
 ```

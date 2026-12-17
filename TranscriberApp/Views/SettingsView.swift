@@ -57,6 +57,12 @@ struct SettingsView: View {
     @State private var summaryContextOverheadPercent: String = ""
     @State private var summaryMaxOutputTokens: String = ""
     @State private var settingsMicId: String?
+    /// Turning agent access on asks first (#152): what an agent reads goes to its model.
+    @State private var confirmingAgentAccess = false
+    /// The access log's last read, for the Agents tab (#152); read off the main thread when the tab appears.
+    @State private var lastAgentRead: AgentAccessStamp.LoggedRead?
+    /// Meetings the log says an agent read whose transcript does not say so yet (`AgentAccessStamp.owed`).
+    @State private var agentReadsOwed = 0
 
     init(configManager: ConfigManager, permissionManager: PermissionManager, appState: AppState) {
         self.configManager = configManager
@@ -110,6 +116,14 @@ struct SettingsView: View {
                 .tabItem { Label("Summary", systemImage: "doc.text") }
             tabPage(height: 400) { permissionsSections }
                 .tabItem { Label("Permissions", systemImage: "lock.shield") }
+            tabPage(height: config.agentAccess == .read ? 680 : 380) { agentsSections }
+                .tabItem { Label("Agents", systemImage: "sparkles") }
+                .alert(AgentAccessSetup.confirmTitle, isPresented: $confirmingAgentAccess) {
+                    Button(AgentAccessSetup.confirmButton) { config.agentAccess = .read }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(AgentAccessSetup.confirmMessage)
+                }
         }
         .frame(width: 500)
         // Enumerate eagerly, not on the Audio tab's onAppear: with a TabView
@@ -555,6 +569,113 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
             }
+        }
+    }
+
+    // MARK: - Agents
+
+    /// Settings → Agents (#152): whether AI agents on this Mac may read the meetings through `Parley mcp`, and how to
+    /// connect one. Off by default; turning it on asks first; Save applies it like every other tab, and a running server
+    /// sees it on its next request.
+    @ViewBuilder
+    private var agentsSections: some View {
+        Section("AI Agents") {
+            Toggle(AgentAccessSetup.toggleTitle, isOn: Binding(
+                // A switch, not `== .read`: a third mode added later must fail to compile here.
+                get: {
+                    switch config.agentAccess {
+                    case .read: return true
+                    case .off: return false
+                    }
+                },
+                set: { on in
+                    if on { confirmingAgentAccess = true } else { config.agentAccess = .off }
+                }
+            ))
+            Text(config.agentAccess == .read ? AgentAccessSetup.onCaption : AgentAccessSetup.offCaption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if config.agentAccess != configManager.config.agentAccess {
+                Text(AgentAccessSetup.savePrompt)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+
+        if config.agentAccess == .read {
+            Section("Connect an Agent") {
+                switch AgentAccessSetup.snippets(executablePath: Bundle.main.executablePath, home: NSHomeDirectory()) {
+                case .ready(let snippets):
+                    agentSnippet("Claude Desktop: add to claude_desktop_config.json", snippets.claudeDesktop)
+                    agentSnippet("Claude Code: run in Terminal", snippets.claudeCode)
+                    agentSnippet(AgentAccessSetup.otherClients, snippets.command)
+                case .needsMove:
+                    // Recoverable, so orange — see the reserved-red policy.
+                    Label(AgentAccessSetup.moveFirst, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+
+        Section("Access Log") {
+            LabeledContent {
+                Button("Show Access Log") { revealAgentAccessLog() }
+                    .controlSize(.small)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    // Who read last, when, and how many meetings (the log's last line).
+                    Text(AgentAccessSetup.lastRead(lastAgentRead, now: Date()))
+                    Text(AgentAccessSetup.accessLogCaption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let owed = AgentAccessSetup.owed(agentReadsOwed) {
+                        Text(owed)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .task {
+            // A small local file, but never read on the main thread.
+            let log = AgentAccessLog.file(in: AppPaths.dataDirectory)
+            lastAgentRead = await Task.detached(priority: .userInitiated) { AgentAccessLog.lastRead(in: log) }.value
+            let stamps = AgentAccessStamp.stateFile(in: AppPaths.dataDirectory)
+            agentReadsOwed = await Task.detached(priority: .userInitiated) { AgentAccessStamp.owed(in: stamps) }.value
+        }
+    }
+
+    /// A copyable snippet: its label, the text in monospace (selectable), and Copy.
+    private func agentSnippet(_ label: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                .controlSize(.small)
+            }
+            Text(text)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Reveals the access log in Finder, or Parley's data folder before any agent has read anything.
+    private func revealAgentAccessLog() {
+        let log = AgentAccessLog.file(in: AppPaths.dataDirectory)
+        if FileManager.default.fileExists(atPath: log.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([log])
+        } else {
+            NSWorkspace.shared.open(AppPaths.dataDirectory)
         }
     }
 

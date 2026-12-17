@@ -384,6 +384,49 @@ struct TranscriptRediarizerProgressTests {
         #expect(kept?["files"] as? [String] == ["090000.m4a"])
     }
 
+    /// #152 review: an agent's read (or a summary) can be stamped into the transcript while a re-detect of it is
+    /// diarizing, for minutes. The re-detect read the file before that; its rewrite must keep what the disclosure says
+    /// on disk now — a stamp once written is never removed.
+    @Test("a disclosure stamp written while diarization runs survives the rewrite")
+    func keepsADisclosureStampWrittenMidway() async throws {
+        let (transcript, cleanup) = try makeMicOnlyRecording()
+        defer { cleanup() }
+        let stamped = StampOnce(transcript: transcript)
+        _ = try await TranscriptRediarizer.rediarize(
+            transcript: transcript, source: "local", speakerCount: 1, diarizer: FakeDiarizer(),
+            onProgress: { if $0.phase == .detectingSpeakers { stamped.write() } })
+
+        #expect(stamped.wrote)
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any]
+        let metadata = json?["metadata"] as? [String: Any]
+        let block = try #require(metadata?["disclosure"] as? [String: Any], "the re-detect wrote the transcript without its disclosure")
+        #expect(block["transcript_transmitted"] as? Bool == true)
+        #expect(block["transcript_transmitted_to"] as? [String] == ["remote (api.example.com)", "agent (Claude Desktop)"])
+        #expect(block["summary_generated"] as? Bool == true && block["summary_endpoint"] as? String == "remote (api.example.com)")
+        let access = try #require(block["agent_access"] as? [String: Any])
+        #expect(access["clients"] as? [String] == ["Claude Desktop"] && access["kinds"] as? [String] == ["transcript"])
+        #expect(access["first_at"] as? String == "2026-12-16T14:22:11Z")
+        #expect((metadata?[TranscriptRediarizer.rediarizedChannelsKey] as? [String]) == ["local"], "and the re-detect itself was written")
+    }
+
+    /// Stamps a summary and an agent's read into the transcript once, through the one writer — what the app does mid
+    /// re-detect.
+    private final class StampOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private let transcript: URL
+        private var done = false
+        init(transcript: URL) { self.transcript = transcript }
+        var wrote: Bool { lock.lock(); defer { lock.unlock() }; return done }
+        func write() {
+            lock.lock(); defer { lock.unlock() }
+            guard !done else { return }
+            let reads = TranscriptDisclosure.AgentReads(firstAt: Date(timeIntervalSince1970: 1_797_430_931),
+                                                        clients: ["Claude Desktop"], kinds: ["transcript"])
+            let addition = TranscriptDisclosure.Addition(summary: .generated(endpoint: "https://api.example.com/v1"), agent: reads)
+            done = (try? TranscriptDisclosure.add(addition, to: transcript)) == .written
+        }
+    }
+
     /// Writes the mark into the transcript once — what a storage-limit pass does mid re-detect.
     private final class MarkOnce: @unchecked Sendable {
         private let lock = NSLock()

@@ -431,7 +431,7 @@ public final class TranscriptionRunner {
         let data = try TranscriptAssembler.encode(json)
         guard let written = await folderReads.read("transcript: write", folder: outputDirectory.path, key: runKey + "#write", seconds: folderWriteSeconds, {
             Result {
-                try TranscriptAssembler.write(data: data, to: jsonPath)
+                try Self.writeTranscript(data, to: jsonPath)
                 do {
                     try TranscriptWriter.writeFormatFile(fromJSON: jsonPath)
                 } catch {
@@ -880,13 +880,21 @@ public final class TranscriptionRunner {
         }
     }
 
+    /// The transcript's write, under the transcript's lock (#152 review). The file may exist already (a recovery
+    /// finishing a session again, a recording transcribed again): a writer that read it under the lock — a rename, the
+    /// disclosure's stamp — must not write that older content back over this one, and the lock's observers are told, so
+    /// what this write drops (the stamp) is looked for at once. Only the write is inside: the lock is not reentrant.
+    nonisolated static func writeTranscript(_ data: Data, to jsonPath: URL) throws {
+        try TranscriptWrites.exclusive(jsonPath) { try TranscriptAssembler.write(data: data, to: jsonPath) }
+    }
+
     /// The record's writes, in order (L review 185): stray temporaries swept, the transcript written durably, then —
     /// durably: this session is finished, so a lingering recovery file never re-finalizes over it (R2a item 12) — its
     /// marker (a failure leaves the transcript itself as the weaker marker), the format file, and the progress file's
     /// delete. Blocking file work: only through `folderReads`.
     nonisolated static func writeRecord(_ data: Data, to jsonPath: URL, sessionId: String, in directory: URL) throws {
         SessionState.sweepTemporaries(directory: directory, sessionId: sessionId)
-        try TranscriptAssembler.write(data: data, to: jsonPath)
+        try Self.writeTranscript(data, to: jsonPath)
         do {
             try SessionState.markFinalized(directory: directory, sessionId: sessionId, transcript: jsonPath.lastPathComponent)
         } catch {

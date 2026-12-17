@@ -61,44 +61,17 @@ public enum MeetingSummarizer {
 
     static let truncationBanner = "> ⚠️ This summary may be incomplete: the model reached its output limit.\n\n"
 
-    /// Rewrite the transcript JSON's `metadata.disclosure` block in place (#138), preserving all
-    /// other keys. Atomic. A transcript with no readable metadata is left unchanged.
+    /// Adds `disclosure` to the transcript JSON's `metadata.disclosure` block (#138), preserving every other key.
+    /// Atomic and durable. A file whose JSON is not an object is left unchanged.
     ///
-    /// Never un-says a disclosure: once `transcript_transmitted` or `summary_generated` is true it
-    /// stays true, and every host the content was sent to stays in `transcript_transmitted_to` — a
-    /// re-summary on this Mac must not make a transcript that left the machine read "airgapped".
-    /// `summary_endpoint` names the endpoint that generated the summary (changed only by a
-    /// generation), a separate fact (R2b item 6).
-    ///
-    /// Under `TranscriptWrites`' lock: a rename or a re-detect writing the same transcript meanwhile is
-    /// never lost to this read-modify-write, nor this stamp to theirs.
+    /// Through `TranscriptDisclosure.add`, the block's one writer (#152): under the transcript's lock — the agent-access
+    /// stamp, a rename and the storage limit's mark rewrite the same file — and additions only. Never un-says a
+    /// disclosure: once `transcript_transmitted` or `summary_generated` is true it stays true, every host the content
+    /// was sent to stays in `transcript_transmitted_to`, and what an agent read (`agent_access`) stays — a re-summary
+    /// on this Mac must not make a transcript that left the machine read "airgapped". `summary_endpoint` names the
+    /// endpoint that generated the summary (changed only by a generation), a separate fact (R2b item 6).
     static func stampDisclosure(_ disclosure: SummaryDisclosure, into transcriptPath: URL) throws {
-        try TranscriptWrites.exclusive(transcriptPath) { try stampDisclosureUnlocked(disclosure, into: transcriptPath) }
-    }
-
-    private static func stampDisclosureUnlocked(_ disclosure: SummaryDisclosure, into transcriptPath: URL) throws {
-        let data = try Data(contentsOf: transcriptPath)
-        guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        var metadata = (json["metadata"] as? [String: Any]) ?? [:]
-        let previous = metadata["disclosure"] as? [String: Any]
-        let wasTransmitted = previous?["transcript_transmitted"] as? Bool == true
-        let wasGenerated = previous?["summary_generated"] as? Bool == true
-        let previousEndpoint = previous?["summary_endpoint"] as? String
-        // A disclosure written before the host list existed: its endpoint is where it was sent.
-        let previousHosts = previous?["transcript_transmitted_to"] as? [String]
-            ?? (wasTransmitted ? [previousEndpoint].compactMap { $0 } : [])
-        var hosts = previousHosts
-        for host in disclosure.transcriptTransmittedTo where !hosts.contains(host) { hosts.append(host) }
-        let stamped = SummaryDisclosure(
-            summaryGenerated: disclosure.summaryGenerated || wasGenerated,
-            summaryEndpoint: disclosure.summaryGenerated ? disclosure.summaryEndpoint : (wasGenerated ? previousEndpoint : nil),
-            transcriptTransmitted: disclosure.transcriptTransmitted || wasTransmitted,
-            transcriptTransmittedTo: hosts
-        )
-        metadata["disclosure"] = stamped.asMetadataDictionary()
-        json["metadata"] = metadata
-        let out = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
-        try DurableFile.replace(transcriptPath, with: out)   // round 4 item 6
+        try TranscriptDisclosure.add(TranscriptDisclosure.Addition(summary: disclosure), to: transcriptPath)
     }
 
     /// Convenience: create provider from config + summarize. Never throws; returns a

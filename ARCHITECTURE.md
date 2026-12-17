@@ -246,10 +246,15 @@ The transcript JSON is the record, and the pipeline does not delete what the eng
   them (`CaptureQualityNotice`).
 - **A re-detect or a rename changes the transcript only** (the JSON, and the `.txt` or `.srt` made
   from it). Neither rewrites the audio.
-- **Disclosure.** Meeting content leaves the Mac only through the summary endpoint, and the
-  transcript says whether it did and to which host (`SummaryDisclosure`). The other network calls
-  carry no meeting content: model downloads, the update check (Sparkle) and an opt-in check for
-  newer models.
+- **Disclosure.** Meeting content leaves the Mac through two exits only, and the transcript says
+  whether it did and to whom (`metadata.disclosure`, one writer that only ever adds:
+  `TranscriptDisclosure`). The summary endpoint (`SummaryDisclosure`), and, when the user turned
+  agent access on (off by default), an AI agent on this Mac reading through `Parley mcp`: a
+  read-only stdio server over the library index, which logs every read before it answers
+  (`AgentAccessLog`, nothing returned if the line cannot be written). The app then folds each
+  content read into the transcript it read (`AgentAccessStamp`), and counts it as transmitted,
+  since Parley cannot see past the agent. The other network calls carry no meeting content: model
+  downloads, the update check (Sparkle) and an opt-in check for newer models.
 
 ## From evidence to the record
 
