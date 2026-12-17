@@ -192,6 +192,9 @@ public struct Config: Codable, Equatable, Sendable {
     /// Meeting sensing (#118): `.prompt` offers to record when a meeting app starts using the mic;
     /// `.off` disables sensing entirely. Default ON with disclosure (D6). Never auto-records.
     public var meetingSensing: MeetingSenseMode
+    /// Apps meeting sensing never offers to record for ("Never ask for <App>"): `MeetingApp.id` family identifiers,
+    /// e.g. `us.zoom.xos`. Default empty. An id no family has is kept and ignored; decoded tolerantly (`LossyStrings`).
+    public var meetingSensingIgnoredApps: [String]
     /// Mic echo cancellation (#342): `.on` cancels the far end coming back through the speakers in a
     /// copy of each chunk's mic that ASR and diarization read; the raw mic stays the recording.
     /// Default `.off` until the device test.
@@ -256,6 +259,7 @@ public struct Config: Codable, Equatable, Sendable {
         modelUpdateCheckEnabled: false,
         calendarLookaheadMinutes: 10,
         meetingSensing: .prompt,
+        meetingSensingIgnoredApps: [],
         micEchoCancel: .off,
         summary: nil,
         summaryModel: nil,
@@ -297,6 +301,7 @@ public struct Config: Codable, Equatable, Sendable {
         modelUpdateCheckEnabled: Bool = false,
         calendarLookaheadMinutes: Int = 10,
         meetingSensing: MeetingSenseMode = .prompt,
+        meetingSensingIgnoredApps: [String] = [],
         micEchoCancel: MicEchoCancelMode = .off,
         summary: SummaryConfig? = nil,
         summaryModel: SummaryModelChoice? = nil,
@@ -336,6 +341,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.modelUpdateCheckEnabled = modelUpdateCheckEnabled
         self.calendarLookaheadMinutes = calendarLookaheadMinutes
         self.meetingSensing = meetingSensing
+        self.meetingSensingIgnoredApps = meetingSensingIgnoredApps
         self.micEchoCancel = micEchoCancel
         self.summary = summary
         self.summaryModel = summaryModel
@@ -377,6 +383,7 @@ public struct Config: Codable, Equatable, Sendable {
         case modelUpdateCheckEnabled = "model_update_check_enabled"
         case calendarLookaheadMinutes = "calendar_lookahead_minutes"
         case meetingSensing = "meeting_sensing"
+        case meetingSensingIgnoredApps = "meeting_sensing_ignored_apps"
         case micEchoCancel = "mic_echo_cancel"
         case summary
         case summaryModel = "summary_model"
@@ -422,6 +429,7 @@ public struct Config: Codable, Equatable, Sendable {
         modelUpdateCheckEnabled = try c.decodeIfPresent(Bool.self, forKey: .modelUpdateCheckEnabled) ?? false
         calendarLookaheadMinutes = try c.decodeIfPresent(Int.self, forKey: .calendarLookaheadMinutes) ?? 10
         meetingSensing = try c.decodeIfPresent(MeetingSenseMode.self, forKey: .meetingSensing) ?? .prompt
+        meetingSensingIgnoredApps = (try? c.decodeIfPresent(LossyStrings.self, forKey: .meetingSensingIgnoredApps))?.values ?? []
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
         summary = try c.decodeIfPresent(SummaryConfig.self, forKey: .summary)
         // Hand-written decoder: every new key is decoded here too (see `request_timeout_seconds`).
@@ -429,4 +437,21 @@ public struct Config: Codable, Equatable, Sendable {
         summaryNamesRecordings = try c.decodeIfPresent(SummaryNamingMode.self, forKey: .summaryNamesRecordings) ?? .on
         modelsPromptSeen = try c.decodeIfPresent(Int.self, forKey: .modelsPromptSeen) ?? 0
     }
+}
+
+/// An array of strings read tolerantly: an element that is not a string is skipped, and a value that is not an array reads
+/// as empty, so a hand-edited key can never make the whole config.json fail to decode (and fall back to defaults).
+struct LossyStrings: Decodable {
+    let values: [String]
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var out: [String] = []
+        while !container.isAtEnd {
+            if let value = try? container.decode(String.self) { out.append(value) } else { _ = try? container.decode(Discard.self) }
+        }
+        values = out
+    }
+
+    private struct Discard: Decodable {}
 }
