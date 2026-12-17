@@ -18,7 +18,7 @@ public final class RecordingCoordinator {
     let appState: AppState
     let captureClient: any RecordingCaptureClient
     let transcriptionRunner: TranscriptionRunner
-    private let configManager: ConfigManager
+    let configManager: ConfigManager
     /// Test-only override for where the crash sentinel lives; nil = the real app-support path.
     let sentinelDirectory: URL?
     /// Post a normal user notification: (title, body).
@@ -318,7 +318,7 @@ public final class RecordingCoordinator {
     private let recordingMicrophone: RecordingMicrophone
     /// Free bytes on the volume holding a folder (§8.7); nil = unknown. Injected so tests never read the
     /// machine's real disk. `@Sendable`: the start reads it off the main actor (L follow-up 33).
-    private let freeBytesProvider: @Sendable (URL) -> Int?
+    let freeBytesProvider: @Sendable (URL) -> Int?
 
     private func setHelperMic(_ deviceId: String?) {
         recordingMicrophone.set(deviceId)
@@ -462,7 +462,8 @@ public final class RecordingCoordinator {
     /// in flight, a pre-flight refusal) or failed. Meeting sensing's one-click start reports it (#118).
     @discardableResult
     public func startRecording(sessionName: String, microphoneDeviceId: String?) async -> Bool {
-        let wasIdle = appState.isIdle && !startRunning
+        // An import is no obstacle: the start stops it (`stopImportForRecording`).
+        let wasIdle = (appState.isIdle || ownsPhaseForImport) && !startRunning
         await performStart(sessionName: sessionName, microphoneDeviceId: microphoneDeviceId)
         return wasIdle && appState.isRecording
     }
@@ -529,7 +530,7 @@ public final class RecordingCoordinator {
         // "bail if the state moved" pattern already used by the callback guards below. Checked
         // BEFORE the warning is set, so a call that loses the race never shows a banner for a
         // recording it isn't the one driving.
-        guard appState.isIdle else { return }
+        guard appState.isIdle || ownsPhaseForImport else { return }
         // A banner is about the recording that raised it (#314): one left from an earlier start — dismissed or not — must
         // not outlive it, nor the mic it was about. Only after the guard above: a start that loses the race clears nothing.
         appState.interruptionWarning = nil
@@ -568,6 +569,13 @@ public final class RecordingCoordinator {
             Logger.state.error("Recording not started: \(free / 1_000_000, privacy: .public) MB free")
             refuseStart(DiskSpaceCheck.message(freeBytes: free, chunkMinutes: config.validatedChunkDuration))
             return
+        }
+        // A meeting comes first — once its pre-flight passed, so a refused start leaves the import running: an import in
+        // progress is stopped (its files removed) or, past its transcription's start, left to finish in the background,
+        // and the user told so. Its stop releases the phase; anything else that took it meanwhile wins.
+        if let job = importJob, job.ownsPhase {
+            await stopImportForRecording(job)
+            guard appState.isIdle else { return }
         }
         if ClamshellMicGuard.shouldWarn(lidClosed: lidClosed, isBuiltInMic: isBuiltInMic) {
             appState.interruptionWarning = ClamshellMicGuard.warningMessage
@@ -2011,6 +2019,8 @@ public final class RecordingCoordinator {
             recoveryGateHeld = true
         }
         stoppedBatch = ([], [], [], [], [])
+        // An import the last run left unfinished (quit or crashed mid-way): its work files go, unless a transcript names them.
+        await sweepImportLeftAtLaunch()
         let slot = slotRead()
         clearStaleStopRequest(keeping: slot?.sessionKey)   // L review 267
         if let sentinel = slot {
@@ -2694,6 +2704,21 @@ public final class RecordingCoordinator {
     /// Where every blocking recording-folder read runs: a serial queue per volume, never the cooperative pool (L
     /// reviews 123, 160). Tests inject one that hangs.
     var folderReads: FolderReads = .shared
+
+    // MARK: Import ("Transcribe a File…", RecordingCoordinator+Import.swift)
+
+    /// The import in flight, nil when none. Kept until its last step, even after a Record took the phase from it.
+    var importJob: ImportJob?
+    /// Whether the naming dialog is open (the app wires it): an import is refused while a Record is being named.
+    public var isNamingRecording: @MainActor () -> Bool = { false }
+    /// How the import reads what a file holds. Tests inject one that hangs, or fails.
+    var importProbe: @Sendable (URL) async throws -> ImportedRecording.Probe = { try await ImportedRecording.probe($0) }
+    /// The bound on that read: a file on a share or a drive that stopped answering is named, never waited on. Tests shorten it.
+    var importProbeBound: Duration = .seconds(30)
+    /// How long the audio extraction may go without a decoded buffer before it is called not answering. Tests shorten it.
+    var importStallBound: Duration = .seconds(30)
+    /// How long a Record or a Quit waits for a stopped import to remove its files (it stops at its next buffer).
+    var importStopBound: Duration = .seconds(3)
 
     /// The recording root, as the settings name it now, is the one folder the reader resolves (L review 237): the day folders
     /// under it are derived from it lexically.
@@ -3687,7 +3712,7 @@ public final class RecordingCoordinator {
 
     /// The transcript's looks at its folder — and its writes (L review 185) — go through this coordinator's reader, with its
     /// bounds (L review 158).
-    private func useFolderReadsForTheTranscript() {
+    func useFolderReadsForTheTranscript() {
         transcriptionRunner.folderReads = folderReads
         transcriptionRunner.folderReadSeconds = Self.seconds(folderReadDeadline)
         transcriptionRunner.folderWriteSeconds = Self.seconds(folderWriteDeadline)
@@ -3850,7 +3875,7 @@ public final class RecordingCoordinator {
     /// `.idle` once its recovery file is gone too — never before the transcript is presented, so a Quit
     /// never returns, nor a Start get in, while the session is still being finished. Internal for tests.
     /// `ours`: false when the caller does not own the phase — the notice is still posted, the rename dialog never opened.
-    func presentCompletedTranscription(_ result: TranscriptionResult, ours: Bool = true) async {
+    func presentCompletedTranscription(_ result: TranscriptionResult, ours: Bool = true, note: String? = nil) async {
         // A recovery's transcript of the recording with a pending name (#358): the dialog offers the name. The Stop's own
         // finish has applied or handed it over already.
         handPendingNameToDialog(transcript: result.jsonPath)
@@ -3886,7 +3911,8 @@ public final class RecordingCoordinator {
              EchoNotice.Findings.read(transcriptAt: jsonPath).completionLines,
              CaptureQualityNotice.echoNotRemovedChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.recognitionFailedChunkCount(inTranscriptAt: jsonPath),
-             CaptureQualityNotice.otherProblemChunkCount(inTranscriptAt: jsonPath))
+             CaptureQualityNotice.otherProblemChunkCount(inTranscriptAt: jsonPath),
+             CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: jsonPath))
         }
         let sides = read?.3 ?? nil
         let echoLines = read?.4 ?? 0
@@ -3919,7 +3945,8 @@ public final class RecordingCoordinator {
                 remoteStatus: sides?.remote, localStatus: sides?.local, echoLines: echoLines,
                 removedRecordings: removedRecordings, remoteUncertainSeconds: sides?.remoteUncertainSeconds,
                 remoteUncertainIsLowerBound: sides?.remoteUncertainIsLowerBound ?? false, echoNotRemovedChunks: echoNotRemoved,
-                recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems)
+                recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems,
+                truncatedArchives: read?.8 ?? []) + (note.map { "\n" + $0 } ?? "")
         )
         // Whether the session is still ours to finish — looked at here, after the last await, never before it (#321). The
         // phase is never set `.idle` in here: the caller does that once its recovery file is gone too, so no Start gets in

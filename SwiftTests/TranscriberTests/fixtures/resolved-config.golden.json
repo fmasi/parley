@@ -28,6 +28,7 @@
     "encoderHiddenSize": 1024,
     "melChunkContextOverride": null,
     "parallelChunkConcurrency": 4,
+    "resamplerQuality": "balanced",
     "sampleRate": 16000,
     "seamGapRepair": true,
     "seamGapRepairMinGapSeconds": 0.5,

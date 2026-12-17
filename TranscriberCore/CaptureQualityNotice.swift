@@ -97,14 +97,35 @@ public enum CaptureQualityNotice {
                                       remoteStatus: String? = nil, localStatus: String? = nil, echoLines: Int = 0,
                                       removedRecordings: Int = 0, remoteUncertainSeconds: Double? = nil,
                                       remoteUncertainIsLowerBound: Bool = false, echoNotRemovedChunks: Int = 0,
-                                      recognitionFailedChunks: Int = 0, otherProblemChunks: Int = 0) -> String {
-        let body = recordBody(fileName: fileName, anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
+                                      recognitionFailedChunks: Int = 0, otherProblemChunks: Int = 0,
+                                      truncatedArchives: [String] = []) -> String {
+        var body = recordBody(fileName: fileName, anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
                               remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
                               remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
                               echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
                               otherProblemChunks: otherProblemChunks)
+        if let line = truncatedArchiveLine(truncatedArchives) { body += "\n" + line }
         guard let line = storageLimitLine(removedRecordings: removedRecordings) else { return body }
         return body + "\n" + line
+    }
+
+    /// The completion notice's line for archives a crash recovery could read only in part (`archive_truncated`): what was
+    /// read of each, and that the rest is missing. nil when none.
+    public static func truncatedArchiveLine(_ details: [String]) -> String? {
+        guard !details.isEmpty else { return nil }
+        let parts = details.count == 1 ? "1 part's audio was damaged" : "\(details.count) parts' audio was damaged"
+        return "\(parts): only \(details.joined(separator: ", ")); the rest of \(details.count == 1 ? "it" : "them") is missing"
+    }
+
+    /// The `detail` of every `archive_truncated` in `metadata.processing_issues` ("23.4 s of 60.0 s readable"), in the
+    /// record's order; empty when none or unreadable (the problem count still says it). Synchronous file I/O — call off
+    /// the main actor, like `anomalyCount(inTranscriptAt:)`.
+    public static func truncatedArchiveDetails(inTranscriptAt url: URL) -> [String] {
+        guard let metadata = readRoot(url)?["metadata"] as? [String: Any],
+              let issues = metadata["processing_issues"] as? [[String: Any]]
+        else { return [] }
+        return issues.filter { $0["code"] as? String == ChunkIssue.Code.archiveTruncated.rawValue }
+            .map { $0["detail"] as? String ?? "part of it readable" }
     }
 
     /// The completion notice's line when the storage limit removed older audio (#224); nil when nothing was removed.

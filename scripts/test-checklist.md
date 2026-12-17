@@ -1784,3 +1784,55 @@ Chrome…). Watch `config.json` (`cat "$HOME/Library/Application Support/Parley/
 - [ ] **IA-08 Hand-edited list.** Quit, set `"meeting_sensing_ignored_apps": ["com.example.retired", 3]` in
       config.json, relaunch. PASS: nothing is ignored, Settings lists no app, the app launches normally,
       and after a Save the unknown id is still in the file.
+
+## FluidAudio 0.18.7 (gotcha 108) — added 2026-12-16
+
+- [ ] **FA-01 No download after the update.** Install over a 0.18.3 build with models cached. PASS: no
+      Setup window at launch, `ls -la ~/Library/Application\ Support/FluidAudio/Models/*/` dates
+      unchanged after a recording, and the diarizer's `.fluidaudio-revision` still reads `df2625ac…`.
+- [ ] **FA-02 A real call, both sides.** Record a 10+ minute call (a chunk duration short enough for
+      two or more chunks) with two or more remote speakers. PASS: compare the words at each chunk's
+      start and end against the audio (`.m4a`) — none dropped or doubled at a chunk boundary — and
+      the remote speakers are separated as usual. Note the "FluidAudio complete: … in Ns" line per
+      chunk: ASR alone took about half again as long with the new resampler (measured under load on
+      an M5 Pro); clearly more is a finding, above all on the M1 Air.
+- [ ] **FA-03 Re-detect.** On that recording, Re-detect "Other side" at its count, then one more.
+      PASS: both re-detects finish (no "prepared with different settings" error) and the second is
+      the fast clustering-only pass.
+
+## Transcribe an existing file (import) — added 2026-12-16
+
+Use synthetic media only: `say -o /tmp/import-test.aiff "This is a test of importing a file into Parley."`, and a
+screen recording without sound (`screencapture -v -V 3 /tmp/no-sound.mov`, no mic) for the refusal.
+
+1. Idle → menu → **Transcribe a File…** → choose `/tmp/import-test.aiff`. The header shows "Reading the file…",
+   "Transcribing…", then the completion notice and the rename dialog open. The day folder of TODAY holds
+   `HHMMSS-import-test.json` (+ `.txt`/`.srt`) and `HHMMSS-import-test.m4a`, no `.wav`; `/tmp/import-test.aiff` is unchanged.
+   `metadata.import.source_name` is `import-test.aiff`, `mode` `single_stream`. Auto-summary runs if configured.
+2. Import a video with sound (convert the aiff: `avconvert --preset PresetAppleM4V720pHD -s /tmp/import-test.aiff -o /tmp/import-test.m4v`
+   is fine, or any `.mov` with speech): same result.
+3. Import `/tmp/no-sound.mov`: notification "Couldn’t Transcribe the File … has no audio track", the menu's error row says so,
+   nothing is added to the day folder.
+4. Import a copy of a Parley archive (`HHMMSS-name.m4a` from the recordings folder, copied to `/tmp`): `mode` `parley_archive`,
+   lines tagged local and remote, the archive is stereo.
+5. While recording, and while a transcription runs: the row is greyed with "Not while recording" / "Wait until the current
+   transcription finishes".
+6. Drag `/tmp/import-test.aiff` onto the open menu panel: it is imported as in 1 (skip if the panel closes on drag).
+7. Import the same file again: a separate recording at its own time (`HHMMSS-import-test` with the new time); the first is
+   untouched. A second drop while the first import runs is refused ("Wait until the current transcription finishes"). (Two
+   imports in one second, `HHMMSS-import-test 2`, cannot be produced by hand: `ImportPlanTests.aTakenNameGetsANumber`.)
+8. A video with two audio tracks (a screen recording with the mic on a separate track, or a `.mov` from QuickTime with two
+   sources): both voices are in the transcript; `metadata.import.source_audio_tracks` is 2.
+9. Start a long import (an hour or more of audio), then **Start Recording** while the header says "Preparing the audio…":
+   the recording starts, a notification says the file was not transcribed, nothing `-<name>` is left in the day folder.
+   Again during "Transcribing…": the recording starts, "Still Transcribing the File", and the import's completion notice
+   arrives later without a rename dialog, its body ending "…so no summary was made and no rename dialog opened."; its
+   transcript is in the day folder.
+10. Open the naming dialog (Start Recording), then try **Transcribe a File…** or a drop: refused, "Not while a recording is
+    being named".
+11. During an import, **Quit**: "Stop transcribing the file and quit?" — Cancel keeps Parley and the import; Stop and Quit
+    quits. Relaunch: no `HHMMSS-<name>.wav` left in the day folder, `~/Library/Application Support/Parley/import.json` gone.
+    With a recording running beside a background import, **Quit** → Cancel: both keep going.
+12. Import a file longer than 3 hours (`say` a short phrase, then `sox` or `afconvert` it looped past 3 h, or any long
+    synthetic file): refused at once, "… is 3.x hours long; Parley transcribes files of up to 3 hours", nothing written.
+

@@ -180,6 +180,8 @@ struct TranscriberApp: App {
         )
         _launchGate = State(initialValue: LaunchGate(captureClient: client))
         Self.busyCoordinator = coordinator
+        // An import waits while a Record is being named (the dialog would commit a start that stops it).
+        coordinator.isNamingRecording = { SessionNameWindowController.shared.isShowing }
         // A recording under a process that has not handed over runs without crash relaunch: re-checked on the
         // transition INTO a recording, so the row says so (final review A-I2).
         coordinator.onRecordingStarted = {
@@ -367,11 +369,11 @@ struct TranscriberApp: App {
 
     /// Whether Parley is doing work a hand-over (an exit) would cut short: a recording or its
     /// transcription, a recording START in flight (the phase is still `.idle` while the helper starts),
-    /// post-recording work (the auto-summary), or a panel still preparing before its window exists
+    /// post-recording work (the auto-summary), an import (one finishing behind a recording too), or a panel still preparing before its window exists
     /// (rename parsing, the SessionName / MicSwitch device scans) (L3 fix round 1, L round 5).
     @MainActor
     static func isBusy(_ appState: AppState) -> Bool {
-        !appState.isIdle || PostRecordingWork.inFlight > 0 || (busyCoordinator?.isStartInFlight ?? false)
+        !appState.isIdle || PostRecordingWork.inFlight > 0 || (busyCoordinator?.holdsWorkThePhaseDoesNotShow ?? false)
             || RenameWindowController.shared.isPreparing || SessionNameWindowController.shared.isPreparing
             || MicSwitchWindowController.shared.isPreparing
     }
