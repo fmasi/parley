@@ -15,21 +15,36 @@ import Testing
 
     @Test func aFileInADayFolderNamesThatDay() {
         let day = Scope.days(["2026-01-05"])
-        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("2026-01-05/100000-weekly.json"), root: root) == day)
-        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("2026-01-05/100000-weekly-summary.md"), root: root) == day)
+        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("2026-01-05/100000-weekly.json"), roots: [root]) == day)
+        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("2026-01-05/100000-weekly-summary.md"), roots: [root]) == day)
         #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/Users/ana/Recordings/./x/../2026-01-05/100000.json"),
-                                       root: URL(fileURLWithPath: "/Users/ana/Recordings/")) == day, "compared lexically, standardized")
+                                       roots: [URL(fileURLWithPath: "/Users/ana/Recordings/")]) == day, "compared lexically, standardized")
+    }
+
+    /// The root as the app knows it and as it is on disk (a symlink, `/var` → `/private/var`), in any case: a file named by
+    /// either is the library's, as for FSEvents (one rule).
+    @Test func aFileIsPlacedUnderEveryFormOfTheRootInAnyCase() {
+        let day = Scope.days(["2026-01-05"])
+        let forms = [root, URL(fileURLWithPath: "/Volumes/Data/Users/ana/Recordings", isDirectory: true)]
+        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/Volumes/Data/Users/ana/Recordings/2026-01-05/1.json"),
+                                       roots: forms) == day, "the real path")
+        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/users/ANA/recordings/2026-01-05/1.json"), roots: forms) == day,
+                "another case")
+        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/Volumes/Data/Users/ana/Other/2026-01-05/1.json"),
+                                       roots: forms) == nil)
+        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/Users/ana/Recordings/2026-01-05/1.json"), roots: []) == nil,
+                "no recordings folder")
     }
 
     @Test func aFileThatIsNotInTheLibraryNamesNothing() {
-        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/tmp/2026-01-05/100000.json"), root: root) == nil,
+        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/tmp/2026-01-05/100000.json"), roots: [root]) == nil,
                 "another folder's day folder")
-        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("100000.json"), root: root) == nil, "not in a day folder")
-        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("Exports/100000.json"), root: root) == nil,
+        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("100000.json"), roots: [root]) == nil, "not in a day folder")
+        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("Exports/100000.json"), roots: [root]) == nil,
                 "a folder that is not a day folder")
-        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("2026-01-05/sub/100000.json"), root: root) == nil,
+        #expect(LibraryReconcile.scope(ofFile: root.appendingPathComponent("2026-01-05/sub/100000.json"), roots: [root]) == nil,
                 "transcripts sit directly in a day folder")
-        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/Users/ana/RecordingsOld/2026-01-05/1.json"), root: root) == nil,
+        #expect(LibraryReconcile.scope(ofFile: URL(fileURLWithPath: "/Users/ana/RecordingsOld/2026-01-05/1.json"), roots: [root]) == nil,
                 "a sibling whose name starts like the root")
     }
 

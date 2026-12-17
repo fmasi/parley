@@ -124,7 +124,7 @@ import Testing
         library.skippedList = [LibrarySkippedFile(day: "2026-12-16", name: "Weekly sync.json")]
         let model = LibraryModel(sources: LibraryModel.Sources(
             library: library, details: FakeDetails(), player: FakePlayer(), reconcile: { _ in }, settled: {},
-            isIndexing: { false }, sleep: { _ in }), locale: Locale(identifier: "en_GB"), timeZone: TimeZone(identifier: "UTC")!)
+            isIndexing: { false }, passesEnded: { AsyncStream { $0.finish() } }, sleep: { _ in }), locale: Locale(identifier: "en_GB"), timeZone: TimeZone(identifier: "UTC")!)
         await model.open(root: FakeLibraryFolder.root)
         #expect(model.listContent == .empty)
         #expect(model.banners == [.skipped(1)])

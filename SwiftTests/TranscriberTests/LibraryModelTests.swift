@@ -19,11 +19,13 @@ import Testing
         var reconciles: [LibraryReconcile.Scope] = []
         let settles = Counter()
         let indexing = IndexingFlag()
+        let passes = PassFeed()
         lazy var model: LibraryModel = LibraryModel(sources: LibraryModel.Sources(
             library: library, details: details, player: player,
             reconcile: { [unowned self] scope in reconciles.append(scope) },
             settled: { [settles] in settles.increment() },
             isIndexing: { [indexing] in indexing.value },
+            passesEnded: { [passes] in passes.stream() },
             sleep: { [sleeper] duration in
                 if let sleeper { try await sleeper.sleep(duration) }
             }), locale: Locale(identifier: "en_GB"), timeZone: TimeZone(identifier: "UTC")!)
@@ -87,6 +89,42 @@ import Testing
         await h.model.loadMore()
         await h.model.refresh()
         #expect(h.model.rows.count == 200)
+    }
+
+    // MARK: - Passes the window did not ask for (#152 PR 5 review)
+
+    /// The index is kept current by triggers the window never sees (a recording finished, a rename, FSEvents, a mount).
+    /// While it is open, every pass that ends is shown: the rows, the footer, and the folder asked again when it last did
+    /// not answer. Closed, it reads nothing.
+    @Test func everyPassThatEndsIsShownWhileTheWindowIsOpen() async {
+        let h = Harness()
+        h.library.meetings = Self.meetings(1)
+        h.library.currentStatus = Self.status(meetings: 1)
+        h.details.probeAnswer = .missing
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        #expect(h.model.banners == [.folderMissing(path: "/lib")])
+        #expect(h.passes.listeners == 1)
+        await h.model.open(root: Self.root)
+        #expect(h.passes.listeners == 1, "opened again: one listener")
+
+        // The drive is back (a mount), and another meeting was recorded: a pass the window did not ask for.
+        h.details.probeAnswer = .present
+        h.library.meetings = Self.meetings(2)
+        h.library.currentStatus = Self.status(meetings: 2)
+        h.passes.announce()
+        await eventually { h.model.rows.count == 2 && h.model.banners.isEmpty }
+        #expect(h.model.rows.count == 2)
+        #expect(h.model.footer == "2 meetings · up to date")
+        #expect(h.model.banners.isEmpty, "the folder is asked again")
+
+        h.model.close()
+        await eventually { h.passes.listeners == 0 }
+        #expect(h.passes.listeners == 0)
+        let reads = h.library.statusCalls
+        h.passes.announce()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(h.library.statusCalls == reads, "a closed window reads nothing")
     }
 
     // MARK: - Search
@@ -742,6 +780,25 @@ actor AsyncGate {
         isOpen = true
         waiters.forEach { $0.resume() }
         waiters = []
+    }
+}
+
+/// The coordinator's "a pass ended" announcements, sent when the test says so.
+final class PassFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuations: [UUID: AsyncStream<Void>.Continuation] = [:]
+    var listeners: Int { lock.withLock { continuations.count } }
+
+    func stream() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        lock.withLock { continuations[id] = continuation }
+        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.continuations.removeValue(forKey: id) } }
+        return stream
+    }
+
+    func announce() {
+        lock.withLock { Array(continuations.values) }.forEach { $0.yield() }
     }
 }
 

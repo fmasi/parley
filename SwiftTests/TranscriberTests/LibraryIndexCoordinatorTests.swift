@@ -4,7 +4,7 @@ import Testing
 
 /// When the library index's passes run (#152): never while Parley records or transcribes, one reconcile on the return to
 /// idle, triggers that arrive together run as one pass, and a folder that did not answer is not retried on a timer.
-/// The triggers themselves are wired in a later PR; here they are calls.
+/// The app's triggers reach it through `LibraryIndexKeeper` (its own suite); here they are calls.
 @Suite struct LibraryIndexCoordinatorTests {
 
     private typealias F = LibraryFixture
@@ -238,6 +238,106 @@ import Testing
         coordinator.setIdle(true)
         await coordinator.settled()
         #expect(indexer.roots == [first, second] && indexer.passes == [.all, .all])
+    }
+
+    // MARK: - After a pass that did not finish (#152 PR 5 review)
+
+    /// A pass that did not finish — a folder that did not answer, an index that could not be written, a recording that
+    /// stopped it — leaves part of the library unlisted. The next event, whatever it names, lists everything: a day
+    /// folder's pass alone would leave the part that did not answer unread. Not on a timer: only when an event comes.
+    @Test func aPassThatDidNotFinishMakesTheNextOneFull() async throws {
+        let indexer = FakeIndexer()
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true))
+        indexer.answer(.unreachable, .finished, .failed, .finished, .finished)
+        coordinator.request(.days(["2026-01-05"]))
+        await coordinator.settled()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(indexer.passes == [.days(["2026-01-05"])], "nothing retries on its own")
+
+        coordinator.request(.days(["2026-01-06"]))
+        await coordinator.settled()
+        #expect(indexer.passes == [.days(["2026-01-05"]), .all])
+
+        coordinator.request(.days(["2026-01-07"]))
+        await coordinator.settled()
+        #expect(indexer.passes.last == .days(["2026-01-07"]), "after a full pass that finished, a day is a day")
+
+        coordinator.request(.days(["2026-01-08"]))
+        await coordinator.settled()
+        #expect(indexer.passes.last == .all, "the index could not be written: everything again")
+
+        coordinator.request(.days(["2026-01-09"]))
+        await coordinator.settled()
+        #expect(indexer.passes == [.days(["2026-01-05"]), .all, .days(["2026-01-07"]), .all, .days(["2026-01-09"])])
+    }
+
+    // MARK: - Every pass that ends is announced (#152 PR 5 review)
+
+    /// The Meetings window follows the index while it is open, whoever asked for the pass: a recording finished, a rename,
+    /// FSEvents, a mount — not only the passes it asked for.
+    @Test func everyPassThatEndsIsAnnounced() async throws {
+        let indexer = FakeIndexer()
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true))
+        var ends = coordinator.passesEnded().makeAsyncIterator()
+        #expect(coordinator.passListeners == 1)
+
+        coordinator.request(.days(["2026-01-05"]))
+        #expect(await ends.next() != nil)
+        indexer.answer(.unreachable)
+        coordinator.request(.all)
+        #expect(await ends.next() != nil, "a pass that did not finish too")
+        #expect(indexer.passes.count == 2)
+    }
+
+    /// A listener that stops listening (the window closed) is forgotten; nothing is announced while nothing runs.
+    @Test func aListenerThatStopsIsForgotten() async throws {
+        let indexer = FakeIndexer()
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true))
+        let ends = coordinator.passesEnded()
+        let listening = Task { for await _ in ends {} }
+        #expect(coordinator.passListeners == 1)
+        listening.cancel()
+        try await waitUntil { coordinator.passListeners == 0 }
+        coordinator.request(.all)
+        await coordinator.settled()
+        #expect(indexer.passes == [.all], "and the pass runs as before")
+    }
+
+    // MARK: - A file the app wrote, under any form of the root (#152 PR 5 review)
+
+    /// The recordings folder as configured (a symlink) and as it is on disk (its real path): a file the app names by
+    /// either path is the library's. The real path is resolved off the caller's thread.
+    @Test func aFileNamedByTheRootsRealPathAsksForItsDay() async throws {
+        let scratch = try F.temporaryFolder("library-coordinator-root")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let target = scratch.appendingPathComponent("Recordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let lexical = scratch.appendingPathComponent("Linked", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: lexical, withDestinationURL: target)
+        let real = try #require(realpath(lexical.path, nil).map { pointer in
+            defer { free(pointer) }
+            return URL(fileURLWithPath: String(cString: pointer), isDirectory: true)
+        })
+        #expect(real.lastPathComponent == "Recordings")
+
+        let indexer = FakeIndexer()
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true), root: lexical)
+        await coordinator.rootResolved()
+        coordinator.fileChanged(real.appendingPathComponent("2026-01-05/100000-weekly.json"))
+        await coordinator.settled()
+        #expect(indexer.passes == [.days(["2026-01-05"])])
+        coordinator.fileChanged(lexical.appendingPathComponent("2026-01-06/100000-weekly.json"))
+        await coordinator.settled()
+        #expect(indexer.passes == [.days(["2026-01-05"]), .days(["2026-01-06"])])
+
+        let other = scratch.appendingPathComponent("Other", isDirectory: true)
+        coordinator.setRoot(other)
+        await coordinator.rootResolved()
+        await coordinator.settled()
+        let passes = indexer.passes.count
+        coordinator.fileChanged(real.appendingPathComponent("2026-01-07/100000-weekly.json"))
+        await coordinator.settled()
+        #expect(indexer.passes.count == passes, "the old folder's real path is not the new library's")
     }
 
     // MARK: - With the real indexer
