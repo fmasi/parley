@@ -38,8 +38,15 @@ Report only material problems: no praise, no summary of what the code does, no s
    writer or detector state, `@MainActor` / actor-isolation mistakes, `@unchecked Sendable` without
    a stated reason, continuations that can resume twice or never (`ResumeOnce`), and XPC
    reply/invalidation paths that can hang the recording.
-4. **The airgap.** Meeting audio and transcript text leave the Mac only through the summary
-   endpoint the user configured, and `SummaryDisclosure` stamps it in the transcript. Flag ANY new
+4. **The airgap.** Meeting audio and transcript text leave the Mac by two paths only. (1) The
+   summary endpoint the user configured, stamped by `SummaryDisclosure`. (2) A local MCP client the
+   user enabled in Settings (`agent_access`, off by default): stdio only, read-only, no audio, every
+   read logged before content is returned (fail closed) and stamped into `metadata.disclosure`.
+   The second path is allowed, but only as that rule says: flag a network listener, a write tool,
+   a default other than off, a read that returns content without a log line, a content read the
+   stamp does not cover, or any third path. A user-initiated export to another local app (Copy,
+   Send to Notes/Obsidian/Bear) is not a third path when it runs only on an explicit click and its
+   UI says that app may sync it: flag one that runs automatically or in the background. Flag ANY new
    network call, SDK or dependency that phones home (telemetry, crash reporting, analytics), a
    model download at recording or transcription time (models download only in Setup or on Settings
    Save: gotcha 22), and a summary path that skips the disclosure stamp.
@@ -89,8 +96,9 @@ it is a leaked secret.
   - audio can be lost, zeroed, padded over or misattributed without a visible anomaly, or a
     detector for that can be silenced;
   - a denied or revoked permission can produce a normal-looking recording;
-  - meeting content can leave the Mac outside the configured summary endpoint, or a new
-    phone-home appears;
+  - meeting content can leave the Mac outside the configured summary endpoint and the opt-in,
+    read-only, logged and stamped stdio MCP path (AGENTS.md "Airgap"), or a new phone-home
+    appears;
   - transcripts, or audio outside the quota rules, can be deleted or corrupted;
   - a secret or personal data is leaked (committed, logged `.public`, in config.json);
   - Sparkle signature verification or the feed is weakened;
