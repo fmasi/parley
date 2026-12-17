@@ -261,6 +261,7 @@ struct SettingsView: View {
             Text("Parley checks which app is using the microphone — on this Mac only; it never listens. Works with \(MeetingApps.supportedDisplayNames.formatted(.list(type: .and))). When it offers, it also looks up the meeting's name if you've granted Calendar access.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            ignoredMeetingAppsRows
         }
 
         Section("Recordings") {
@@ -291,6 +292,34 @@ struct SettingsView: View {
         Section("About") {
             LabeledContent("Version", value: AppVersion.displayString)
             LabeledContent("Build", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–")
+        }
+    }
+
+    /// The apps the user chose "Never ask for…" on the island. Read from and written to the ConfigManager directly, not the
+    /// form's copy: like the remembered microphones, this list is changed from outside Settings too (the island's menu),
+    /// and a Remove takes effect at once — the presenter watches the list — rather than waiting for Save (`commitSave`
+    /// carries the live list over, so an older copy of the form never brings a removed app back).
+    @ViewBuilder
+    private var ignoredMeetingAppsRows: some View {
+        let ignored = MeetingIgnoredApps.listed(configManager.config.meetingSensingIgnoredApps)
+        if ignored.isEmpty {
+            Text(MeetingOfferText.ignoredAppsEmpty)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(ignored, id: \.id) { app in
+                LabeledContent("Never ask for \(app.displayName)") {
+                    Button("Remove") {
+                        configManager.update {
+                            $0.meetingSensingIgnoredApps = MeetingIgnoredApps.removing(app.id, from: $0.meetingSensingIgnoredApps)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+            Text(MeetingOfferText.ignoredAppsCaption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -639,6 +668,8 @@ struct SettingsView: View {
         config.lastMicrophoneDeviceId = settingsMicId
         // Remembered by recordings since Settings opened (#315): never rolled back by this older copy.
         config.recentMicrophoneDeviceIds = configManager.config.recentMicrophoneDeviceIds
+        // Changed outside the form (the island's "Never ask for…", Settings' own Remove): never rolled back by this copy.
+        config.meetingSensingIgnoredApps = configManager.config.meetingSensingIgnoredApps
         let sourceChanged = configManager.config.systemAudioSource != config.systemAudioSource
         configManager.update { $0 = config }
         permissionManager.systemAudioSource = config.systemAudioSource
