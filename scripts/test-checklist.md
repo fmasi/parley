@@ -1921,6 +1921,10 @@ The three owner device tests of the spec (§6: (a), (d), (f)) come first.
 - [ ] **LC-04 Skipped files are counted.** Put `notes.json` in a day folder, Parley idle. PASS: within about 3 seconds the
       footer says "N meetings · 1 not searchable" (never "up to date"), the banner names the skipped file; while
       recording the paused footer does not count it as a recording "to read".
+- [ ] **LC-06 A day that did not answer stays said.** Meetings open. `chmod 000` one day folder, click Try Again: "not
+      answering". Rename a speaker in a meeting of ANOTHER day. PASS: the log shows a full pass (not one day folder) ending
+      unreachable, the banner stays — never "up to date" while that folder is unread. Restore the permission, rename again:
+      the banner goes without a click, the footer says up to date.
 - [ ] **LC-05 Idle cost on a MacBook Air M1.** Parley idle, Meetings closed, index current, 10 minutes. PASS: Activity
       Monitor's idle wake-ups for Parley are unchanged from before this PR (the FSEvents stream is silent when nothing
       changes; no timer).
