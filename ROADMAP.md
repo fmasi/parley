@@ -24,36 +24,37 @@ memory to anyone.
   it (and to stop when it ends); the Core Audio tap captures Continuity, iPhone Mirroring and app calls
 - **`v0.11.0`** — a quarter less memory and time per recording; optional mic echo cancellation that
   never touches the recording itself
+- **`v0.11.1` · Airgap and echo fixes** — models change only when you ask; recognised words stay off
+  the console; echo cancellation that can't silently miss
 
-## Now — `v0.11.1` · Airgap and echo fixes
-- **Models change only when you ask** — a damaged model is reported, never silently deleted and
-  re-downloaded during a transcription
-- **Recognised words stay off the console** — the speech engine's own logging is held to Parley's
-  privacy rules
-- **Echo cancellation that can't silently miss** — the echo delay is measured over the whole
-  recording, and a cancellation that removed nothing is reported
-- **The command line never deletes your files** — files you hand it stay where they are
+## Now — `v0.12` · Naming and accuracy
+**Done and in testing** (in `main`, shipping in 0.12):
 
-## Next — `v0.12` · Naming and accuracy
-First, naming a recording after the fact — for the meetings started in a hurry:
+- **Name a recording whenever you like** — while it records, from the menu or the meeting prompt, or
+  afterwards in the rename dialog; the files follow. The calendar title fills it in when there is one
+- **Open any past recording** to rename its speakers, with better voice samples
+- **Re-detect keeps the names you typed** where the voice clearly matches, counts only people, and
+  takes seconds instead of minutes
+- **Echo that's judged, not guessed** — Parley measures whether the far end actually leaked into your
+  mic, tells which side is the copy, and judges echo before small speaker groups are merged away
+- **About 300 MB less memory** while detecting speakers
+- **A failed transcription says so**, instead of looking like silence
 
-- **Rename the session where you rename the speakers** — the recording's files follow
-- **Re-detect keeps the names you typed**, and the speaker count counts only people
-- **Open any past recording** in the rename dialog, with better voice samples
-- **The calendar title on the meeting prompt**, editable before and during the recording
+**Still to come in 0.12.** Better words and better speaker attribution, each shipped only when a
+benchmark proves it ([evaluation](docs/fluidaudio-evaluation-2026-10.md), [benchmarks](docs/benchmarks/)):
 
-Then better words and better speaker attribution. Each change ships only when a benchmark proves it
-([evaluation](docs/fluidaudio-evaluation-2026-10.md)).
-
-- **A more accurate default speech model** — Parakeet Ultra and the corrected v3 encoder, measured
-  against today's model on word error rate and memory
-- **Custom vocabulary** — names and jargon, seeded from the calendar event, so the people in the
-  meeting are spelled right
-- **Every language out of the box** — FluidAudio-native Chinese, Japanese and Korean engines with
-  automatic language routing, replacing the manual setup Apple's engine needs today
-- **Echo that's judged, not guessed** — tell which side is the copy, judge echo before small
-  clusters are merged away, and decide whether echo cancellation should be on by default
-- **Faster re-detect** — correct a speaker count without re-running the whole analysis
+- **A more accurate default speech model** — Parakeet Ultra was measured and is promising, but it
+  still invents and drops some speech, so today's model stays the default until it doesn't
+- **Names and jargon spelled right** — custom vocabulary from the calendar event. The first design
+  (CTC rescoring) measured as a no-go; FluidAudio 0.18.7's decode-time vocabulary for the default
+  model, with no extra model to download, is the next candidate
+- **Every language out of the box** — Chinese, Japanese and Korean without the manual setup Apple's
+  engine needs today, with automatic language routing; Cohere Transcribe 2.0, which detects the
+  language itself and now runs in FluidAudio, is the candidate to measure
+- **The latest engine fixes** — FluidAudio 0.18.7 repairs words dropped at the seams of long audio
+  and separates similar voices better; adopted once our benchmarks confirm it
+- **The last echo lines** — the remaining echo on loudspeaker calls, and whether echo cancellation
+  should be on by default
 
 ## Then — `v0.13` · Speaker memory
 - **Name someone once** — Parley recognises them in later meetings, on this Mac only (voice prints
@@ -82,7 +83,7 @@ Parley as a context source your agents can query — the part no cloud note-take
 ## Always true
 - **Private by construction** — no account, no upload, no telemetry
 - **Open source** (AGPL-3.0) on **open models**
-- **Easy to trust and install** — signed, with Homebrew distribution planned
+- **Easy to trust and install** — a download from the [releases](https://github.com/fmasi/parley/releases/latest), signed updates in the app; Homebrew distribution planned
 
 *Curious where a specific feature sits? The [issues](https://github.com/fmasi/parley/issues) are
 grouped under the milestones above.*

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>parley — private, on-device meeting transcription</title>
-<meta name="description" content="Private, on-device meeting transcription for Apple Silicon. Dual-stream mic + system audio, on-device speaker diarization, chunked pipeline at ~62x real-time end-to-end. Open-source, zero cloud.">
+<meta name="description" content="Free, private meeting transcription for Mac. Notices your calls, records your mic and the other side separately, and turns them into speaker-attributed transcripts on your Mac. Open-source, zero cloud.">
 <style>
   :root{
     /* light (default) — warm cream paper, matching the family sites */
@@ -82,11 +82,14 @@
       <span class="badge ok">cloud: none</span>
       <span class="badge">~62× end-to-end</span>
       <span class="badge">AGPL-3.0</span>
+      <span class="badge ok">free</span>
     </div>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/fmasi/parley">View on GitHub →</a>
-      <a class="btn" href="https://www.linkedin.com/in/fmasi/">Frédéric Masi · LinkedIn</a>
+      <a class="btn primary" href="https://github.com/fmasi/parley/releases/latest">Download for Mac →</a>
+      <a class="btn" href="https://github.com/fmasi/parley">View on GitHub</a>
+      <a class="btn" href="#roadmap">Roadmap</a>
     </div>
+    <p class="muted" style="font-size:14px;margin:12px 0 0">Free · macOS 15+ on Apple Silicon · <a href="#install">how to install</a></p>
 
     <p style="text-align:center;margin-top:30px">
       <img src="assets/menubar.png" alt="Parley menu bar panel, recording in progress"
@@ -121,10 +124,13 @@
   <section>
     <h2>What it does</h2>
     <div class="grid">
-      <div class="card"><h3>Dual-stream capture</h3><p>Records your mic and system audio as separate streams, so local and remote voices stay distinguishable. No virtual drivers.</p></div>
+      <div class="card"><h3>Notices your meetings</h3><p>When Zoom, Teams, Webex, Slack, Discord or a browser call starts, a small prompt offers to record it, and to stop when it ends. One click; never without it.</p></div>
+      <div class="card"><h3>Dual-stream capture</h3><p>Records your mic and system audio as separate streams, so local and remote voices stay distinguishable. iPhone calls included. No virtual drivers.</p></div>
+      <div class="card"><h3>Never fails silently</h3><p>A muted mic, a lost permission or a gap raises an alarm while it lasts, and every transcript records what was actually captured.</p></div>
+      <div class="card"><h3>Fix it afterwards</h3><p>Name speakers while hearing their voice, correct the count and re-detect in seconds, rename any recording, past or in progress.</p></div>
       <div class="card"><h3>On-device diarization</h3><p>Automatic who-said-what (pyannote + WeSpeaker + VBx), with a quality score per segment.</p></div>
-      <div class="card"><h3>Two engines</h3><p>FluidAudio / Parakeet (fastest, 25 EU languages) or Apple SpeechAnalyzer. Swap in Settings.</p></div>
-      <div class="card"><h3>Echo / mic-bleed removal</h3><p>Strips the far-end voice that bleeds into your mic so it isn't mistaken for a phantom speaker.</p></div>
+      <div class="card"><h3>Two engines</h3><p>FluidAudio / Parakeet, the default (fastest, 25 European languages). Apple SpeechAnalyzer for more languages is coming.</p></div>
+      <div class="card"><h3>Echo handled</h3><p>On loudspeakers the far end bleeds into your mic. Parley flags those lines so they aren't a phantom speaker, and can cancel the echo too.</p></div>
       <div class="card"><h3>Crash-safe recording</h3><p>Survives UI and XPC crashes with auto-relaunch, silent re-attach, and multi-segment stitching.</p></div>
       <div class="card"><h3>Open formats</h3><p>JSON, SRT, and TXT with timestamps, speaker labels, confidence scores, and local/remote tags.</p></div>
       <div class="card"><h3>Local LLM summaries</h3><p>Optional meeting summaries via any OpenAI-compatible or LM Studio endpoint — point it at a local model and even the summary never leaves your Mac.</p></div>
@@ -135,9 +141,10 @@
     <h2>How it works — the hard parts</h2>
     <ul class="hard">
       <li><b>Dual-stream capture (the core constraint).</b> macOS exposes no API for a pre-mixed mic + system stream — verified through the macOS 26 SDK. So the app runs two independent capture streams — your mic and the system output — and treats "local" and "remote" as first-class. That's what makes reliable speaker separation possible.</li>
-      <li><b>Capturing the calls a screen recorder can't see.</b> ScreenCaptureKit is the default for system audio, but it misses Continuity (iPhone) calls and some VoIP audio. An optional Core Audio process tap grabs the system output directly, so phone and app calls land in the transcript too — switchable in Settings, off by default.</li>
-      <li><b>Echo / mic-bleed removal.</b> A triple-confirmed gate removes the far-end voice bleeding into your mic: &gt;50% temporal overlap <b>and</b> &gt;70% word overlap <b>and</b> &gt;0.8 speaker-embedding cosine. Across 7 real recordings it caught 22% more far-end bleed than the heuristic it replaced (158 vs 129 segments), with zero false positives.</li>
+      <li><b>Capturing the calls a screen recorder can't see.</b> ScreenCaptureKit misses Continuity (iPhone) calls and some VoIP audio. Parley uses a Core Audio process tap on the system output instead, so phone and app calls land in the transcript too.</li>
+      <li><b>Echo judged, not guessed.</b> Each mic line is matched against the far end on time (&gt;50% overlap) and words (&gt;70%), and a mic-side speaker who is mostly matched is judged to be echo. Parley also measures whether the far end actually leaked into the mic, and which side spoke first, so your own words are never flagged as a copy. Flagged lines stay in the record, hidden from what you read.</li>
       <li><b>Cross-chunk speaker reconciliation.</b> Audio is chunked and transcribed in parallel; per-chunk speaker IDs are merged into one global identity via greedy cosine matching on embeddings.</li>
+      <li><b>Alarms instead of silent loss.</b> Every way capture can stop, turn to silence or be padded over surfaces as an alarm while it lasts. A permission revoked mid-call never produces a normal-looking recording, and the capture helper heals the audio tap on its own before it alarms.</li>
       <li><b>Crash-safe by design.</b> Sentinel file + LaunchAgent restart + multi-segment stitching mean a crash mid-meeting costs ~300–800 ms, not your recording.</li>
       <li><b>Chunked over streaming — a deliberate accuracy call.</b> Streaming ASR and diarization trade accuracy for low latency. Parley processes complete chunks in the background instead, so transcript and speaker labels come out as good as a full offline run, and only the final chunk waits for you to stop.</li>
       <li><b>On-device ML across the Neural Engine and GPU.</b> Parakeet ASR and Silero VAD run on the Neural Engine; pyannote/WeSpeaker/VBx diarization runs through CoreML across the Neural Engine and GPU.</li>
@@ -166,7 +173,26 @@
       <tr><td>Voice activity</td><td>Silero VAD</td><td>MIT</td></tr>
       <tr><td>Engine SDK</td><td>FluidAudio</td><td>Apache-2.0</td></tr>
     </table>
-    <p class="muted" style="margin-top:14px">Get started: <code>git clone https://github.com/fmasi/parley.git &amp;&amp; cd parley &amp;&amp; bash package_app.sh --install</code></p>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <ol class="muted" style="padding-left:20px;margin:0">
+      <li>Download <code>Parley-&lt;version&gt;.zip</code> from the <a href="https://github.com/fmasi/parley/releases/latest">latest release</a>, unzip it and drag <b>Parley.app</b> into Applications.</li>
+      <li>Open it. Parley is self-signed, not notarized, so the first time macOS refuses: in <b>System Settings → Privacy &amp; Security</b>, click <b>Open Anyway</b>. Once only.</li>
+      <li>Follow the setup window: microphone and system audio permission, then a one-time ~500 MB model download. Updates then arrive through <b>Check for Updates…</b>.</li>
+    </ol>
+    <p class="muted" style="margin-top:14px">Building from source needs Xcode: see the <a href="https://github.com/fmasi/parley#build-from-source">README</a>.</p>
+  </section>
+
+  <section id="roadmap">
+    <h2>Roadmap</h2>
+    <div class="grid">
+      <div class="card"><h3>Next · v0.12 — naming and accuracy</h3><p>Name a recording any time, keep speaker names through a re-detect (both done, in testing), then a more accurate speech model, names and jargon spelled right, and Chinese, Japanese and Korean out of the box. Each ships only when a benchmark proves it.</p></div>
+      <div class="card"><h3>Then · v0.13 — speaker memory</h3><p>Name someone once and Parley recognises them in later meetings. Voice prints stay on this Mac, deletable, never shared.</p></div>
+      <div class="card"><h3>Later · v0.14 — the private context layer</h3><p>Your own AI agents search your meeting history over MCP, on-device: meeting threads, summaries that cite their lines, tamper-evident transcripts.</p></div>
+    </div>
+    <p class="muted" style="margin-top:14px">The full plan and what has shipped: <a href="https://github.com/fmasi/parley/blob/main/ROADMAP.md">ROADMAP.md</a>. Ideas and bugs welcome in the <a href="https://github.com/fmasi/parley/issues">issues</a>.</p>
   </section>
 
   <footer>
