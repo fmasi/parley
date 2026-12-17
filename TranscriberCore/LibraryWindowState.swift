@@ -136,7 +136,7 @@ public enum LibraryWindowState {
 
     public static func listContent(status: LibraryStatus?, error: MeetingLibraryError?, pause: LibraryPause?,
                                    probe: LibraryRootProbe?, rows: [MeetingListing], query: String, search: LibrarySearchPhase,
-                                   failures: Int, indexing: Bool = true, locale: Locale = .current) -> LibraryListContent {
+                                   failures: Int, skipped: Int = 0, indexing: Bool = true, locale: Locale = .current) -> LibraryListContent {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty { return searchContent(status: status, query: query, search: search) }
         if !rows.isEmpty { return .meetings(sections(rows, locale: locale)) }
@@ -152,15 +152,18 @@ public enum LibraryWindowState {
         guard let status else { return .loading }
         // The index holds meetings and none is listed yet: still loading, never an empty library.
         guard status.meetings == 0 else { return .loading }
+        // Skipped files are counted as not searchable (`LibraryStatus.unreadRecordings`), never as recordings a pass will
+        // read: the banner names them.
+        let unread = max(0, status.unreadRecordings - skipped)
         if status.state == .folderUnreachable || probe == .missing || probe == .notAnswering { return .unreachable }
         let neverListed = status.onDisk == nil
         if let pause {
-            return neverListed || status.unreadRecordings > failures ? .paused(pause) : (failures > 0 ? .noneReadable(failures) : .empty)
+            return neverListed || unread > failures ? .paused(pause) : (failures > 0 ? .noneReadable(failures) : .empty)
         }
         if neverListed || status.state == .building { return .firstBuild(read: status.meetings, of: status.onDisk) }
-        if status.unreadRecordings > failures {
+        if unread > failures {
             // Recordings on disk the index has not read: "reading" only while a pass runs, else said plainly (Try Again).
-            return indexing ? .firstBuild(read: status.meetings, of: status.onDisk) : .notReadYet(status.unreadRecordings)
+            return indexing ? .firstBuild(read: status.meetings, of: status.onDisk) : .notReadYet(unread)
         }
         if failures > 0 { return .noneReadable(failures) }
         return .empty
@@ -229,15 +232,17 @@ public enum LibraryWindowState {
         return banners
     }
 
-    public static func footer(status: LibraryStatus?, error: MeetingLibraryError?, pause: LibraryPause?) -> String {
+    /// `skipped`: files the index skipped, counted in `unreadRecordings` — not searchable, but never "to read".
+    public static func footer(status: LibraryStatus?, error: MeetingLibraryError?, pause: LibraryPause?, skipped: Int = 0) -> String {
         if error == .indexNewerThanThisBuild { return LibraryWindowText.indexNewer }
-        if let pause { return LibraryWindowText.pausedFooter(pause, unread: status?.unreadRecordings ?? 0) }
+        let toRead = max(0, (status?.unreadRecordings ?? 0) - skipped)
+        if let pause { return LibraryWindowText.pausedFooter(pause, unread: toRead) }
         guard let status else { return error == nil ? "" : LibraryWindowText.firstBuildTitle(read: 0, of: nil) }
         switch status.state {
         case .folderUnreachable:
             return LibraryWindowText.unreachableFooter(meetings: status.meetings)
         case .building:
-            return LibraryWindowText.buildingFooter(meetings: status.meetings, unread: status.unreadRecordings)
+            return LibraryWindowText.buildingFooter(meetings: status.meetings, unread: toRead)
         case .current:
             return status.unreadRecordings > 0
                 ? LibraryWindowText.notSearchableFooter(meetings: status.meetings, unread: status.unreadRecordings)

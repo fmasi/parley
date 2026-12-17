@@ -59,6 +59,13 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
         advance()
     }
 
+    /// The app wrote `file` (a transcript, its summary): its day folder may have changed. Nothing for a file outside the
+    /// recordings folder's day folders (`LibraryReconcile.scope(ofFile:root:)`). From any thread; never blocks.
+    public func fileChanged(_ file: URL) {
+        guard let root = lock.withLock({ root }), let scope = LibraryReconcile.scope(ofFile: file, root: root) else { return }
+        request(scope)
+    }
+
     /// The recordings folder changed (Settings, or the first launch that has one). Another folder is another library:
     /// one full reconcile, once idle. The same folder asks for nothing.
     public func setRoot(_ root: URL?) {

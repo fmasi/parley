@@ -17,8 +17,11 @@ extension LibraryDatabase {
             let checkedAt = try meta(.checkedAt).flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
             let state = try meta(.state).flatMap(LibraryStatus.State.init(rawValue:)) ?? .building
             let listed = folders.0 > 0 || checkedAt != nil
+            // A `.json` the library could not key (a transcript renamed by hand) is not searchable either: counted, so
+            // neither the window nor an agent is told "up to date" over it (#152 PR 5).
+            let skipped = try self.skipped().count
             return LibraryStatus(state: state, meetings: totals?.0 ?? 0, onDisk: listed ? folders.1 : nil,
-                                 newestMeetingAt: totals?.1, checkedAt: checkedAt, unreadRecordings: folders.2,
+                                 newestMeetingAt: totals?.1, checkedAt: checkedAt, unreadRecordings: folders.2 + skipped,
                                  searchAvailable: searchAvailable)
         }
     }

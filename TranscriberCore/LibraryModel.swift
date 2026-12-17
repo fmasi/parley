@@ -110,7 +110,8 @@ public enum LibraryDetailState: Equatable {
 
     public var listContent: LibraryListContent {
         LibraryWindowState.listContent(status: status, error: statusError, pause: pause, probe: probe, rows: rows, query: query,
-                                       search: search, failures: failures.count, indexing: sources.isIndexing(), locale: locale)
+                                       search: search, failures: failures.count, skipped: skippedFiles.count, indexing: sources.isIndexing(),
+                                       locale: locale)
     }
 
     public var banners: [LibraryBanner] {
@@ -118,7 +119,7 @@ public enum LibraryDetailState: Equatable {
                                    failures: failures.count, skipped: skippedFiles.count)
     }
 
-    public var footer: String { LibraryWindowState.footer(status: status, error: statusError, pause: pause) }
+    public var footer: String { LibraryWindowState.footer(status: status, error: statusError, pause: pause, skipped: skippedFiles.count) }
 
     public var problems: [LibraryProblem] { LibraryWindowState.problems(failures: failures, skipped: skippedFiles) }
 

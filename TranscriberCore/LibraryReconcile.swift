@@ -207,4 +207,14 @@ public enum LibraryReconcile {
     public static func dayFolders(among names: [String]) -> Set<String> {
         Set(names.filter(StorageManager.isDayFolderName))
     }
+
+    /// The day folder a file the app wrote sits in (a transcript, its summary), when that is a day folder directly under
+    /// `root`; nil for a file that is not the library's (#152 PR 5). Lexical, standardized: no file-system call.
+    public static func scope(ofFile file: URL, root: URL) -> Scope? {
+        let folder = URL(fileURLWithPath: file.path, isDirectory: false).standardized.deletingLastPathComponent()
+        let rootPath = URL(fileURLWithPath: root.path, isDirectory: true).standardized.path
+        guard StorageManager.isDayFolderName(folder.lastPathComponent),
+              folder.deletingLastPathComponent().standardized.path == rootPath else { return nil }
+        return .days([folder.lastPathComponent])
+    }
 }

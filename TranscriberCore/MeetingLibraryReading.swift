@@ -128,7 +128,8 @@ public struct LibraryStatus: Equatable, Sendable {
     public let newestMeetingAt: Date?
     /// When the folder was last checked; nil before any check.
     public let checkedAt: Date?
-    /// Recordings on disk that are not searchable: not read yet, or unreadable (listed as failures).
+    /// Recordings on disk that are not searchable: not read yet, unreadable (listed as failures), or a `.json` in a day
+    /// folder not named like a recording (skipped, `LibraryReconcile.skipped`).
     public let unreadRecordings: Int
     /// Whether `search` can run (FTS5 probed at open).
     public let searchAvailable: Bool
