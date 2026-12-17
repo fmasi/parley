@@ -60,7 +60,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
     /// fixed its inverted threshold (an effective cut of 0.894):
     ///   excludeOverlap = false -> 1 speaker  (639 of 642 embeddings in one cluster)
     ///   excludeOverlap = true  -> 4 speakers (correct; healthy cluster sizes 226/170/91/51)
-    /// Since FluidAudio 0.18.7 fixed VBx, that file no longer separates the two at any cut (gotcha 107);
+    /// Since FluidAudio 0.18.7 fixed VBx, that file no longer separates the two at any cut (gotcha 108);
     /// other audio has not been measured, so the default stays true.
     private let excludeOverlap: Bool
 
@@ -310,7 +310,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing {
         // and the override caused exactly the collapse it was meant to avoid (see excludeOverlap).
         if !excludeOverlap {
             Logger.transcription.warning(
-                "Diarization: excludeOverlap is FALSE — speaker embeddings will blend overlapping voices and are expected to collapse into a single speaker. On a 4-speaker reference meeting it once gave 1 speaker instead of 4 (older FluidAudio, gotcha 107). Remove diarization_exclude_overlap from config.json."
+                "Diarization: excludeOverlap is FALSE — speaker embeddings will blend overlapping voices and are expected to collapse into a single speaker. On a 4-speaker reference meeting it once gave 1 speaker instead of 4 (older FluidAudio, gotcha 108). Remove diarization_exclude_overlap from config.json."
             )
         }
         let config = makeOfflineConfig(forcedSpeakerCount: forcedSpeakerCount)

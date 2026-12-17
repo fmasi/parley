@@ -24,7 +24,7 @@ private func keepObserving<T>(
 
 /// Turns engine actions into UI (island, menu-bar icon, banner) and routes the user's answers back
 /// (#118). Owns the engine state, the sensor and the island; runs the two observation loops
-/// (`AppState.phase`, `Config.meetingSensing`). Never starts or stops a recording on its own — every
+/// (`AppState.phase`, `Config.meetingSensing`, `Config.meetingSensingIgnoredApps`). Never starts or stops a recording on its own — every
 /// `quickStart`/`stopRecording` below is the direct result of a click.
 @MainActor
 final class MeetingPromptPresenter {
@@ -81,6 +81,13 @@ final class MeetingPromptPresenter {
             guard let self, let mode else { return }
             self.modeChanged(mode)
         }
+        // The ignored list is read here only to be tracked: `feed` reads it again at the moment it runs, so a change takes
+        // effect on whatever the engine is showing right now (an offer for an app just ignored goes, an app just removed
+        // while it holds the mic is offered). Registered after the mode loop for the same reason that one comes first.
+        keepObserving({ [weak self] in self?.configManager.config.meetingSensingIgnoredApps }) { [weak self] ids in
+            guard let self, ids != nil else { return }
+            self.feed(.ignoredChanged)
+        }
         keepObserving({ [weak self] in self?.appState.phase }) { [weak self] phase in
             guard let self, let phase else { return }
             self.feed(.phaseChanged(Self.sensePhase(of: phase)))
@@ -132,6 +139,15 @@ final class MeetingPromptPresenter {
 
     func notNow() { feed(.notNow) }
 
+    /// "Never ask for <App>": the app joins the ignored list, which withdraws this offer and every later one for it. Undone
+    /// from Settings. The engine is told now rather than through the observation loop's next hop, so the island is gone
+    /// before the click returns; the loop's own call after it changes nothing.
+    func neverAsk(_ app: MeetingApp) {
+        configManager.update { $0.meetingSensingIgnoredApps = MeetingIgnoredApps.adding(app.id, to: $0.meetingSensingIgnoredApps) }
+        feed(.ignoredChanged)
+        Logger.state.info("Meeting sensing: never ask for an app (\(self.configManager.config.meetingSensingIgnoredApps.count, privacy: .public) ignored)")
+    }
+
     func openSettings() {
         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
         NSApp.activate()
@@ -156,7 +172,8 @@ final class MeetingPromptPresenter {
     // MARK: - Engine plumbing
 
     private func feed(_ input: MeetingSenseInput) {
-        let result = MeetingSenseEngine.step(state, input: input, mode: mode, now: Date())
+        let result = MeetingSenseEngine.step(
+            state, input: input, mode: mode, ignored: Set(configManager.config.meetingSensingIgnoredApps), now: Date())
         state = result.state
         result.actions.forEach(apply)
     }
@@ -215,6 +232,7 @@ final class MeetingPromptPresenter {
             menu: [
                 ("Name it first…", { [weak self] in self?.nameFirst() }),
                 ("Not now", { [weak self] in self?.notNow() }),
+                (MeetingOfferText.neverAskTitle(app: app), { [weak self] in self?.neverAsk(app) }),
                 ("Turn off meeting detection…", { [weak self] in self?.openSettings() }),
             ],
             compactLabel: app.displayName

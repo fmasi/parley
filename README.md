@@ -6,8 +6,8 @@
 
 ![macOS](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-M1–M5-black?logo=apple)
-![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange?logo=swift)
-![Tests](https://img.shields.io/badge/tests-3243%20passing-brightgreen)
+![Swift](https://img.shields.io/badge/Swift-6-orange?logo=swift)
+![Tests](https://img.shields.io/badge/tests-3353%20passing-brightgreen)
 ![Cloud](https://img.shields.io/badge/cloud-none-success)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 
@@ -58,21 +58,29 @@ can rely on. Parley covers meetings, mailrag covers email. By humans. For agents
 
 ## What it does
 
+- **Notices your meetings** — when Zoom, Teams, Webex, Slack, Discord or a call in your browser starts
+  using the mic, a small prompt at the top of the screen offers to record it, and offers to stop when
+  the call ends. One click, named after the calendar event; it never records without that click.
 - **Dual-stream capture** — records your microphone and the system audio as *separate* streams, so
-  local and remote voices stay distinguishable. Works with any app. No virtual audio drivers, no
-  kernel extensions.
+  local and remote voices stay distinguishable. Works with any app, iPhone (Continuity) calls
+  included. No virtual audio drivers, no kernel extensions.
+- **Never fails silently** — a muted mic, a lost permission, a gap or a failed write raises an alarm
+  for as long as it lasts, and every transcript records what was actually captured on each side.
 - **On-device speaker diarization** — automatic who-said-what (pyannote + WeSpeaker + VBx), with a
   quality score on every segment.
-- **Two transcription engines** — FluidAudio (Parakeet — fastest, 25 EU languages) or Apple
-  SpeechAnalyzer (macOS 26+; downloads a per-language model on first use). Swap them in Settings.
-- **Echo / mic-bleed removal** — flags the far-end voice that bleeds into your mic on speakers, so it
-  doesn't show up as a phantom speaker in what you read (the JSON record keeps it, marked `echo`).
+- **Fix it afterwards** — name speakers while listening to their voice, correct the speaker count and
+  re-detect in seconds, keeping the names you typed; rename a recording while it records or any time
+  after, from any past recording.
+- **Echo handled** — on loudspeakers the far end bleeds into your mic; Parley flags those lines so they
+  don't show up as a phantom speaker (the JSON record keeps them, marked `echo`), and can optionally
+  cancel the echo on the mic channel too.
 - **Crash-safe recording** — survives UI and XPC crashes with auto-relaunch, silent re-attach, and
   multi-segment stitching.
 - **Multiple outputs** — JSON, SRT, and TXT with absolute timestamps, speaker labels, confidence
   scores, and local/remote tags.
 - **Optional local LLM summaries** — point it at any OpenAI-compatible or LM Studio endpoint (including
   a fully local model) for a meeting summary, still without touching the cloud.
+- **Signed updates** — Check for Updates installs new versions in place (Sparkle, EdDSA-verified).
 - **CLI included** — transcribe, rename speakers, summarize and download models from the terminal.
 
 ## Screenshots
@@ -83,21 +91,34 @@ can rely on. Parley covers meetings, mailrag covers email. By humans. For agents
 
 <p align="center"><img src="docs/assets/settings-permissions.png" width="440" alt="Settings — Permissions tab"><br><em>Tabbed settings with a transparent, plain-language permissions view.</em></p>
 
-## Quickstart
+## Install
+
+**Requirements:** macOS 15+ (Sequoia), Apple Silicon (M1–M5). *(The Apple SpeechAnalyzer engine
+additionally requires macOS 26+.)*
+
+1. Download `Parley-<version>.zip` from the [latest release](https://github.com/fmasi/parley/releases/latest).
+2. Unzip it and drag **Parley.app** into **Applications**.
+3. Open it. Parley is self-signed, not notarized, so macOS refuses it the first time: open
+   **System Settings → Privacy & Security**, scroll down to the message about Parley and click
+   **Open Anyway**. You do this once; updates then arrive through the app's
+   **Check for Updates…**.
+
+On first launch, Parley walks you through its permissions (microphone, system audio recording) and
+downloads its speech model (~500 MB) once.
+
+### Build from source
+
+Needs **Xcode** (the Command Line Tools alone can't build the app), selected with
+`sudo xcode-select -s /Applications/Xcode.app/Contents/Developer` (installing Xcode does not select it if the Command Line Tools were selected first; check with `xcode-select -p`).
 
 ```bash
 git clone https://github.com/fmasi/parley.git
 cd parley
+git checkout "$(git describe --tags --abbrev=0)"  # the latest release; main is the development line
 bash package_app.sh --release --install   # builds the Swift targets (optimised), assembles the .app +
-                                          # XPC service, ad-hoc signs everything, installs to /Applications
+                                          # XPC service, signs everything, installs to /Applications
 open /Applications/Parley.app
 ```
-
-On first launch, macOS asks for **Screen & System Audio Recording** permission. The default engine
-downloads its model (~500 MB) on first use and caches it after that.
-
-**Requirements:** macOS 15+ (Sequoia), Apple Silicon (M1–M5); Xcode to build from source. *(The Apple
-SpeechAnalyzer engine additionally requires macOS 26+.)*
 
 ## How it works — the hard parts
 
@@ -111,12 +132,13 @@ faithful and private.
 - **Capturing the calls a screen recorder can't see.** ScreenCaptureKit misses Continuity (iPhone) calls
   and some VoIP audio. A Core Audio process tap grabs the system output directly, so phone and app calls
   land in the transcript too. The tap is the default for new installs; ScreenCaptureKit stays
-  selectable in Settings as the legacy option until #221.
+  selectable in Settings as the legacy option until [#221](https://github.com/fmasi/parley/issues/221).
 - **Echo / mic-bleed removal.** On speakers, the far-end voice bleeds into your mic and shows up as a
   phantom local speaker. Each mic-side line is matched against the far end on time (>50% overlap)
   **and** words (>70% overlap); a mic-side speaker whose speech is at least half matched is judged to
-  be echo and every matched line of it is flagged, and elsewhere only matches of three words or more
-  are. A flagged line is kept in the JSON record and hidden from the TXT/SRT transcript and the
+  be echo and every matched line of it is flagged. Elsewhere a match is flagged only when it can be a
+  copy: the far end was measured leaking into the mic, the line is no longer than what the far end
+  said, and it came after it (if your mic leads, you're the original, and nothing is flagged). A flagged line is kept in the JSON record and hidden from the TXT/SRT transcript and the
   summary, and the transcript records the numbers behind each verdict (`metadata.echo_clusters`).
   The rename dialog and the completion notice say it in words: which speaker row looks like the far end
   through your loudspeakers, how many lines were marked, and that headphones avoid it.
@@ -137,9 +159,10 @@ lifecycle, the pipeline — see
 
 ## Transcription engines
 
-Two ASR engines, switchable in Settings: **FluidAudio (Parakeet)** — ~500 MB model, 25 European
-languages, macOS 15+ — and **Apple SpeechAnalyzer** — system languages, downloaded per language on
-first use, macOS 26+.
+Two ASR engines, switchable in Settings: **FluidAudio (Parakeet)** — the default, ~500 MB model, 25
+European languages, macOS 15+ — and **Apple SpeechAnalyzer** — system languages, downloaded per
+language on first use, macOS 26+. SpeechAnalyzer is not yet usable for recordings ([#223](https://github.com/fmasi/parley/issues/223)): Settings
+labels it so, and a failed transcription says so instead of looking like silence.
 Engine choice is measured, not assumed: FluidAudio leads on European languages, Apple SpeechAnalyzer is
 the reliable path for Japanese, Korean and Chinese. FluidAudio also adds inverse text normalization
 ("two hundred" → "200") and per-segment confidence scores.
@@ -184,19 +207,31 @@ record trustworthy.
 
 ## CLI
 
+The app's own binary is the CLI (from a source checkout, `"$(swift build --show-bin-path)/Parley"`
+works the same):
+
 ```bash
 # Transcribe audio files (system + optional mic stream)
-"$(swift build --show-bin-path)/Parley" transcribe -i system.wav [-i mic.wav] [-f srt] [--engine fluid_audio]
+/Applications/Parley.app/Contents/MacOS/Parley transcribe -i system.wav [-i mic.wav] [-f srt] [--engine fluid_audio]
 
 # Rename detected speakers interactively
-"$(swift build --show-bin-path)/Parley" rename -i transcript.json
+/Applications/Parley.app/Contents/MacOS/Parley rename -i transcript.json
 
 # Summarize a transcript with a local/remote LLM
-"$(swift build --show-bin-path)/Parley" summarize -i transcript.json
+/Applications/Parley.app/Contents/MacOS/Parley summarize -i transcript.json
 
 # Benchmark engines (speed + WER) across languages
 swift run --package-path tools/engine-benchmark EngineBenchmark audio.wav --engines fluid,speech
 ```
+
+## Roadmap
+
+Next is **v0.12, naming and accuracy**: renaming recordings and keeping speaker names through a
+re-detect (both done, in testing), then a more accurate speech model and better language coverage,
+each shipped only when a benchmark proves it. After that, **speaker memory** (name someone once,
+recognised in later meetings, on this Mac only) and **the private context layer**: your own agents
+searching your meeting history over MCP, on-device. The whole plan, and what has shipped:
+[ROADMAP.md](ROADMAP.md).
 
 ## Project layout
 
@@ -205,7 +240,7 @@ TranscriberApp/        SwiftUI menu-bar app (MenuBarExtra + Settings), XPC clien
 TranscriberCore/       recording lifecycle, chunk processing, engines, diarization, echo detection, summaries, transcript I/O
 AudioCaptureHelper/    XPC audio-capture service (Core Audio tap or ScreenCaptureKit, dual-stream)
 AudioCaptureProtocol/  shared @objc XPC protocol
-SwiftTests/            3243 tests across 352 suites
+SwiftTests/            3353 tests across 358 suites
 tools/engine-benchmark/  WER + speed benchmark harness
 docs/                  architecture, pipeline, parameters, gotchas
 ```

@@ -73,7 +73,7 @@ import FluidAudio
 
     /// FluidAudio 0.18.4 (its #1134) made the resampler a setting. Parley's 48 kHz chunks reach ASR
     /// through it, and up to 0.18.3 a file over 30 s went through `.fast`. `.balanced` is kept for
-    /// accuracy (gotcha 107); this names the choice where the golden line alone would not explain it.
+    /// accuracy (gotcha 108); this names the choice where the golden line alone would not explain it.
     @Test func asrResamplesParleysChunksAtBalancedQuality() {
         #expect(FluidAudioEngine.makeAsrConfig().resamplerQuality == .balanced)
     }
@@ -141,7 +141,9 @@ import FluidAudio
             if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue ? "true" : "false" }
             return "\(n)"
         }
-        // Config leaves are strings/numbers/bools today. A nested dict/array/null would otherwise
+        // An array of strings (`meeting_sensing_ignored_apps`), inline: `[]` or `["a", "b"]`.
+        if let strings = value as? [String] { return "[" + strings.map(quoted).joined(separator: ", ") + "]" }
+        // Config leaves are strings/numbers/bools and arrays of strings today. A nested dict/array/null would otherwise
         // be silently stringified into the golden — make it a LOUD, reviewable marker instead, so
         // a future non-leaf config field forces the snapshot to be taught how to render it.
         return quoted("<unrepresented \(type(of: value))>")
