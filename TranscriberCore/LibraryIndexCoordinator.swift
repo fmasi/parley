@@ -2,8 +2,8 @@ import Foundation
 
 /// The app's gate on the library index (#152): open only while Parley is idle. It starts CLOSED — until the app says it
 /// is idle, it is not, and the index never scans on a guess. The app flips it through
-/// `LibraryIndexCoordinator.setIdle` from `AppState`'s phase (a later PR wires that), which is also what runs the
-/// reconcile on the return to idle; the indexer only reads it.
+/// `LibraryIndexCoordinator.setIdle` from `AppState`'s phase and its start in flight (`LibraryIndexKeeper.setActivity`),
+/// which is also what runs the reconcile on the return to idle; the indexer only reads it.
 public final class LibraryIndexGate: LibraryIndexGating, @unchecked Sendable {
     private let lock = NSLock()
     private var idle: Bool
