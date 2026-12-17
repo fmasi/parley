@@ -7,12 +7,14 @@ import TranscriberCore
 /// Fast user switching (`sessionDidResignActiveNotification`) is deliberately not observed: the recording
 /// continues.
 /// A volume mount and a wake also retry the sessions a relaunch could not finish (an unplugged drive,
-/// L follow-up 35): event-driven, never a timer.
+/// L follow-up 35), and tell the library index the recordings folder may have changed (#152: a drive plugged back in, a
+/// share that answers again): event-driven, never a timer.
 @MainActor
 final class SystemEventObserver {
     private var observers: [NSObjectProtocol] = []
 
-    init(coordinator: RecordingCoordinator) {
+    /// `libraryMayHaveChanged`: a wake (false) or a volume mount (true); the library index reconciles everything.
+    init(coordinator: RecordingCoordinator, libraryMayHaveChanged: @escaping @MainActor (_ volumeMounted: Bool) -> Void) {
         let center = NSWorkspace.shared.notificationCenter
         // `.main`: every handler runs on the main thread, where the coordinator lives.
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak coordinator] _ in
@@ -20,6 +22,7 @@ final class SystemEventObserver {
         })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak coordinator] _ in
             MainActor.assumeIsolated {
+                libraryMayHaveChanged(false)
                 guard let coordinator else { return }
                 coordinator.systemDidWake()
                 Task { await coordinator.retryPendingSessions() }
@@ -27,6 +30,7 @@ final class SystemEventObserver {
         })
         observers.append(center.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak coordinator] _ in
             MainActor.assumeIsolated {
+                libraryMayHaveChanged(true)
                 guard let coordinator else { return }
                 Task { await coordinator.retryPendingSessions() }
             }

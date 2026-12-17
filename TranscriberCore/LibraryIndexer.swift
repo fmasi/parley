@@ -22,6 +22,8 @@ public protocol LibraryIndexing: Sendable {
 ///   during a pass stops it after the file it is on (`.paused`), with nothing written after that file.
 /// - A root or day folder that cannot be listed, or a read that does not answer, removes nothing: the rows stay and the
 ///   state becomes `folder_unreachable` (`.unreachable`). Nothing retries on a timer.
+/// - Only a full pass (`.all`) that listed everything writes `current` and `checked_at`. A day folder's pass leaves the
+///   state as it found it: it says nothing of the folders it did not list.
 /// - Another recordings folder is another library: the rows of the old one go only once the new one has listed.
 /// - `TranscriptWrites` is never taken: a Save must never wait behind an index read. A stamp that moved under the read
 ///   is read again on the next pass.
@@ -143,7 +145,7 @@ public final class LibraryIndexer: LibraryIndexing {
             let listing = LibraryReconcile.Listing(dayFolders: dayFolders, days: scanned)
             let listedDays = scanned, skippedByDay = skipped
             let rulesVersion = rulesVersion
-            let planned = try await index.perform { database -> LibraryReconcile.Plan? in
+            let planned = try await index.perform { database -> (LibraryReconcile.Plan, String?)? in
                 var indexed: [LibraryReconcile.Indexed] = [], failures: [LibraryFailure] = []
                 switch scope {
                 case .all:
@@ -166,6 +168,8 @@ public final class LibraryIndexer: LibraryIndexing {
                 }
                 let plan = LibraryReconcile.plan(indexed: indexed, failures: failures, listing: listing, scope: scope,
                                                  rulesVersion: rulesVersion, countedDays: try database.countedDays())
+                // What the library was before this pass: a day folder's pass puts it back (step 6).
+                let stateBefore = try database.meta(.state)
                 try database.transaction {
                     for key in plan.remove { try database.remove(key) }
                     for key in plan.forget { try database.forgetFailure(key) }
@@ -179,9 +183,9 @@ public final class LibraryIndexer: LibraryIndexing {
                     }
                     if !plan.read.isEmpty { try database.setMeta(.state, LibraryStatus.State.building.rawValue) }
                 }
-                return plan
+                return (plan, stateBefore)
             }
-            guard let plan = planned else {
+            guard let (plan, stateBefore) = planned else {
                 Self.log.notice("Library reconcile: the recordings folder is on another volume and holds none of the indexed recordings; nothing was removed")
                 return Outcome(end: .unreachable)
             }
@@ -227,12 +231,22 @@ public final class LibraryIndexer: LibraryIndexing {
                 return outcome
             }
             let unreachable = plan.unreachable
+            let full = scope == .all
             let checkedAt = now()
             try await index.perform { database in
                 try database.transaction {
-                    try database.setMeta(.state, (unreachable ? LibraryStatus.State.folderUnreachable : .current).rawValue)
-                    // The time of the last check that listed everything it asked about.
-                    if !unreachable { try database.setMeta(.checkedAt, String(checkedAt.timeIntervalSince1970)) }
+                    if unreachable {
+                        try database.setMeta(.state, LibraryStatus.State.folderUnreachable.rawValue)
+                    } else if full {
+                        // Only a full pass that listed everything says the library is current, and when it last was.
+                        try database.setMeta(.state, LibraryStatus.State.current.rawValue)
+                        try database.setMeta(.checkedAt, String(checkedAt.timeIntervalSince1970))
+                    } else if let stateBefore {
+                        // A day folder's pass says nothing of the others (#152 PR 5 review): after a full pass where a
+                        // folder did not answer, the library stays "not reachable", never "current" because another day
+                        // listed since. The "building" said while it read is undone.
+                        try database.setMeta(.state, stateBefore)
+                    }
                 }
             }
             outcome.end = unreachable ? .unreachable : .finished

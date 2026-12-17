@@ -1843,7 +1843,8 @@ screen recording without sound (`screencapture -v -V 3 /tmp/no-sound.mov`, no mi
 Menu → **Meetings…** (above Open Recordings Folder). Keep `log stream --predicate 'subsystem == "eu.fmasi.parley" AND category == "library"'` running.
 The window never changes a recording: after every step below, `ls -la` of the day folders shows the same files, sizes and dates (except where Rename… is used on purpose).
 
-- [ ] **MW-01 First open builds the index.** With no `library-index.sqlite` yet (move it aside), open Meetings. PASS: the
+- [ ] **MW-01 First open builds the index.** (Since PR 5 the index is built at launch: move `library-index.sqlite` aside, relaunch
+      Parley and open Meetings at once.) With no `library-index.sqlite` yet, open Meetings. PASS: the
       window opens at once, says "Building the meeting library — N of M recordings read" with the count rising about once
       a second, then lists the meetings by month, newest first; the footer ends "Search is up to date".
 - [ ] **MW-02 Rows and paging.** With more than 100 recordings, scroll to the bottom. PASS: the next rows load; each row shows
@@ -1883,3 +1884,47 @@ The window never changes a recording: after every step below, `ls -la` of the da
 - [ ] **MW-13 Cost on a MacBook Air M1.** Leave the window open on an idle Mac for 10 minutes (index current). PASS: Activity
       Monitor shows Parley's idle wake-ups unchanged from the window closed (no timer runs once the index is current);
       record the figure in the PR. Opening the window on a 1,000-meeting library lists within a second.
+
+## Keeping the library current (#152, PR 5) — added 2026-12-17
+
+The index is built at launch and follows every change without the window. Keep
+`log stream --predicate 'subsystem == "eu.fmasi.parley" AND category == "library"' --level info` running: a pass logs
+"Library reconcile: N read, …", the folder watcher "Library watcher: watching …" / "Library watcher: stopped".
+The three owner device tests of the spec (§6: (a), (d), (f)) come first.
+
+- [ ] **LC-a Recording with the library busy (spec (a)).** Move `library-index.sqlite` aside, relaunch, open Meetings while
+      the first build runs, then record 35 minutes with the window open. PASS: "Library watcher: stopped" at the moment
+      Start is clicked, before the timer appears; no "Library reconcile" and no "Library watcher: watching" line until the
+      recording's transcript is written; the footer says updating is paused; the recording's `IO cycles` stop-summary lines
+      show no new overruns and its `.diag.jsonl` (if any) no `ioOverrun` event. Back to idle: ONE reconcile, the watcher
+      watching again, the new meeting listed without reopening the window.
+- [ ] **LC-d Every launch path (spec (d)).** (1) Launch from Finder: within a few seconds of the menu-bar icon, without
+      opening Meetings, a "Library reconcile" line (move the index aside first to see it build). (2) `kill -9` Parley while
+      idle: the LaunchAgent relaunches it and the index is reconciled again (one line). (3) A Sparkle update relaunch
+      (or `open` a newer build): same. (4) Each CLI subcommand (`transcribe`, `rename`, `summarize`, `download-models`,
+      `rename-gui` on a synthetic transcript) runs as before, logs no "Library" line from the CLI process, and leaves
+      `library-index.sqlite`'s modification time unchanged. (5) A launch that re-attaches a running recording (kill -9
+      during a recording): no reconcile until that recording is transcribed.
+- [ ] **LC-f Unplug the recordings drive (spec (f)).** Recordings folder on an external drive, index current. Eject it.
+      PASS: Meetings keeps every row and says the folder is not reachable (never "No meetings"); a wake from sleep while
+      it is out logs one reconcile ending unreachable and removes nothing. Plug it back in: the mount alone (no click)
+      runs a reconcile, the banner goes, and "Library watcher: watching …" is logged again; then rename a transcript in
+      Finder on that drive: the list follows within about 3 seconds.
+- [ ] **LC-01 Changes made outside Parley.** Window open, Parley idle: in Finder, rename `HHMMSS-x.json` to `HHMMSS-y.json`
+      (its `.m4a` too), then copy a synthetic transcript into a day folder, then delete it. PASS: each shows in the list
+      within about 3 seconds, one pass per batch, logged with the day folder only (no full pass).
+- [ ] **LC-02 Every in-app writer.** Window closed. Rename a speaker (rename dialog Save), Re-detect, rename a session from
+      the dialog, let an auto-summary finish, Stop a recording with a name typed during it. PASS: after each, a
+      "Library reconcile" line within a second or two (one day folder), and opening Meetings shows the change at once.
+- [ ] **LC-03 Another recordings folder.** Settings → change the recordings folder, Save. PASS: one reconcile of the new
+      folder, the watcher moves to it ("watching" with the new path), and Meetings lists the new folder's meetings.
+- [ ] **LC-04 Skipped files are counted.** Put `notes.json` in a day folder, Parley idle. PASS: within about 3 seconds the
+      footer says "N meetings · 1 not searchable" (never "up to date"), the banner names the skipped file; while
+      recording the paused footer does not count it as a recording "to read".
+- [ ] **LC-06 A day that did not answer stays said.** Meetings open. `chmod 000` one day folder, click Try Again: "not
+      answering". Rename a speaker in a meeting of ANOTHER day. PASS: the log shows a full pass (not one day folder) ending
+      unreachable, the banner stays — never "up to date" while that folder is unread. Restore the permission, rename again:
+      the banner goes without a click, the footer says up to date.
+- [ ] **LC-05 Idle cost on a MacBook Air M1.** Parley idle, Meetings closed, index current, 10 minutes. PASS: Activity
+      Monitor's idle wake-ups for Parley are unchanged from before this PR (the FSEvents stream is silent when nothing
+      changes; no timer).

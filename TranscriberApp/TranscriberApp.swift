@@ -163,6 +163,9 @@ struct TranscriberApp: App {
                 MenuView.sendCriticalNotification(title: title, body: body)
             },
             presentTranscript: { jsonPath, config in
+                // A recording finished, salvaged or recovered, its name applied at Stop: the library reads its day folder
+                // once Parley is idle (#152).
+                LibraryIndexService.built?.fileChanged(jsonPath)
                 // Queued: several salvaged transcripts open one rename panel at a time (L review 90).
                 RenameWindowController.shared.enqueue(jsonPath: jsonPath) { finalPath in
                     // Auto-summarize after rename completes (so summary has real speaker names), on the
@@ -189,7 +192,9 @@ struct TranscriberApp: App {
         }
         // Before the helper is asked to capture: the Meetings window's playback stops and the library index pauses (#152).
         coordinator.onCaptureWillStart = { LibraryWindowController.shared.captureWillStart() }
-        systemEvents = SystemEventObserver(coordinator: coordinator)
+        systemEvents = SystemEventObserver(coordinator: coordinator, libraryMayHaveChanged: { volumeMounted in
+            LibraryIndexService.built?.folderMayHaveChanged(volumeMounted: volumeMounted)
+        })
         let recordingLauncher = RecordingLauncher(
             coordinator: coordinator, configManager: ConfigManager.shared, calendarService: calendarService
         )
@@ -306,6 +311,15 @@ struct TranscriberApp: App {
             await recovery.value
             await Self.waitUntilReady(gate)
             presenter.activate()
+        }
+        // The library index (#152): built at launch, once recovery is done (a re-attached recording keeps it paused) and
+        // the permission gate passed (Setup may still be choosing the recordings folder). Its passes run detached at
+        // utility priority, only while Parley is idle; from here it follows the phase, the folder and every trigger.
+        let indexedRecording = coordinator
+        Task(priority: .utility) { @MainActor in
+            await recovery.value
+            await Self.waitUntilReady(gate)
+            LibraryIndexService.shared.start(config: cm, appState: state, recording: indexedRecording)
         }
 
         // L11: launchd's opinion is what relaunches us. Verify + repair at every launch; when we are

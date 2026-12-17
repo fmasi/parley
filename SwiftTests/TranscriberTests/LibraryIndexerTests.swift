@@ -18,7 +18,8 @@ import Testing
         let gate = FakeGate()
         let index: LibraryIndexConnection
         let reader: LibraryReader
-        let now = Date(timeIntervalSince1970: 1_781_000_000)
+        /// The clock of the passes made from now on.
+        var now = Date(timeIntervalSince1970: 1_781_000_000)
 
         init() throws {
             scratch = try LibraryFixture.temporaryFolder("library-indexer")
@@ -624,6 +625,48 @@ import Testing
         #expect(try await h.reader.status().onDisk == 4, "the other folder's count is as it was last listed")
         #expect(await h.pass(.days(["2026-01-05"])) == LibraryIndexer.Outcome(end: .finished, removed: 1))
         #expect(try await h.reader.status().onDisk == 3)
+        await h.close()
+    }
+
+    /// A pass over one day folder says nothing of the others (#152 PR 5 review): after a full pass a day folder did not
+    /// answer, the library is not "current" because another day listed since, and `checked_at` stays the last full check.
+    @Test func aScopedPassNeverSaysTheLibraryIsCurrentWhenAFullPassDidNotFinish() async throws {
+        let h = try Harness()
+        try three(h)
+        await h.pass()
+        let lastFullCheck = h.now
+        h.now = lastFullCheck.addingTimeInterval(60)
+        h.folder.setListable("2026-01-05", false)
+        #expect(await h.pass().end == .unreachable)
+
+        try h.folder.put("2026-01-06/100000-new.json", transcript: [F.line("Ana", "a new one", at: 0)])
+        h.now = lastFullCheck.addingTimeInterval(120)
+        #expect(await h.pass(.days(["2026-01-06"])) == LibraryIndexer.Outcome(end: .finished, read: 1))
+        var status = try await h.reader.status()
+        #expect(status.state == .folderUnreachable, "the day folder that did not answer has not been listed since")
+        #expect(status.checkedAt == lastFullCheck)
+
+        h.folder.setListable("2026-01-05", true)
+        h.now = lastFullCheck.addingTimeInterval(180)
+        #expect(await h.pass().end == .finished)
+        status = try await h.reader.status()
+        #expect(status.state == .current && status.checkedAt == h.now, "a full pass that finished says so")
+        await h.close()
+    }
+
+    /// A day folder's pass over a current library leaves it current — the "building" it says while it reads is undone —
+    /// and only a full pass moves `checked_at`.
+    @Test func aScopedPassKeepsACurrentLibraryCurrentAndTheLastFullCheck() async throws {
+        let h = try Harness()
+        try three(h)
+        await h.pass()
+        let lastFullCheck = h.now
+        h.now = lastFullCheck.addingTimeInterval(60)
+        try h.folder.put("2026-01-06/100000-new.json", transcript: [F.line("Ana", "a new one", at: 0)])
+        #expect(await h.pass(.days(["2026-01-06"])) == LibraryIndexer.Outcome(end: .finished, read: 1))
+        let status = try await h.reader.status()
+        #expect(status.state == .current)
+        #expect(status.checkedAt == lastFullCheck, "a day folder is not a check of the whole folder")
         await h.close()
     }
 }

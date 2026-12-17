@@ -207,4 +207,37 @@ public enum LibraryReconcile {
     public static func dayFolders(among names: [String]) -> Set<String> {
         Set(names.filter(StorageManager.isDayFolderName))
     }
+
+    /// The day folder a file the app wrote sits in (a transcript, its summary), when that is a day folder directly under
+    /// the recordings folder; nil for a file that is not the library's (#152 PR 5). `roots`: the recordings folder as the
+    /// app knows it and as it is on disk (its real path), matched as FSEvents paths are (`placed`). No file-system call.
+    public static func scope(ofFile file: URL, roots: [URL]) -> Scope? {
+        guard let rest = placed(file.path, under: roots.map(\.path)), rest.count == 2, StorageManager.isDayFolderName(rest[0])
+        else { return nil }
+        return .days([rest[0]])
+    }
+
+    /// `path`'s components below the first of `roots` it sits under, or nil. Lexical — "." and ".." resolved, no
+    /// file-system call — and case-insensitive, component by component (the default volume format ignores case; a
+    /// false match only asks for a pass, a miss would leave a change unread). One rule for a file the app wrote and for
+    /// what FSEvents reports (`LibraryFolderEvents`).
+    public static func placed(_ path: String, under roots: [String]) -> [String]? {
+        let parts = components(path)
+        for root in roots.map(components) where parts.count >= root.count && Array(parts.prefix(root.count)) == root {
+            return Array(parts.dropFirst(root.count))
+        }
+        return nil
+    }
+
+    private static func components(_ path: String) -> [String] {
+        var parts: [String] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            switch part {
+            case ".": continue
+            case "..": _ = parts.popLast()
+            default: parts.append(part.lowercased())
+            }
+        }
+        return parts
+    }
 }

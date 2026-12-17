@@ -20,8 +20,8 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
     /// Shows the window over the recordings folder `root`, asking the index to look at it again.
     func show(root: URL, appState: AppState, recording: RecordingCoordinator) {
         let service = LibraryIndexService.shared
-        service.follow(appState, recording: recording)
-        service.coordinator.setRoot(root)
+        // Started at launch already, unless the window opened first (launch recovery still running): idempotent.
+        service.start(config: ConfigManager.shared, appState: appState, recording: recording)
         self.appState = appState
         self.recording = recording
 
@@ -38,7 +38,8 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
             library: service.reader, details: service.details, player: player,
             reconcile: { coordinator.request($0) },
             settled: { await coordinator.settled() },
-            isIndexing: { coordinator.isRunning }))
+            isIndexing: { coordinator.isRunning },
+            passesEnded: { coordinator.passesEnded() }))
         player.onEnded = { [weak model] in model?.playbackEnded() }
         player.onFailed = { [weak model] in model?.playbackFailed() }
         self.model = model

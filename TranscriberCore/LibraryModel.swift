@@ -50,11 +50,14 @@ public enum LibraryDetailState: Equatable {
         /// Whether an index pass is running now (`LibraryIndexCoordinator.isRunning`): the build's progress is read again
         /// only while one is, so a pass that ended — finished, failed or paused — stops the poll.
         public let isIndexing: @Sendable () -> Bool
+        /// Every index pass that ends, whoever asked for it (`LibraryIndexCoordinator.passesEnded`): a recording finished,
+        /// a rename, FSEvents, a mount. Followed while the window is open.
+        public let passesEnded: @Sendable () -> AsyncStream<Void>
         public let sleep: @Sendable (Duration) async throws -> Void
 
         public init(library: any LibraryWindowReading, details: any MeetingDetailReading, player: any LibraryAudioPlaying,
                     reconcile: @escaping @MainActor (LibraryReconcile.Scope) -> Void, settled: @escaping @Sendable () async -> Void,
-                    isIndexing: @escaping @Sendable () -> Bool,
+                    isIndexing: @escaping @Sendable () -> Bool, passesEnded: @escaping @Sendable () -> AsyncStream<Void>,
                     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
             self.library = library
             self.details = details
@@ -62,6 +65,7 @@ public enum LibraryDetailState: Equatable {
             self.reconcile = reconcile
             self.settled = settled
             self.isIndexing = isIndexing
+            self.passesEnded = passesEnded
             self.sleep = sleep
         }
     }
@@ -99,6 +103,8 @@ public enum LibraryDetailState: Equatable {
     @ObservationIgnored var pendingSearch: Task<Void, Never>?
     /// The next read of the index's progress during a build.
     @ObservationIgnored var buildingTask: Task<Void, Never>?
+    /// Reads the index again after every pass that ends, while the window is open.
+    @ObservationIgnored var passesTask: Task<Void, Never>?
 
     public init(sources: Sources, locale: Locale = .current, timeZone: TimeZone = .current) {
         self.sources = sources
@@ -110,7 +116,8 @@ public enum LibraryDetailState: Equatable {
 
     public var listContent: LibraryListContent {
         LibraryWindowState.listContent(status: status, error: statusError, pause: pause, probe: probe, rows: rows, query: query,
-                                       search: search, failures: failures.count, indexing: sources.isIndexing(), locale: locale)
+                                       search: search, failures: failures.count, skipped: skippedFiles.count, indexing: sources.isIndexing(),
+                                       locale: locale)
     }
 
     public var banners: [LibraryBanner] {
@@ -118,7 +125,7 @@ public enum LibraryDetailState: Equatable {
                                    failures: failures.count, skipped: skippedFiles.count)
     }
 
-    public var footer: String { LibraryWindowState.footer(status: status, error: statusError, pause: pause) }
+    public var footer: String { LibraryWindowState.footer(status: status, error: statusError, pause: pause, skipped: skippedFiles.count) }
 
     public var problems: [LibraryProblem] { LibraryWindowState.problems(failures: failures, skipped: skippedFiles) }
 
@@ -145,6 +152,7 @@ public enum LibraryDetailState: Equatable {
             stopPlayback()
         }
         self.root = root
+        followPasses()
         sources.reconcile(.all)
         probe = await sources.details.probe(root: root)
         await refresh()
@@ -166,9 +174,11 @@ public enum LibraryDetailState: Equatable {
         followTask?.cancel()
         pendingSearch?.cancel()
         buildingTask?.cancel()
+        passesTask?.cancel()
         followTask = nil
         pendingSearch = nil
         buildingTask = nil
+        passesTask = nil
         stopPlayback()
     }
 
@@ -179,6 +189,28 @@ public enum LibraryDetailState: Equatable {
         await refresh()
         await loadDetail()
         follow()
+    }
+
+    /// The index is kept current by triggers the window never sees (#152 PR 5 review): every pass that ends is shown while
+    /// it is open. Once per opening.
+    private func followPasses() {
+        guard passesTask == nil else { return }
+        let passes = sources.passesEnded()
+        passesTask = Task { [weak self] in
+            for await _ in passes {
+                guard let self else { return }
+                await self.passEnded()
+            }
+        }
+    }
+
+    /// A pass ended: the rows, the footer and the banners as the index is now. The folder is asked again when it last was
+    /// not there or did not answer — a drive plugged back in clears its banner without a click. Nothing for a closed
+    /// window (an end already delivered when it closed).
+    private func passEnded() async {
+        guard isOpen, let root else { return }
+        if probe != .present { probe = await sources.details.probe(root: root) }
+        await refresh()
     }
 
     private func follow() {

@@ -312,6 +312,7 @@ The search index over the recordings folder (#152, docs/pipeline.md "The library
 | Shortest prefix | `LibrarySearchQuery.minimumPrefixLength` | `2` | `ab*` is a prefix, `a*` is the word `a`: the index holds prefixes of two and three letters, and a one-letter prefix would walk every word that starts with it. Search-as-you-type follows the same rule. |
 | Hit scan | `LibraryDatabase.hitScanLimit` | `5000` | Matching lines of one meeting ranked per query unit when choosing the hits to show. |
 | Ranking | `LibraryDatabase.search` | `8·name + 4·people + 3·summary + min(3, ln(1 + lines))` | Units of the query found in each place; ties newest first. |
+| Folder watcher latency | `LibraryFolderWatcher.latencySeconds` | `3` s | FSEvents on the recordings folder: changes within this window arrive as one batch, then one pass over the day folders named. Runs only while Parley is idle (never while it records, starts a recording or transcribes) and never on the index's own folder. |
 
 The Meetings window (#152), also constants:
 
