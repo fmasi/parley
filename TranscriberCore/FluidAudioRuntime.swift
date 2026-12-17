@@ -58,6 +58,11 @@ public final class ModelDownloadGate: Sendable {
         active.withLock { setOffline($0 == 0) }
     }
 
+    /// Runs `body` inside a download scope and hands it the proof (`DownloadScope`).
+    public func withScope<T>(_ body: (DownloadScope) async throws -> T) async rethrows -> T {
+        try await allowing { try await body(DownloadScope()) }
+    }
+
     public func allowing<T>(_ body: () async throws -> T) async rethrows -> T {
         active.withLock { count in
             count += 1
@@ -71,6 +76,12 @@ public final class ModelDownloadGate: Sendable {
         }
         return try await body()
     }
+}
+
+/// Proof that a download scope is open: only `ModelDownloadGate.withScope` makes one, so code that needs
+/// one to download cannot run outside a scope.
+public struct DownloadScope: Sendable {
+    fileprivate init() {}
 }
 
 /// FluidAudio's revision marker (`.fluidaudio-revision`, written into a model folder when a pinned

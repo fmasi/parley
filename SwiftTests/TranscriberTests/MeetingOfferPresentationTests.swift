@@ -23,6 +23,19 @@ struct MeetingOfferTextTests {
         #expect(subtitle.contains("never listens"))
     }
 
+    @Test("The menu entry names the app it will stop asking for")
+    func neverAskTitle() {
+        #expect(MeetingOfferText.neverAskTitle(app: zoom) == "Never ask for Zoom")
+        #expect(MeetingOfferText.neverAskTitle(app: MeetingApps.chrome) == "Never ask for Chrome")
+    }
+
+    @Test("The ignored-apps caption says the stop offer survives, and the empty state says how to add one")
+    func ignoredAppsCopy() {
+        #expect(MeetingOfferText.ignoredAppsCaption.contains("never offers to record"))
+        #expect(MeetingOfferText.ignoredAppsCaption.contains("offer to stop"))
+        #expect(MeetingOfferText.ignoredAppsEmpty.contains("Never ask for"))
+    }
+
     @Test("A calendar title decorates the subtitle, keeping the app name")
     func calendarSubtitle() {
         #expect(MeetingOfferText.startSubtitle(calendarTitle: "Weekly sync", app: zoom)
@@ -117,5 +130,37 @@ struct MeetingQueuedStartTests {
     func dropsWhenTheCallEnded() {
         #expect(MeetingQueuedStart.decide(queued: zoom, isIdle: true, capturing: [chrome]) == .drop)
         #expect(MeetingQueuedStart.decide(queued: zoom, isIdle: true, capturing: []) == .drop)
+    }
+}
+
+@Suite("MeetingIgnoredApps")
+struct MeetingIgnoredAppsTests {
+    @Test("adding appends once, keeps the order, and never duplicates")
+    func adding() {
+        #expect(MeetingIgnoredApps.adding("us.zoom.xos", to: []) == ["us.zoom.xos"])
+        #expect(MeetingIgnoredApps.adding("com.google.Chrome", to: ["us.zoom.xos"]) == ["us.zoom.xos", "com.google.Chrome"])
+        #expect(MeetingIgnoredApps.adding("us.zoom.xos", to: ["us.zoom.xos"]) == ["us.zoom.xos"])
+    }
+
+    @Test("removing takes the id out and leaves everything else, unknown ids included")
+    func removing() {
+        let ids = ["us.zoom.xos", "com.example.retired", "com.google.Chrome"]
+        #expect(MeetingIgnoredApps.removing("us.zoom.xos", from: ids) == ["com.example.retired", "com.google.Chrome"])
+        #expect(MeetingIgnoredApps.removing("com.example.absent", from: ids) == ids)
+    }
+
+    @Test("Settings lists the known apps in table order with their display names, and skips unknown ids")
+    func listed() {
+        let apps = MeetingIgnoredApps.listed(["com.google.Chrome", "com.example.retired", "us.zoom.xos"])
+        #expect(apps.map(\.displayName) == ["Zoom", "Chrome"])
+        #expect(MeetingIgnoredApps.listed([]).isEmpty)
+    }
+
+    @Test("every app of the table can be found by its id, and an unknown id finds none")
+    func appLookup() {
+        for app in MeetingApps.knownApps { #expect(MeetingApps.app(id: app.id) == app) }
+        #expect(MeetingApps.app(id: "com.example.retired") == nil)
+        // One entry per app: Teams and Safari have two rows each.
+        #expect(MeetingApps.knownApps.map(\.displayName) == MeetingApps.supportedDisplayNames)
     }
 }

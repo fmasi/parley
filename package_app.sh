@@ -27,6 +27,27 @@ for arg in "$@"; do
     esac
 done
 
+# ── Toolchain check ───────────────────────────────────────────────────────────
+# The Command Line Tools alone cannot build the app: they ship no SwiftUI macro plugins, so every
+# `@State` fails with "plugin for module 'SwiftUIMacros' not found", after a long compile. Fail
+# first, with the fix, instead.
+DEVELOPER_DIR_PATH="$(xcode-select -p 2>/dev/null || true)"
+if [[ -z "$DEVELOPER_DIR_PATH" || "$DEVELOPER_DIR_PATH" == *CommandLineTools* ]]; then
+    echo "error: building Parley needs Xcode, not just the Command Line Tools."
+    echo "       Active developer directory: ${DEVELOPER_DIR_PATH:-none}"
+    if [[ -d /Applications/Xcode.app ]]; then
+        echo "       Xcode is installed but not selected. Select it, then delete .build/ (built by the"
+        echo "       Command Line Tools) and run this again:"
+    else
+        echo "       Install Xcode from the App Store, then run:"
+    fi
+    echo "         sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"
+    echo "         sudo xcodebuild -license accept && xcodebuild -runFirstLaunch"
+    echo "       Or skip building: download the ready-made app from"
+    echo "         https://github.com/fmasi/parley/releases/latest"
+    exit 1
+fi
+
 # ── Build ─────────────────────────────────────────────────────────────────────
 echo "==> Building ($CONFIG)..."
 if [[ "$CONFIG" == "release" ]]; then

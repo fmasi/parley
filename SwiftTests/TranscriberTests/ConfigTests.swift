@@ -492,6 +492,47 @@ struct ConfigTests {
         #expect(try JSONDecoder().decode(Config.self, from: legacy).meetingSensing == .prompt)
     }
 
+    // MARK: - meetingSensingIgnoredApps
+
+    @Test func ignoredAppsDefaultToEmptyAndRoundTrip() throws {
+        #expect(Config.default.meetingSensingIgnoredApps == [])
+        var config = Config.default
+        config.meetingSensingIgnoredApps = ["us.zoom.xos", "com.example.retired"]
+        let data = try JSONEncoder().encode(config)
+        let json = try #require(String(data: data, encoding: .utf8))
+        #expect(json.contains("\"meeting_sensing_ignored_apps\":[\"us.zoom.xos\",\"com.example.retired\"]"))
+        // An id no family has is kept, not dropped.
+        #expect(try JSONDecoder().decode(Config.self, from: data).meetingSensingIgnoredApps
+                == ["us.zoom.xos", "com.example.retired"])
+    }
+
+    @Test func ignoredAppsMissingKeyDecodesAsEmpty() throws {
+        let legacy = """
+        {"recording_directory":"/tmp/r","silence_timeout_minutes":5,"silence_detection_enabled":true,
+         "output_format":"txt","launch_on_startup":true,"suppress_capture_warning":false}
+        """.data(using: .utf8)!
+        #expect(try JSONDecoder().decode(Config.self, from: legacy).meetingSensingIgnoredApps == [])
+    }
+
+    @Test func ignoredAppsDecodeTolerantly() throws {
+        func decode(_ value: String) throws -> Config {
+            let json = """
+            {"recording_directory":"/tmp/r","silence_timeout_minutes":5,"silence_detection_enabled":true,
+             "output_format":"txt","launch_on_startup":true,"suppress_capture_warning":false,
+             "meeting_sensing":"off","meeting_sensing_ignored_apps":\(value)}
+            """
+            return try JSONDecoder().decode(Config.self, from: Data(json.utf8))
+        }
+        // A non-string element is skipped, the strings around it kept.
+        #expect(try decode(#"["us.zoom.xos", 3, null, {"a":1}, "com.google.Chrome"]"#).meetingSensingIgnoredApps
+                == ["us.zoom.xos", "com.google.Chrome"])
+        // Not an array at all: empty, and the rest of the config is still read.
+        let wrong = try decode(#""us.zoom.xos""#)
+        #expect(wrong.meetingSensingIgnoredApps == [])
+        #expect(wrong.meetingSensing == .off)
+        #expect(try decode("null").meetingSensingIgnoredApps == [])
+    }
+
     /// v2 F3: the three capture knobs are optional, snake_case, and absent by default.
     @Test func captureKnobsRoundTripAndDefaultToNil() throws {
         var c = Config.default

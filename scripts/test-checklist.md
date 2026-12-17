@@ -1756,6 +1756,35 @@ Activity Monitor's Memory column on Parley open, and `log stream --predicate 'su
       speakers…", then close the dialog. PASS: nothing rewritten, and the log ends with the
       analysis released (or never kept), not "kept for the dialog" after the close.
 
+## Never ask for an app (meeting sensing) — added 2026-12-16
+
+Needs meeting sensing on (default), and a call app that triggers the island (Zoom, Teams, Meet in
+Chrome…). Watch `config.json` (`cat "$HOME/Library/Application Support/Parley/config.json" | grep -A3 ignored`).
+
+- [ ] **IA-01 Never ask from the island.** Start a call so the start offer shows. Open the chevron menu: it
+      lists "Name it first…", "Not now", "Never ask for <App>" (this call's app) and "Turn off meeting
+      detection…". Choose "Never ask for <App>". PASS: the island and the in-menu banner go at once, the
+      menu-bar icon reverts, and `meeting_sensing_ignored_apps` in config.json holds that app's id.
+- [ ] **IA-02 It stays quiet.** Leave the call and start a new one in the same app. PASS: no offer, no
+      banner, no icon change. Relaunch Parley and repeat: still none.
+- [ ] **IA-03 Other apps still offer.** Start a call in a different app from the list (for example Chrome
+      after ignoring Zoom). PASS: it offers as usual, and its menu says "Never ask for <that app>".
+- [ ] **IA-04 Stop offer survives.** With the app ignored, start a call in it and press Record from the
+      menu-bar panel yourself. End the call and wait 30 s. PASS: the "Stop recording?" island appears for
+      that app (ignoring never silences the stop offer). Press Keep recording or Stop.
+- [ ] **IA-05 Listed in Settings.** Settings > General > Meeting Detection lists "Never ask for <App>" with
+      a Remove button and the caption saying Parley never offers to record for it. With nothing ignored it
+      reads "None. Choose "Never ask for…"…". Check the section fits without clipping.
+- [ ] **IA-06 Remove restores, at once.** In a call in the ignored app, open Settings and press Remove (no
+      Save needed). PASS: the start offer appears right away, the row is gone, config.json has `[]`. End
+      the call, start another: it offers as usual.
+- [ ] **IA-07 Save does not undo it.** Open Settings, then ignore an app from the island (or Remove one in
+      Settings), change another setting and press Save. PASS: the ignored list in config.json is what
+      the island/Remove last made it, not what Settings showed when it opened.
+- [ ] **IA-08 Hand-edited list.** Quit, set `"meeting_sensing_ignored_apps": ["com.example.retired", 3]` in
+      config.json, relaunch. PASS: nothing is ignored, Settings lists no app, the app launches normally,
+      and after a Save the unknown id is still in the file.
+
 ## Transcribe an existing file (import) — added 2026-12-16
 
 Use synthetic media only: `say -o /tmp/import-test.aiff "This is a test of importing a file into Parley."`, and a
