@@ -127,8 +127,9 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
                 defer { free(pointer) }
                 return URL(fileURLWithPath: String(cString: pointer), isDirectory: true)
             }
+            // In order on one serial queue: the last root set is the last resolved. (`setRoot` clears the old one at once.)
             guard let self else { return }
-            self.lock.withLock { if self.root == root { self.realRoot = real } }
+            self.lock.withLock { self.realRoot = real }
         }
     }
 

@@ -333,7 +333,14 @@ import Testing
         #expect(indexer.passes == [.days(["2026-01-05"]), .days(["2026-01-06"])])
 
         // Another folder: the old one's real path stops matching at once, before the new one's is resolved.
+        let otherTarget = scratch.appendingPathComponent("OtherRecordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherTarget, withIntermediateDirectories: true)
         let other = scratch.appendingPathComponent("Other", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: other, withDestinationURL: otherTarget)
+        let otherReal = try #require(realpath(other.path, nil).map { pointer in
+            defer { free(pointer) }
+            return URL(fileURLWithPath: String(cString: pointer), isDirectory: true)
+        })
         coordinator.resolver.suspend()
         coordinator.setRoot(other)
         await coordinator.settled()
@@ -342,6 +349,11 @@ import Testing
         await coordinator.settled()
         coordinator.resolver.resume()
         #expect(indexer.passes.count == passes, "the old folder's real path is not the new library's")
+
+        await coordinator.rootResolved()
+        coordinator.fileChanged(otherReal.appendingPathComponent("2026-01-08/100000-weekly.json"))
+        await coordinator.settled()
+        #expect(indexer.passes.last == .days(["2026-01-08"]), "the new folder's real path, once resolved")
     }
 
     // MARK: - With the real indexer
