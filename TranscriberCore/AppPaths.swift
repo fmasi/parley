@@ -16,6 +16,11 @@ public enum AppPaths {
         fileManager: .default
     )
 
+    /// `~/Library/Application Support/Parley` as a path only: nothing created, nothing migrated. For the MCP server
+    /// (#152), a process an agent starts beside a running Parley: resolving `dataDirectory` there could move a legacy
+    /// folder under the app's feet. The server reads what is there and fails closed on what is not.
+    public static var unmigratedDataDirectory: URL { defaultPreferredDirectory() }
+
     static func defaultPreferredDirectory() -> URL {
         let appSupport = (try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask,

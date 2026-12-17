@@ -59,7 +59,7 @@ public enum CLIParser {
 
         public var errorDescription: String? {
             switch self {
-            case .missingSubcommand: return "Usage: Parley <transcribe|rename|summarize>"
+            case .missingSubcommand: return "Usage: Parley <transcribe|rename|rename-gui|summarize|download-models|mcp>"
             case .unknownSubcommand(let cmd): return "Unknown subcommand: \(cmd)"
             case .missingRequiredArg(let arg): return "Missing required argument: \(arg)"
             case .conflictingFlags(let msg): return "Conflicting flags: \(msg)"

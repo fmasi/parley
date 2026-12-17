@@ -17,7 +17,11 @@ public struct MeetingKey: Hashable, Comparable, Sendable, Codable, CustomStringC
     /// from a file name: that refuses a `/` (only the last path component would read back) and a hidden name (an id
     /// starts with six digits).
     public init?(day: String, sessionId: String) {
+        // No line break or control character: an id is quoted on a line of its own (a search body's `# <id>`), and a
+        // name with a newline would forge lines there.
         guard StorageManager.isDayFolderName(day),
+              !sessionId.contains(where: \.isNewline),
+              !sessionId.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
               SessionRenamer.sessionId(ofTranscript: URL(fileURLWithPath: sessionId + ".json", isDirectory: false)) == sessionId,
               !PastRecordings.isSidecar(sessionId)
         else { return nil }

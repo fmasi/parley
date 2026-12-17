@@ -132,6 +132,25 @@ public enum LibraryWindowText {
         "This recording couldn’t be opened. \(failureReason(reason))"
     }
 
+    /// "Read by an agent: Claude Desktop, first on 16 Dec 2026." — from the transcript's own `metadata.disclosure`
+    /// (`MeetingRecord.disclosure`, as stored), when an agent read it over MCP (#152, spec §4.7). nil when the block
+    /// names no agent: that means none folded in yet, never "no agent read it" (the access log is the authority). A
+    /// client is named as it reported itself; one that gave no name is "a client that gave no name".
+    public static func readByAgent(disclosure: String?, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard let data = disclosure?.data(using: .utf8),
+              let block = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let access = block["agent_access"] as? [String: Any]
+        else { return nil }
+        let clients = ((access["clients"] as? [Any]) ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty }
+            .map { $0 == AgentAccessStamp.unknownClient ? "a client that gave no name" : $0 }
+        var line = "Read by an agent"
+        if !clients.isEmpty { line += ": " + clients.joined(separator: ", ") }
+        if let first = (access["first_at"] as? String).flatMap(AgentAccessDates.date) {
+            line += ", first on " + formatter("dMMMyyyy", locale: locale, timeZone: timeZone).string(from: first)
+        }
+        return line + "."
+    }
+
     public static func hiddenLines(_ count: Int) -> String? {
         guard count > 0 else { return nil }
         return "\(count) \(count == 1 ? "line" : "lines") hidden: echo, noise, repeats"
@@ -196,7 +215,7 @@ public enum LibraryWindowText {
             + " at " + formatter("jmm", locale: locale, timeZone: timeZone).string(from: date)
     }
 
-    private static func formatter(_ template: String, locale: Locale, timeZone: TimeZone) -> DateFormatter {
+    static func formatter(_ template: String, locale: Locale, timeZone: TimeZone) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = locale
         formatter.timeZone = timeZone

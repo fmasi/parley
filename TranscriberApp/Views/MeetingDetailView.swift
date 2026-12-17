@@ -92,6 +92,8 @@ private struct LoadedMeeting: View {
             }
             if let quality = shown.quality { warning(quality) }
             if let notice = shown.audioNotice { warning(notice) }
+            // From the transcript's own disclosure: an agent read it over MCP, so it counts as transmitted (#152).
+            if let agentRead = shown.agentRead { warning(agentRead, symbol: "sparkles", tint: .secondary) }
             if shown.changedSinceRead { warning(LibraryWindowText.changedSinceRead, symbol: "arrow.triangle.2.circlepath", tint: .secondary) }
             HStack(spacing: 8) {
                 playButton

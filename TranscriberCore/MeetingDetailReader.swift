@@ -178,6 +178,8 @@ public struct MeetingDetailPresentation: Equatable, Sendable {
     public let initialTab: MeetingDetailTab
     public let turns: [MeetingTurn]
     public let hiddenLines: String?
+    /// "Read by an agent: …" when the transcript's disclosure says an agent read it (`LibraryWindowText.readByAgent`).
+    public let agentRead: String?
     /// The file on disk is not the one the index read: the window says so and queues its folder.
     public let changedSinceRead: Bool
 
@@ -204,6 +206,7 @@ public struct MeetingDetailPresentation: Equatable, Sendable {
             initialTab: content.summary == nil ? .transcript : .summary,
             turns: LibraryWindowState.turns(record.lines),
             hiddenLines: LibraryWindowText.hiddenLines(record.hiddenLineCount),
+            agentRead: LibraryWindowText.readByAgent(disclosure: record.disclosure, locale: locale, timeZone: timeZone),
             changedSinceRead: changed)
     }
 }

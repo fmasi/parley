@@ -296,8 +296,8 @@ extension RecordingCoordinator {
         let transcriptURL = outputDir.appendingPathComponent("\(sessionId).json")
         guard let modified = (try? fm.attributesOfItem(atPath: transcriptURL.path))?[.modificationDate] as? Date,
               let data = try? Data(contentsOf: transcriptURL),
-              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              var metadata = json["metadata"] as? [String: Any] else { return nil }
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let metadata = json["metadata"] as? [String: Any] else { return nil }
         let note = metadata["audio_after_transcript"] as? [String: Any]
         let written = SessionState.finalizedMarkerModified(directory: outputDir, sessionId: sessionId)
             ?? (metadata[TranscriptAssembler.writtenAtKey] as? String).flatMap(TranscriptAssembler.parseWrittenAt)
@@ -324,10 +324,17 @@ extension RecordingCoordinator {
                 "note": "Audio recorded after this transcript was written is kept beside it, not transcribed.",
             ]
             if let seconds { noted["seconds"] = seconds }
-            metadata["audio_after_transcript"] = noted
-            json["metadata"] = metadata
+            // A finished transcript has other writers (a rename, the storage limit's mark, the disclosure's stamps): the
+            // note goes into what the file holds under its lock, never over it from the read above (#152 review).
             do {
-                try TranscriptAssembler.write(json, to: transcriptURL)
+                try TranscriptWrites.exclusive(transcriptURL) {
+                    guard var current = try JSONSerialization.jsonObject(with: Data(contentsOf: transcriptURL)) as? [String: Any]
+                    else { throw CocoaError(.fileReadCorruptFile) }
+                    var currentMetadata = current["metadata"] as? [String: Any] ?? [:]
+                    currentMetadata["audio_after_transcript"] = noted
+                    current["metadata"] = currentMetadata
+                    try TranscriptAssembler.write(current, to: transcriptURL)
+                }
             } catch {
                 Logger.files.error("Could not note the audio recorded after the transcript: \(error, privacy: .private)")
             }

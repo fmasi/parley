@@ -132,7 +132,7 @@ Constants of the on-device map-reduce (not config keys):
 | Parameter | Config Key | Default | Description |
 |-----------|-----------|---------|-------------|
 | Launch on startup | `launch_on_startup` | `true` | Settings' "Launch at Login" toggle: registers Parley as a login item (`SMAppService`). Separate from crash protection: the KeepAlive LaunchAgent at `~/Library/LaunchAgents/eu.fmasi.parley.plist` is verified and repaired at every launch whatever this says, and removed on Parley's own Quit only by the instance holding the single-instance lock. |
-| Agent access | `agent_access` | `"off"` | Whether AI agents on this Mac may search and read the meetings through Parley's MCP server (`Parley mcp`, #152; the server ships in a later PR). `"read"` lets them search and read every transcript and summary, never change one; `"off"` answers every call with how to turn it on. **Anything but exactly `"read"`** (an unknown word, another type, `null`) **is `"off"`** and never stops the rest of `config.json` from loading. No Settings toggle yet. |
+| Agent access | `agent_access` | `"off"` | Settings → Agents' "Let AI agents on this Mac read your meetings" (turning it on asks first). Whether AI agents on this Mac may search and read the meetings through Parley's MCP server (`Parley mcp`, #152). `"read"` lets them search and read every transcript and summary, never change one; `"off"` answers every tool call with how to turn it on (the tool list is still served). **Anything but exactly `"read"`** (an unknown word, another type, `null`) **is `"off"`** and never stops the rest of `config.json` from loading. A running server reads the key again when the file changes, so a Save takes effect on the next call. |
 | Suppress capture warning | `suppress_capture_warning` | `false` | When `true`, hides the capture interruption warning dialog shown after XPC crash recovery. |
 | Model update check | `model_update_check_enabled` | `false` | Settings' "Check for Model Updates Online" toggle: shows Check Now, which asks Hugging Face whether any file Parley loads changed since the download (a new file is not an update, #349). Nothing checks in the background, and nothing is downloaded unless the user chooses Re-download Model and saves. Off by default so the app stays fully offline. |
 | Chunk processing QoS | `chunk_processing_qos` | `"utility"` | `DispatchQoS` class used for background chunk processing (transcription + diarization). Values: `"userInteractive"`, `"userInitiated"`, `"utility"`, `"background"`. Unknown values fall back to `"utility"`. |
@@ -348,3 +348,32 @@ The file `~/Library/Application Support/Parley/token-ratios.json` caches measure
 2. After each real summary, the actual token count from the API response refines the ratio (first real measurement replaces seed; subsequent ones blend via EMA).
 3. On a context overflow error, `setRatio` force-updates the ratio from the exact token count returned in the error, bypassing EMA.
 4. Legacy entries written as plain `[String: Double]` (without `isSeed`) are migrated in-place and treated as seeds on first read.
+
+---
+
+## MCP Server (`Parley mcp`, #152)
+
+Hardcoded limits of the agent server. Not config keys: the only switch is `agent_access` (System, above).
+
+| Parameter | Location | Value | Description |
+|-----------|----------|-------|-------------|
+| Request cap | `MCPLineFramer.defaultMaxLineBytes`, `MCPServer.maxRequestBytes` | 1 MB | A longer line is answered `-32600` once and dropped up to its newline, never held in memory. |
+| Text body cap | `MCPTools.maxBodyBytes` | 200 KB | A transcript or summary page larger than this (fence included) ends at the last line that fits, with `next_from_line` (both take `from_line`); a single line longer than a page is returned cut at a character, marked, and listed in `cut_lines`. Search hits over a page leave whole meetings out from the end (`truncated`, `hits_left_out`), never one cut in the middle. |
+| Search hit line | `MCPTools.searchLineMaxBytes` | 4 KB | A longer hit line is cut and marked in a search (the whole line is one `get_transcript` away), so one meeting's hits always fit a page. |
+| Request encoding | `MCPServer.handle` | UTF-8, no NUL | Anything else (UTF-16, UTF-32, invalid UTF-8) is `-32700`, before the nesting count. |
+| Nesting cap | `MCPServer.maxNestingDepth` | 64 | Objects and arrays nested deeper are answered `-32600` before parsing (JSONSerialization recurses per level and overflows its stack at a few hundred). |
+| Read-ahead | `MCPCommand.maxQueuedLines` | 16 lines | How far the stdin reader may run ahead of the answers; past it the pipe fills and the client waits. |
+| Protocol revisions | `MCPServer.supportedVersions` | `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` | The first is stateless (`_meta` on every request); the rest open with `initialize`, and an unknown version there is answered with `2025-11-25`. |
+| Tool list cache hint | `MCPServer.cacheTTLMilliseconds` | 3,600,000 ms, `public` | `ttlMs` / `cacheScope` on `server/discover` and a 2026-07-28 `tools/list`: the list never changes while the binary runs. |
+| `search_meetings` | `MCPTools.definitions` | query 1–500 chars; `limit` 1–25 (10); `hits_per_meeting` 1–10 (3); `sort` `relevance` / `date` | Plus `person`, `after`, `before`. |
+| `list_meetings` | `MCPTools.definitions` | `limit` 1–100 (20), `offset` ≥ 0 | Plus `person`, `after`, `before`. |
+| `get_transcript` | `MCPTools.definitions` | `from_line` ≥ 0 (0), `max_lines` 1–1000 (300), `start_seconds` / `end_seconds` ≥ 0 | |
+| `list_people` | `MCPTools.definitions` | `limit` 1–200 (50) | |
+| Dates | `Arguments.parseDate` | `yyyy-MM-dd` (its first moment, this Mac's time zone) or ISO 8601 with a zone | `after` inclusive, `before` exclusive; a day that does not exist is refused. |
+| Config read cap | `AgentAccessGate.maxConfigBytes` | 1 MB | A larger config.json is not read: access is off. |
+| Access log | `AgentAccessLog` | `~/Library/Application Support/Parley/agent-access.jsonl`, 0600 | One JSON line per read (`at`, `client`, `protocol`, `tool`, `kind`, `meetings`, `lines`, `hits`; never the query or text), written before the answer, `fsync`ed for content. Not rotated. |
+| Client name | `AgentAccessEntry.Client.maxLength` | 64 characters | As the client reported it, printable characters only. |
+| Stamp memory | `AgentAccessStamp.stateFileName` | `~/Library/Application Support/Parley/agent-access-stamps.json`, 0600 | What the app has folded from the access log into the transcripts (`metadata.disclosure.agent_access`). A cache: deleting it makes the next pass fold the log from its first line. |
+| Stamp folder reads | `AgentAccessStamper.Environment.seconds` | 10 s | Each folder read or transcript write of a stamp pass; past it the pass ends and what is owed waits for the next one. |
+| Access log line | `AgentAccessStamp.maxLineBytes` | 64 KB | A longer line is not one the server wrote: it stamps nothing. |
+| Last read | `AgentAccessLog.lastRead(in:tailBytes:)` | the log's last 64 KB | What Settings → Agents reads for "Last read: …". |

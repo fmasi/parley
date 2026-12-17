@@ -15,4 +15,7 @@ public extension Logger {
     static let permissions = Logger(subsystem: subsystem, category: "permissions")
     /// Files: WAV lifecycle, output path resolution
     static let files = Logger(subsystem: subsystem, category: "files")
+    /// Library and MCP server (#152): tools, counts and the client's name `.public`; meeting ids, names and queries
+    /// `.private`; paths `.sensitive`. Never transcript text.
+    static let library = Logger(subsystem: subsystem, category: "library")
 }
