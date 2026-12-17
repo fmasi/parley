@@ -74,7 +74,8 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     }
 
     /// The app wrote `file` (a transcript, its summary): its day folder may have changed. Nothing for a file outside the
-    /// recordings folder's day folders (`LibraryReconcile.scope(ofFile:root:)`). From any thread; never blocks.
+    /// recordings folder's day folders, named by the root as set or by its real path (`LibraryReconcile.scope(ofFile:roots:)`).
+    /// From any thread; never blocks.
     public func fileChanged(_ file: URL) {
         let roots = lock.withLock { [root, realRoot].compactMap { $0 } }
         guard let scope = LibraryReconcile.scope(ofFile: file, roots: roots) else { return }

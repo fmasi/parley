@@ -106,6 +106,7 @@ import Testing
         #expect(h.model.banners == [.folderMissing(path: "/lib")])
         #expect(h.passes.listeners == 1)
         await h.model.open(root: Self.root)
+        await h.model.followTask?.value
         #expect(h.passes.listeners == 1, "opened again: one listener")
 
         // The drive is back (a mount), and another meeting was recorded: a pass the window did not ask for.
