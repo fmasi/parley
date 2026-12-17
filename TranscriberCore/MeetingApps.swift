@@ -79,8 +79,41 @@ public enum MeetingApps {
         return families.compactMap { seen.insert($0.app.displayName).inserted ? $0.app.displayName : nil }
     }
 
+    /// Every app family in the table, deduped, in table order (several bundle-ID families map to one app).
+    public static var knownApps: [MeetingApp] {
+        var seen: Set<String> = []
+        return families.compactMap { seen.insert($0.app.id).inserted ? $0.app : nil }
+    }
+
+    /// The family with this identifier, nil for an id no row carries (a hand-edited or a retired one).
+    public static func app(id: String) -> MeetingApp? {
+        knownApps.first { $0.id == id }
+    }
+
     public static func classify(bundleID: String) -> MeetingApp? {
         guard !bundleID.isEmpty, !bundleID.hasPrefix(ownPrefix) else { return nil }
         return families.first { bundleID == $0.prefix || bundleID.hasPrefix($0.prefix + ".") }?.app
+    }
+}
+
+/// The apps the user told meeting sensing to never offer for (`Config.meetingSensingIgnoredApps`, "Never ask for <App>").
+/// Pure list rules, shared by the island's menu and Settings, so neither can write a duplicate or drop what it does not show.
+public enum MeetingIgnoredApps {
+    /// `id` added unless it is already there (a second "Never ask" must not grow the list). Order kept.
+    public static func adding(_ id: String, to ids: [String]) -> [String] {
+        ids.contains(id) ? ids : ids + [id]
+    }
+
+    /// Every entry equal to `id` removed; an id that is not there changes nothing.
+    public static func removing(_ id: String, from ids: [String]) -> [String] {
+        ids.filter { $0 != id }
+    }
+
+    /// What Settings lists: the apps of the table named in `ids`, in table order. An id no family carries (hand-edited, or
+    /// from a build that knew an app this one does not) is not shown — and not dropped either: the list in `config.json`
+    /// is only ever changed through `adding` / `removing`, which leave it alone.
+    public static func listed(_ ids: [String]) -> [MeetingApp] {
+        let wanted = Set(ids)
+        return MeetingApps.knownApps.filter { wanted.contains($0.id) }
     }
 }

@@ -15,6 +15,18 @@ public enum MeetingOfferText {
             : "\(app.displayName) is using the microphone"
     }
 
+    /// The island's menu entry that stops offers for one app for good ("Never ask for Zoom"): a start offer's only
+    /// way to say "this app, never" without turning the whole feature off. Undone from Settings.
+    public static func neverAskTitle(app: MeetingApp) -> String { "Never ask for \(app.displayName)" }
+
+    /// Settings' caption above the list of apps the user chose never to be asked for.
+    public static let ignoredAppsCaption =
+        "Parley never offers to record for these apps. If one is already in a recording you started yourself, it can still offer to stop it when the call ends."
+
+    /// Shown instead of the list when nothing is ignored.
+    public static let ignoredAppsEmpty =
+        "None. Choose \u{201C}Never ask for…\u{201D} in the menu of a recording offer to add an app."
+
     /// Once a calendar title is known it replaces the description — but never the disclosure.
     public static func startSubtitle(calendarTitle: String, app: MeetingApp) -> String {
         "\(calendarTitle) · \(app.displayName)"
