@@ -20,8 +20,8 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
     /// Shows the window over the recordings folder `root`, asking the index to look at it again.
     func show(root: URL, appState: AppState, recording: RecordingCoordinator) {
         let service = LibraryIndexService.shared
-        service.follow(appState, recording: recording)
-        service.coordinator.setRoot(root)
+        // Started at launch already, unless the window opened first (launch recovery still running): idempotent.
+        service.start(config: ConfigManager.shared, appState: appState, recording: recording)
         self.appState = appState
         self.recording = recording
 

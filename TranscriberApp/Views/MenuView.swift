@@ -557,7 +557,11 @@ struct MenuView: View {
                 transcriptPath: jsonPath, config: config) {
                 postNotification(title: "Summary Failed", body: message)
             }
-            await MainActor.run { PostRecordingWork.end() }
+            await MainActor.run {
+                // Written or failed, the summary and the disclosure stamp are on disk now: the library reads the day (#152).
+                LibraryIndexService.built?.fileChanged(jsonPath)
+                PostRecordingWork.end()
+            }
         }
     }
 
