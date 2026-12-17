@@ -91,6 +91,34 @@ All summary fields are nested under the `"summary"` key in config.json. The enti
 | Max output tokens | `max_output_tokens` | `2048` | Tokens reserved for the summary response. Subtracted from the usable context window when deciding how much transcript to include. |
 | Request timeout | `request_timeout_seconds` | `600` | Seconds a single summary request may take before `URLSession` gives up. **Deliberately far above URLSession's implicit 60 s**: that default governs a *network* call, and this one drives a LOCAL model that routinely needs minutes. Measured on one transcript — cold (model not loaded) 36 s, warm 13 s, the failure that motivated this 60.5 s — so a cold load plus ANE/GPU contention from the ASR that just finished can exceed 60 s on an ordinary meeting. A timeout here surfaces as "The model took too long to respond", not as a file error (#173). |
 
+### Summary route and on-device notes
+
+Three top-level keys (not under `summary`), so an older build that does not know them still decodes the `summary` block (docs/specs/zero-setup-summaries.md §3). `SummaryRoute.resolve` is the only place that reads them.
+
+| Parameter | Config Key | Default | Description |
+|-----------|-----------|---------|-------------|
+| Summary model | `summary_model` | absent | `"apple_intelligence"` (Apple's on-device model), `"own_endpoint"` (the `summary` block), `"off"`. **Absent** = an install from before the key: the `summary` block alone decides, as before (`enabled` with a non-empty `endpoint` → endpoint, else off). `own_endpoint` applies the same test. An unknown value reads as `off`. Choosing anything but `own_endpoint` also saves `summary.enabled = false` (endpoint and model kept), so an older build cannot resume sending transcripts; choosing `own_endpoint` sets it back to `true`. Settings' Save computes the block with `SummaryRoute.savedSummaryConfig`: kept disabled (never removed) when the endpoint is off or another route is chosen, removed only when no endpoint and no model were typed. Nothing switches route at run time. Until the on-device provider ships (PR 2), `apple_intelligence` writes no summary. |
+| Name recordings from the summary | `summary_names_recordings` | `"on"` | `"on"` / `"off"`; an unknown value reads as `off`. Lets the summary's suggested title name a recording whose name is empty, or the app's own "<App> call" (compared trimmed; a typed or calendar name that reads the same is kept), unless the rename dialog named it (`SuggestedTitlePolicy`). Not applied yet (PR 3). |
+| Models prompt seen | `models_prompt_seen` | `0` | The model-catalog revision whose "New models available" prompt was answered. Not read yet (M2). |
+
+Constants of the on-device map-reduce (not config keys):
+
+| Parameter | Code | Value | Description |
+|-----------|------|-------|-------------|
+| Reply reserve | `TranscriptChunker.outputReserveTokens` | `700` tokens | Kept free in the window for each call's reply, and the reply cap. |
+| Window margin | `TranscriptChunker.marginShare` | `8 %` | Of the context window, kept free beside instructions, schema and reply. Chunk budget = window − instructions − schema − reply − margin: about 2,600 tokens at 4096, 6,400 at 8192. Never below `minimumBudget` (200). |
+| Schema allowance | `MapReduceSummarizer.schemaTokenAllowance` | `320` tokens | The guided-generation schema's share of the prompt. |
+| Size estimate | `TranscriptChunker.estimateCharsPerToken` / `uncountedCharsPerToken` | `3.0` / `2.5` | Characters per token before a chunk is counted; 2.5 where the OS cannot count (before macOS 26.4). The first exact count replaces the estimate (never below 1.0). |
+| Trim rounds | `TranscriptChunker.maxTrimRounds` | `3` | Exact counts per chunk at most while trailing turns are dropped. |
+| Overflow splits | `MapReduceSummarizer.maxSplitDepth` | `2` | A chunk the model says is too long is halved, between turns (or lines), at most twice. |
+| Rate-limit waits | `MapReduceSummarizer.retryDelays` | `5 s, 15 s, 45 s` | Then the job fails as transient. |
+| Duplicate overlap | `MapReduceSummarizer.duplicateOverlap` | `0.8` | Word Jaccard (`EchoTextNormalizer.words`) at which two items merge with both citations; two actions with different owners never merge. |
+| Carried gist | `MapReduceSummarizer.carriedGistCharacters` | `200` | The previous chunk's gist, as carried into the next map prompt. |
+| Reduce groups | `MapReduceSummarizer.maxReduceDepth` | `2` | Levels of group reduces when the gists are too long for one overview call. Past them, the last points are left out of the overview prompt until it fits, and a single point too long is cut. No overview call at all when the map found nothing. |
+| Reduce item share | `MapReduceSummarizer.reduceItemShare` | `0.5` | Of the overview prompt's budget, the most the decisions, action items and questions take (in that order, each list cut at the first that does not fit); they reach the file from the notes either way. |
+| Failed share | `MapReduceSummarizer.failedShareLimit` | `0.5` | Failed chunks holding this share of the speech or more: no summary; less: a partial one with the failed time ranges. |
+| Title rules | `SuggestedTitlePolicy.maxLength` / `minGroundedShare` / `groundedWordLength` | `60` / `0.5` / `4` | A suggested title is one line of at most 60 characters, not generic, and at least half its words of 4+ letters occur in the transcript. |
+
 ---
 
 ## System

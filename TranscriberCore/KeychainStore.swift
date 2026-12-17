@@ -1,4 +1,6 @@
 import Foundation
+import Darwin
+import MachO
 import Security
 import os
 
@@ -6,6 +8,8 @@ import os
 public enum KeychainError: Error, Equatable, Sendable {
     case unexpectedStatus(OSStatus)
     case unexpectedData
+    /// The real Keychain was asked for inside the test process: tests use a fake (`KeychainStore.isTestProcess`).
+    case refusedInTestProcess
 }
 
 /// A small string-secret store, abstracted behind a protocol so call sites — and tests — don't
@@ -28,9 +32,32 @@ public protocol KeychainStoring: Sendable {
 public final class KeychainStore: KeychainStoring, @unchecked Sendable {
     public static let shared = KeychainStore()
 
+    /// Whether this process is the test suite: the test bundle's `TestHomeGuard` (#313) is loaded in it.
+    /// A symbol only the test target links, not a setting, so no environment or argument can turn it off
+    /// in a test, nor on in the app. Every call of the real Keychain refuses in the test process: a test
+    /// that reaches it through a default argument (`KeychainStore.shared`) fails at once instead of
+    /// reading, writing or deleting the user's real summary key, or waiting on a Keychain prompt.
+    static let isTestProcess: Bool = {
+        let symbol = "parley_test_home_guard_passed"
+        if dlsym(UnsafeMutableRawPointer(bitPattern: -2), symbol) != nil { return true }  // RTLD_DEFAULT
+        // A bundle loaded with RTLD_LOCAL is not searched above: look in each loaded image.
+        for index in 0..<_dyld_image_count() {
+            guard let name = _dyld_get_image_name(index),
+                  let handle = dlopen(name, RTLD_NOLOAD | RTLD_LAZY) else { continue }
+            defer { dlclose(handle) }
+            if dlsym(handle, symbol) != nil { return true }
+        }
+        return false
+    }()
+
+    private static func refuseInTestProcess() throws {
+        if isTestProcess { throw KeychainError.refusedInTestProcess }
+    }
+
     public init() {}
 
     public func set(_ value: String, service: String, account: String) throws {
+        try Self.refuseInTestProcess()
         let data = Data(value.utf8)
         let query = Self.query(service: service, account: account)
 
@@ -64,6 +91,7 @@ public final class KeychainStore: KeychainStoring, @unchecked Sendable {
     }
 
     public func get(service: String, account: String) throws -> String? {
+        try Self.refuseInTestProcess()
         var query = Self.query(service: service, account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -84,6 +112,7 @@ public final class KeychainStore: KeychainStoring, @unchecked Sendable {
     }
 
     public func delete(service: String, account: String) throws {
+        try Self.refuseInTestProcess()
         let status = SecItemDelete(Self.query(service: service, account: account) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unexpectedStatus(status)
