@@ -91,32 +91,44 @@ import Testing
         )
     }
 
-    /// Guards the specific misconfiguration that caused the collapse, so nobody reintroduces it
-    /// on the theory that overlap should be included on mixed mono streams.
+    /// The misconfiguration that caused the collapse, at the cut where this file used to show it.
+    ///
+    /// FluidAudio 0.16 (#802) fixed an inverted clustering threshold: the stock 0.6 used to cut the
+    /// dendrogram at an effective 0.894. Up to FluidAudio 0.18.3 this file showed the collapse only at
+    /// that old cut: excludeOverlap=false -> 1 speaker, true -> 4 (0.17.7 and 0.18.3).
+    ///
+    /// FluidAudio 0.18.7 no longer collapses here. VBx applied the PLDA `sqrt(phi)` scale twice
+    /// (its #1251: `PldaRho` already returns the scaled features), it now trains the clusters only on
+    /// embeddings with at least 20% clean speech (#1252), and AHC cuts on each subtree's largest merge
+    /// distance (#1224). Measured 2026-12-16 on 0.18.7: 4 vs 4 speakers at every cut from 0.6 to 1.0,
+    /// and 1 vs 1 from 1.1 to 1.4, so no cut on this file tells the two settings apart any more. At
+    /// Parley's default cut (0.6) the output did not change at all with the bump (identical segments).
+    ///
+    /// So this test now pins the fixed clustering: at the legacy cut both settings find the four
+    /// people. If excludeOverlap=false collapses here again, FluidAudio's VBx scaling regressed. That
+    /// excludeOverlap stays TRUE by default is guarded without models by `DiarizationDefaultsTests`.
+    /// Run at FluidAudio 0.18.3 it is RED: excludeOverlap=false gives 1 speaker.
     @Test(.enabled(if: DiarizationRegressionTests.canRun))
-    func includingOverlapInEmbeddingsCollapsesSpeakers() async throws {
+    func overlapBlendedEmbeddingsNoLongerCollapseAtTheLegacyCut() async throws {
         let fixture = try #require(Self.amiFixture, "AMI fixture missing — run scripts/fetch-diarization-fixtures.sh")
         guard try await TestModels.ensureDiarization() else { return }
 
-        // FluidAudio 0.16 (#802) fixed an inverted clustering threshold: the stock 0.6 used to cut
-        // the dendrogram at an effective 0.894 and now cuts at 0.6. At 0.6 the blended overlap
-        // embeddings still separate on this file (4 vs 4), so the failure mode only shows at the
-        // old effective cut. Measured on 0.17.7: thr 0.6-0.8 -> 4/4; thr 0.894 -> 4 (exclude) vs 1.
         let legacyCut = 0.894
-        let broken = FluidAudioDiarizer(clusteringThreshold: legacyCut, excludeOverlap: false)
-        let brokenResult = try await broken.diarize(audioPath: fixture, numSpeakers: nil)
-        let brokenCount = Set(brokenResult.segments.map(\.speaker)).count
+        let blended = FluidAudioDiarizer(clusteringThreshold: legacyCut, excludeOverlap: false)
+        let blendedResult = try await blended.diarize(audioPath: fixture, numSpeakers: nil)
+        let blendedCount = Set(blendedResult.segments.map(\.speaker)).count
 
         let correct = FluidAudioDiarizer(clusteringThreshold: legacyCut, excludeOverlap: true)
         let correctResult = try await correct.diarize(audioPath: fixture, numSpeakers: nil)
         let correctCount = Set(correctResult.segments.map(\.speaker)).count
 
-        // Documents the failure mode rather than merely asserting the fix: including overlap
-        // strictly loses speakers, because each embedding becomes a blend of the voices present.
+        #expect(correctCount >= 3, "excludeOverlap=true at the legacy cut found \(correctCount) speakers in a 4-speaker meeting")
         #expect(
-            correctCount > brokenCount,
-            "excludeOverlap=true should recover speakers that excludeOverlap=false merges (got \(correctCount) vs \(brokenCount))"
+            blendedCount >= 3,
+            "excludeOverlap=false collapsed to \(blendedCount) speaker(s) at the legacy cut again: FluidAudio's VBx scaling (its #1251) regressed"
         )
+        // Never more people with overlap blended in than without it.
+        #expect(correctCount >= blendedCount, "excludeOverlap=true \(correctCount) vs false \(blendedCount)")
     }
 
     /// #341: a re-detect clusters the analysis it kept instead of diarizing again. That is only

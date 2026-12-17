@@ -1785,6 +1785,21 @@ Chrome…). Watch `config.json` (`cat "$HOME/Library/Application Support/Parley/
       config.json, relaunch. PASS: nothing is ignored, Settings lists no app, the app launches normally,
       and after a Save the unknown id is still in the file.
 
+## FluidAudio 0.18.7 (gotcha 108) — added 2026-12-16
+
+- [ ] **FA-01 No download after the update.** Install over a 0.18.3 build with models cached. PASS: no
+      Setup window at launch, `ls -la ~/Library/Application\ Support/FluidAudio/Models/*/` dates
+      unchanged after a recording, and the diarizer's `.fluidaudio-revision` still reads `df2625ac…`.
+- [ ] **FA-02 A real call, both sides.** Record a 10+ minute call (a chunk duration short enough for
+      two or more chunks) with two or more remote speakers. PASS: compare the words at each chunk's
+      start and end against the audio (`.m4a`) — none dropped or doubled at a chunk boundary — and
+      the remote speakers are separated as usual. Note the "FluidAudio complete: … in Ns" line per
+      chunk: ASR alone took about half again as long with the new resampler (measured under load on
+      an M5 Pro); clearly more is a finding, above all on the M1 Air.
+- [ ] **FA-03 Re-detect.** On that recording, Re-detect "Other side" at its count, then one more.
+      PASS: both re-detects finish (no "prepared with different settings" error) and the second is
+      the fast clustering-only pass.
+
 ## Transcribe an existing file (import) — added 2026-12-16
 
 Use synthetic media only: `say -o /tmp/import-test.aiff "This is a test of importing a file into Parley."`, and a
