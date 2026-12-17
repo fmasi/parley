@@ -267,6 +267,20 @@ A measurement, not a detector: it changes nothing about the recording. Each tap 
 
 ---
 
+## Imported files
+
+"Transcribe a File…" (`RecordingCoordinator+Import.swift`, `ImportPlan.swift`). None is a config key.
+
+| Parameter | Location | Value | Description |
+|-----------|----------|-------|-------------|
+| Longest import | `ImportLimits.maxImportHours` | `3` h | A longer file is refused before any work starts, with a message naming the limit; a file whose length is not known up front is stopped at the limit during its decode (`tooLong`). An import runs through the pipeline as one run and its memory grows with the file (about 1 GB per hour of audio); a chunked import would lift the limit. A WAV that holds less (a stream above 48 kHz) lowers it further (`ImportLimits.maxSeconds`). |
+| Disk needed | `ImportLimits.bytesNeeded` | streams (16-bit mono) + 256 kbit/s archive + `DiskSpaceCheck.headroomBytes` | Less free space where recordings are kept refuses the import before it writes anything (`notEnoughSpace`). |
+| Probe bound | `RecordingCoordinator.importProbeBound` | `30` s | Reading the file's tracks and length; past it the file is said not to answer (`notAnswering`). |
+| Stall bound | `RecordingCoordinator.importStallBound` | `30` s of awake time | The decode with no buffer for this long is abandoned as not answering, and its work files removed. |
+| Stop bound | `RecordingCoordinator.importStopBound` | `3` s | How long a Record, a Quit or an outside quit waits for a stopped import to clean up before going on. |
+
+---
+
 ## Speaker Reconciliation
 
 Speaker reconciliation is performed by `SpeakerReconciler` in `TranscriberCore/SpeakerReconciler.swift`. The cosine similarity threshold is **hardcoded at 0.65** and is not configurable via `config.json`.

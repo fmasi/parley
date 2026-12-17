@@ -15,7 +15,13 @@ public final class WavFileWriter {
     /// rotation's swapWriters) can't write to a closed descriptor and SIGABRT the helper.
     private var finalized = false
     // WAV format uses 32-bit size fields; max data payload is ~4.29 GB.
-    private static let maxDataBytes: UInt32 = UInt32.max - 36
+    static let maxDataBytes: UInt32 = UInt32.max - 36
+    /// The payload this writer accepts before it clamps (`maxDataBytes`). Internal: the tests lower it, so the clamp is
+    /// reached without writing 4 GB.
+    var dataCapacityBytes: UInt32 = WavFileWriter.maxDataBytes
+    /// The sample bytes written so far (the header excluded): what reached the file, not what was appended — a write
+    /// that failed or was clamped is not counted.
+    public var bytesWritten: Int { Int(dataByteCount) }
     private var lastSyncTime: ContinuousClock.Instant = .now
     /// How often an append also rewrites the header and `fsync`s. Internal: the tests shorten it.
     var syncInterval: Duration = .milliseconds(500)
@@ -138,14 +144,14 @@ public final class WavFileWriter {
 
     /// Returns data clamped to remaining WAV capacity, or nil if full.
     private func clampedData(_ bytes: Data) -> Data? {
-        guard dataByteCount < Self.maxDataBytes else {
+        guard dataByteCount < dataCapacityBytes else {
             if !overflowWarned {
                 Logger.audio.warning("WAV 4 GB limit reached, dropping samples: \(self.path, privacy: .sensitive)")
                 overflowWarned = true
             }
             return nil
         }
-        let remaining = Self.maxDataBytes - dataByteCount
+        let remaining = dataCapacityBytes - dataByteCount
         if bytes.count > remaining {
             if !overflowWarned {
                 Logger.audio.warning("WAV 4 GB limit reached, truncating final write: \(self.path, privacy: .sensitive)")

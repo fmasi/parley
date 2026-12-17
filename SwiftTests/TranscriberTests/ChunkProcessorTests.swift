@@ -609,6 +609,28 @@ struct ChunkProcessorTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty, "no scratch audio is left behind")
     }
 
+    /// Crash recovery of a chunk whose only copy is a damaged archive: the part read before the damage is transcribed,
+    /// and the loss is recorded — content-affecting, with what was read against the archive's length — never the whole
+    /// chunk dropped for a bad stretch in it.
+    @Test func aDamagedArchiveOnlyChunkKeepsItsReadablePartAndSaysWhatIsMissing() async throws {
+        let dir = try makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = dir.appendingPathComponent("meeting-0.m4a")
+        try ImportFixtures.writeDamagedArchive(at: archive)
+        let scratch = try makeTempDir(); defer { try? FileManager.default.removeItem(at: scratch) }
+        let processor = processor(dir: dir, scratch: scratch)
+        await processor.processLastChunk(chunk0(in: dir))
+        let chunk = try #require(await processor.getSessionState().chunks.first)
+        #expect(!chunk.segments.isEmpty && chunk.segments.allSatisfy { $0.text == "hello" }, "the readable part is transcribed (both sides)")
+        #expect(chunk.issues.contains(ChunkIssue(code: .transcribedFromArchive, track: nil, count: nil)))
+        let truncated = try #require(chunk.issues.first { $0.code == .archiveTruncated })
+        let seconds = try #require(truncated.count)
+        #expect(seconds > 10 && seconds < 50, "\(truncated)")
+        #expect(truncated.detail?.hasSuffix(" of 60.0 s readable") == true, "\(truncated)")
+        #expect(truncated.affectsContent)
+        #expect(FileManager.default.fileExists(atPath: archive.path), "the only copy is kept")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+    }
+
     // MARK: - R2b item 11
 
     /// C-M4: a chunk with no mic WAV became remote-only with nothing said. It is recorded — as

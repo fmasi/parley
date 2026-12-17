@@ -182,9 +182,10 @@ extension RecordingCoordinator {
     /// Every Quit Parley offers goes through here (L10 review 58) — the menu's, and the setup panel's, which
     /// can be up during a Flow A re-attach or a resume: with a coordinator, it asks and stops first
     /// (`prepareForQuit`); without one nothing can be recording.
-    public static func quitGate(_ coordinator: RecordingCoordinator?, confirm: () async -> Bool) async -> Bool {
+    public static func quitGate(_ coordinator: RecordingCoordinator?, confirm: () async -> Bool,
+                                confirmImport: () async -> Bool = { true }) async -> Bool {
         guard let coordinator else { return true }
-        return await coordinator.prepareForQuit(confirm: confirm)
+        return await coordinator.prepareForQuit(confirm: confirm, confirmImport: confirmImport)
     }
 
     /// Quit. Idle → true. While recording, or while a start is in flight → `confirm()`: true → the start is
@@ -197,10 +198,19 @@ extension RecordingCoordinator {
     /// review 111). The relaunch probing a previous recording is not a start the user made: nothing is asked or stopped
     /// then, and the next launch probes again (L review 138) — until its ping answers that a capture IS running (Flow A):
     /// from then on that capture is a recording, asked about and stopped (L review 170).
-    public func prepareForQuit(confirm: () async -> Bool) async -> Bool {
+    ///
+    /// An import ("Transcribe a File…") is stopped too: alone, after `confirmImport()` (false → Parley stays); beside a
+    /// recording, with it — only once `confirm()` agreed (false keeps both). One still preparing its audio removes its files within `importStopBound`; one transcribing
+    /// cannot be interrupted, ends with the process, and the next launch removes its files (`sweepImportLeftAtLaunch`).
+    public func prepareForQuit(confirm: () async -> Bool, confirmImport: () async -> Bool = { true }) async -> Bool {
         exitFlushTimedOut = false   // each exit attempt says its own flush (L review 244)
         let alreadyStopping = stopInFlight || stopRequestedDuringRecovery
-        guard appState.isRecording || userStartInFlight || alreadyStopping || relaunchFoundCapture else {
+        let recordingToStop = appState.isRecording || userStartInFlight || alreadyStopping || relaunchFoundCapture
+        if importJob != nil, !recordingToStop {
+            guard await confirmImport() else { return false }
+            await stopImportForExit()
+        }
+        guard recordingToStop else {
             await markExitDuringFinalize(by: SuspendingClock.now + exitMarkBound)
             await decideLaunchAgentKeep(by: SuspendingClock.now + exitMarkBound)   // an idle Quit too (L review 257)
             return true
@@ -208,6 +218,7 @@ extension RecordingCoordinator {
         if !alreadyStopping {
             guard await confirm() else { return false }
         }
+        await stopImportForExit()
         isQuitting = true
         quitLeftAHeldSession = false
         defer { isQuitting = false }
@@ -275,6 +286,15 @@ extension RecordingCoordinator {
     func prepareTermination(bound: Duration) async {
         let deadline = SuspendingClock.now + bound
         exitFlushTimedOut = false   // each exit attempt says its own flush (L review 244)
+        // An import is stopped within the bound (its files removed while it prepares); one transcribing ends with the
+        // process, and the next launch sweeps its files.
+        if let job = importJob {
+            job.token.cancel()
+            _ = try? await withDeadline(seconds: Self.seconds(until: deadline), label: "termination: import") {
+                await self.stopImport(job)
+            }
+            guard appState.isRecording || isStartInFlight || stopInFlight || recoveryInFlight else { return }
+        }
         guard hasWorkInFlight else { return }
         Logger.state.info("Parley is being terminated with work in flight — stopping the helper, the finalize is left to the next launch")
         // A crash restart in flight keeps the user's stop across its sentinel rewrite.

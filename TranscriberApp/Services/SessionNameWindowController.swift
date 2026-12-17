@@ -24,6 +24,8 @@ final class SessionNameWindowController {
     /// crash-protection hand-over must not exit in that gap (L round 5).
     private var preparingRequest: UUID?
     var isPreparing: Bool { preparingRequest != nil }
+    /// The dialog is up (or about to be): a Record is being named, so "Transcribe a File…" waits (`isNamingRecording`).
+    var isShowing: Bool { isPreparing || panel?.isVisible == true }
 
     func show(
         lastMicrophoneDeviceId: String?,

@@ -412,7 +412,8 @@ extension RecordingCoordinator {
     ///   still being settled, and which one it is is not always known;
     /// - this session is the one being recorded (its key, or no key known);
     /// - its chunks are still being processed behind a Stop that stopped waiting (#226);
-    /// - its auto-summary is running (`TranscriptsInUse`).
+    /// - its auto-summary is running (`TranscriptsInUse`);
+    /// - an import is writing it (one finishing in the background behind a recording).
     /// Session state in its folder is checked by `SessionRenamer.rename` itself, under the transcript's lock.
     public func isSessionInFlight(transcript: URL, inUse: TranscriptsInUse = .shared) -> Bool {
         // Lexical, every path (#29 review): a URL made without `isDirectory` looks on disk whether it is a directory, and
@@ -427,6 +428,8 @@ extension RecordingCoordinator {
         case .recording: if currentSessionKey == nil || same(currentSessionKey) { return true }
         }
         if chunksStillProcessing.contains(where: same) { return true }
+        // An import finishing in the background behind a recording: its phase is the recording's.
+        if isImportWriting(transcript: transcript) { return true }
         return inUse.contains(transcript)
     }
 

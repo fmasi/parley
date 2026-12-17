@@ -15,7 +15,8 @@ import os
 func quitParley() {
     Task {
         guard await RecordingCoordinator.quitGate(TranscriberApp.busyCoordinator,
-                                                  confirm: { MenuView.confirmQuitWhileRecording() }) else { return }
+                                                  confirm: { MenuView.confirmQuitWhileRecording() },
+                                                  confirmImport: { MenuView.confirmQuitWhileImporting() }) else { return }
         terminateAfterUninstallingLaunchAgent()
     }
 }
@@ -175,6 +176,17 @@ struct MenuView: View {
                     ) { RenameWindowController.shared.openPastRecording($0) }
                 }
 
+                // An existing audio or video file, transcribed as a recording (import). Only from idle; the reason otherwise.
+                MenuActionRow(
+                    icon: "waveform.badge.plus",
+                    title: "Transcribe a File…",
+                    subtitle: coordinator.importBlockedReason,
+                    isDisabled: coordinator.importBlockedReason != nil
+                ) {
+                    dismissPanel()
+                    ImportFileController.chooseAndImport(coordinator: coordinator)
+                }
+
                 SettingsLink {
                     MenuRowLabel(icon: "gearshape", title: "Settings…")
                 } preAction: {
@@ -208,6 +220,13 @@ struct MenuView: View {
         }
         .padding(12)
         .frame(width: 320)
+        // A file dropped on the panel is transcribed as "Transcribe a File…" would: one file, only from idle.
+        .dropDestination(for: URL.self) { urls, _ in
+            guard urls.count == 1, let url = urls.first, url.isFileURL, coordinator.importBlockedReason == nil else { return false }
+            dismissPanel()
+            ImportFileController.importFile(url, coordinator: coordinator)
+            return true
+        }
         // Re-check on every panel open so the warning tracks System Settings changes
         // made mid-session (#150). Notifications only — the full checkAll() would also
         // hit screen-recording/calendar APIs on every open for no benefit here.
@@ -398,7 +417,7 @@ struct MenuView: View {
             // Starting opens the session-name panel — close this one first so
             // they don't stack. Stopping keeps the panel up: the header flips
             // to "Transcribing…" as live feedback.
-            if appState.isIdle { dismissPanel() }
+            if appState.isIdle || coordinator.isImporting { dismissPanel() }
             Task { await toggleRecording() }
         } label: {
             HStack(spacing: 6) {
@@ -413,14 +432,15 @@ struct MenuView: View {
         .controlSize(.large)
         .tint(.red)
         // A start in flight (the phase is still `.idle` while the helper starts) must not offer a second Start.
-        .disabled(appState.isTranscribing || coordinator.isStartInFlight)
+        // An import is no obstacle: a start stops it (the coordinator says so).
+        .disabled((appState.isTranscribing && !coordinator.isImporting) || coordinator.isStartInFlight)
     }
 
     private var recordButtonTitle: String {
         switch appState.phase {
         case .idle: return "Start Recording"
         case .recording: return "Stop Recording"
-        case .transcribing: return "Transcribing…"
+        case .transcribing: return coordinator.isImporting ? "Start Recording" : "Transcribing…"
         }
     }
 
@@ -455,6 +475,17 @@ struct MenuView: View {
     }
 
     /// Quit while recording: stop it first, or stay.
+    /// Quit while a file is being transcribed: stop it (the file itself is untouched), or stay.
+    static func confirmQuitWhileImporting() -> Bool {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Stop transcribing the file and quit?"
+        alert.informativeText = "The file itself is untouched; transcribe it again after Parley restarts."
+        alert.addButton(withTitle: "Stop and Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     static func confirmQuitWhileRecording() -> Bool {
         NSApp.activate()
         let alert = NSAlert()
@@ -468,7 +499,7 @@ struct MenuView: View {
     private func toggleRecording() async {
         if appState.isRecording {
             await coordinator.stopRecording()
-        } else if appState.isIdle {
+        } else if appState.isIdle || coordinator.isImporting {
             await launcher.promptAndStart()
         }
     }
