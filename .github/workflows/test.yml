@@ -62,9 +62,14 @@ jobs:
     # nothing.
     #
     # Those figures are from macos-15. The last runs there took ~12 minutes (166s build, 425s
-    # tests on 2026-10-02), still well inside the bound; it is left as it was for macos-26 and
-    # should be re-measured there, not shortened on a guess.
-    timeout-minutes: 30
+    # tests on 2026-10-02).
+    #
+    # Re-measured on macos-26 on 2026-12-18, with the suite at ~4,400 tests: main's job took
+    # 29 minutes (#395), and #396's serial suite passed in 1283s (~21 min) but the job was cut
+    # off at 30 minutes in the release-tooling step that follows, twice. So the bound now fired
+    # on a healthy run. 45 minutes (the same as `red-first`) is ~1.5x the measured job; raised
+    # with the owner's OK. It still bounds a hang far below GitHub's 6-hour default.
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
