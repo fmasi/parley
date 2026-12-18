@@ -379,8 +379,15 @@ import Testing
     }
 
     @Test func aLineWithoutASourceIsOnTheRemoteChannelAndAnUnknownSourceIsIgnored() {
-        let segments = (0..<5).map { Self.line("Speaker 1", nil, Double($0) * 10, Double($0) * 10 + 8) }
-            + (0..<5).map { Self.line("Speaker 2", "elsewhere", 100 + Double($0) * 10, 108 + Double($0) * 10) }
+        // Two statements, not one: a single `map + map` expression times out CI's type checker (Swift 6.3).
+        var segments: [[String: Any]] = (0..<5).map { (i: Int) -> [String: Any] in
+            let start = Double(i) * 10
+            return Self.line("Speaker 1", nil, start, start + 8)
+        }
+        segments += (0..<5).map { (i: Int) -> [String: Any] in
+            let start = 100 + Double(i) * 10
+            return Self.line("Speaker 2", "elsewhere", start, start + 8)
+        }
         let plan = SpeakerPrintExtractor.plan(json: Self.transcript(segments))
         #expect(plan.rows == [SpeakerRow(track: "remote", label: "Speaker 1")])
     }
