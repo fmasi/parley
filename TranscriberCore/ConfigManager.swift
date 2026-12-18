@@ -51,6 +51,12 @@ public final class ConfigManager {
                 "echo_local_lead_margin_seconds \(margin, privacy: .public) is outside \(EchoDeduplicator.localLeadMarginRange.lowerBound, privacy: .public)-\(EchoDeduplicator.localLeadMarginRange.upperBound, privacy: .public) s. Using the \(EchoDeduplicator.defaultLocalLeadMarginSeconds, privacy: .public) s default instead."
             )
         }
+        let speakerMemoryOverridden = SpeakerMemoryPolicy.overriddenKeys(config)
+        if !speakerMemoryOverridden.isEmpty {
+            Logger.config.warning(
+                "\(speakerMemoryOverridden.joined(separator: ", "), privacy: .public): outside what speaker memory allows — clamped (docs/parameters.md, Speaker memory)."
+            )
+        }
         Logger.config.info("Config loaded — format: \(config.outputFormat, privacy: .public), engine: \(config.engine.rawValue, privacy: .public)")
         return config
     }

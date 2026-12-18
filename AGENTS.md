@@ -117,6 +117,23 @@ a release (see `docs/release-checklist.md`).
   paths `.sensitive`, only counts and status `.public`. The summary API key lives in the Keychain
   only. Tests and fixtures use synthetic audio (`say`) or the public AMI corpus, never a real
   recording.
+- **Voice prints (#68).** A voice print is biometric data. It exists only in the encrypted store
+  (`VoiceprintStore`) and in process memory: never in a transcript, a `.diag` file, a log line, a
+  notification, a fixture or a test snapshot. One exception: while a recording is processed,
+  `session.json` holds per-chunk speaker vectors for matching voices across chunks. They are keyed
+  by chunk-local labels only, never a name or person id, nothing builds or matches a print from
+  them, and they are deleted when the session finalizes (a session that never finalizes keeps them
+  until recovery finishes it). Unnamed prints expire after `speaker_memory_pending_days` (30 by
+  default). The speaker-memory files are
+  `SpeakerMemoryTypes.swift`, `SpeakerMemoryPolicy.swift`, `SpeakerMatcher.swift`,
+  `VoiceprintStore.swift`, `SpeakerPrintExtractor.swift`, `SpeakerChunkPrints.swift`,
+  `SpeakerMemoryBackfill.swift` and, when they land,
+  `SpeakerRecognizer.swift`, `SpeakerEnrolment.swift` and `SpeakerMemoryNotice.swift`; none of them
+  has network code. Their logs follow the rule above: names `.private`, only counts and status
+  (a tier is a status) `.public`, with one addition: a score may be `.public` only with no name and
+  no person id beside it. With `speaker_memory` off nothing is recognised or learned; the store is
+  opened only by Settings → Voices and by the launch sweep that deletes unnamed prints past their
+  `speaker_memory_pending_days` (it only deletes: it never reads a print to match or learn).
 - **Data.** Transcripts are never deleted. `StorageManager` deletes only the oldest `.m4a`
   archives, within the configured quota, and never an archive of a session that still has a
   session file in its folder (`session.json`, `session-*.json`): for its chunks that is the only copy.

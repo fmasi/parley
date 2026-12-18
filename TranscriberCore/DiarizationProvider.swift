@@ -77,11 +77,16 @@ public struct PreparedSpeakerAnalysis: Sendable {
     public let sampleCount: Int
     /// The speaker embeddings it holds.
     public let embeddingCount: Int
+    /// The channel's samples the analysis was made from (16 kHz mono), for a later re-detect's voice
+    /// prints (#68): the same array the provider's own value holds, so nothing is held twice. nil when
+    /// the provider did not hand them on.
+    let samples: [Float]?
 
-    public init(payload: any Sendable, sampleCount: Int, embeddingCount: Int) {
+    public init(payload: any Sendable, sampleCount: Int, embeddingCount: Int, samples: [Float]? = nil) {
         self.payload = payload
         self.sampleCount = sampleCount
         self.embeddingCount = embeddingCount
+        self.samples = samples
     }
 }
 

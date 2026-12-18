@@ -94,10 +94,20 @@ import FluidAudio
             computeUnits: config.diarizationComputeUnits
         )
 
+        let speakerMemory = SpeakerMemoryPolicy.resolve(config)
         let resolved: [(String, String)] = [
             ("chunk_duration_minutes", "\(config.validatedChunkDuration)"),
             ("chunk_processing_qos", quoted(String(describing: config.resolvedQos))),
             ("diarization_exclude_overlap", config.resolvedDiarizationExcludeOverlap ? "true" : "false"),
+            // Speaker memory (#68): provisional until the calibration report; nothing is recognised before it.
+            ("speaker_memory_apply", quoted(config.resolvedSpeakerMemoryApply.rawValue)),
+            ("speaker_memory_auto_min_recordings", "\(speakerMemory.autoMinRecordings)"),
+            ("speaker_memory_auto_threshold", "\(speakerMemory.auto)"),
+            ("speaker_memory_can_recognise", speakerMemory.canRecognise ? "true" : "false"),
+            ("speaker_memory_consistency", "\(speakerMemory.consistency)"),
+            ("speaker_memory_margin", "\(speakerMemory.margin)"),
+            ("speaker_memory_pending_days", "\(SpeakerMemoryPolicy.pendingDays(config))"),
+            ("speaker_memory_suggest_threshold", "\(speakerMemory.suggest)"),
         ]
 
         let sections: [(String, String)] = [

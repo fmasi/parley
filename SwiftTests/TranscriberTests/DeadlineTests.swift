@@ -117,6 +117,68 @@ private final class Cell<T>: @unchecked Sendable {
 
 /// L9 review 51: the XPC client's bounded call — the reply, the XPC error handler and the deadline race
 /// through `ResumeOnce` — in Core, where it is tested.
+/// A deadline whose body stops when nobody waits for it any more (#68 review): the body's task is
+/// cancelled at the deadline and when the caller is cancelled.
+@Suite struct CancellingDeadlineTests {
+    @Test func aFastBodyReturnsItsValueAndAThrowingOneItsError() async throws {
+        #expect(try await withCancellingDeadline(seconds: 1, label: "fast") { 42 } == 42)
+        struct Boom: Error {}
+        await #expect(throws: Boom.self) {
+            try await withCancellingDeadline(seconds: 1, label: "throws") { throw Boom() }
+        }
+    }
+
+    @Test func aBodyPastItsDeadlineIsCancelled() async throws {
+        let sawCancel = Cell(false)
+        await #expect(throws: DeadlineError.timedOut("slow")) {
+            try await withCancellingDeadline(seconds: 0.05, label: "slow") {
+                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                sawCancel.value = true
+                return 1
+            }
+        }
+        for _ in 0..<200 where !sawCancel.value { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(sawCancel.value, "the body went on after its deadline, with nobody waiting")
+    }
+
+    @Test func aCallerAlreadyCancelledCancelsTheBodyAtOnce() async throws {
+        let clock = ContinuousClock(), before = clock.now
+        let call = Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return (try? await withCancellingDeadline(seconds: 30, label: "long") { () -> Bool in
+                for _ in 0..<1_000 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                return Task.isCancelled
+            }) ?? false
+        }
+        #expect(await call.value, "the body never saw the cancel")
+        #expect(clock.now - before < .seconds(4))
+    }
+
+    @Test func aFinishedBodyCancelsItsDeadline() async throws {
+        let clock = ManualTestClock()
+        #expect(try await withCancellingDeadline(seconds: 10, label: "fast", clock: clock) { 7 } == 7)
+        var waited = 0
+        while clock.pendingSleeps > 0, waited < 200 { try await Task.sleep(nanoseconds: 5_000_000); waited += 1 }
+        #expect(clock.pendingSleeps == 0)
+    }
+
+    @Test func aCancelledCallerCancelsTheBody() async throws {
+        let started = Cell(false)
+        let call = Task {
+            try await withCancellingDeadline(seconds: 30, label: "long") { () -> Int in
+                started.value = true
+                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                throw CancellationError()
+            }
+        }
+        for _ in 0..<200 where !started.value { try await Task.sleep(for: .milliseconds(5)) }
+        let clock = ContinuousClock(), before = clock.now
+        call.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await call.value }
+        #expect(clock.now - before < .seconds(5), "it waited for the deadline")
+    }
+}
+
 @Suite struct BoundedReplyTests {
     private struct HandlerError: Error, Equatable {}
 

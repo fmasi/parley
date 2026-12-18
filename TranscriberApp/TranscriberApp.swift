@@ -258,6 +258,15 @@ struct TranscriberApp: App {
             await c.recoverAtLaunch()
         }
 
+        // Speaker memory (#68): the prints of speakers nobody named leave the store once past their days
+        // (`speaker_memory_pending_days`), whatever `speaker_memory` says now — an unnamed voice must not
+        // outlive its days because the feature was turned off. Deletion only; with no store file nothing
+        // is opened. Off the main actor, bounded (10 s), after the CLI check and the single-instance guard.
+        let launchConfig = ConfigManager.shared.config
+        Task.detached(priority: .utility) {
+            await VoiceprintStore.dropExpiredAtLaunch(config: launchConfig)
+        }
+
         Task.detached(priority: .background) {
             let cacheRoot = AsrModels.defaultCacheDirectory()
             let result = await ModelManifestService.shared.verify(

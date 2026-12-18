@@ -324,6 +324,45 @@ The Meetings window (#152), also constants:
 | Build progress | `LibraryModel.buildingRefresh` | `1` s | Only while an index pass is running and the index is building (or not created yet), the window is open and Parley is idle: how often the window reads the index's progress again. The poll ends with the pass, however it ended. Nothing runs otherwise. |
 | Detail deadline | `MeetingDetailReader.deadlineSeconds` | `10` s | Bound on reading one transcript and its summary, on looking at the recordings folder, and on the audio lengths a playback needs. Past it the window says the folder is not answering. |
 
+## Speaker memory (#68)
+
+Recognising people the user has named before, from an encrypted voice print of each (docs/specs/speaker-memory.md). **PRs A and B so far:** the store, the matcher, the print extractor and these keys exist; nothing in the app calls them yet, and no UI shows it. Every threshold is **provisional** until `SpeakerMemoryPolicy.calibration` is set; until then the matcher cannot return "recognised" at all, only suggestions. The calibration has been measured (docs/benchmarks/2026-12-speaker-memory-calibration.md: recognise `0.68`, suggest `0.48`, one recording) and is **not pinned**, because two of the spec's gates are not met: the consistency value did not tell a two-voice row from a one-voice row, and scores from the pipeline's own rows agreed with the clean-row scores within 0.02 in 25 of 100 trials. The report leaves both to the owner.
+
+| Parameter | Config Key | Default | Description |
+|-----------|-----------|---------|-------------|
+| Speaker memory | `speaker_memory` | `"off"` | `"on"` keeps a voice print of each person the user names and checks later recordings against them. An unknown value reads as `"off"`. Opt-in: the rename dialog asks once (a later PR). |
+| When to apply | `speaker_memory_apply` | `"on_save"` | `"on_save"`: recognised names are pre-filled in the rename dialog and written only when the user saves. `"at_finish"` is reserved for a later PR (naming at the end of a recording): read and written back, ignored until then. An unknown value reads as `"on_save"`. |
+| Recognise threshold | `speaker_memory_auto_threshold` | calibrated (provisional `0.70`) | Cosine between a row's print and the mean of a person's prints at or above which the row can be recognised (every rule of spec §3 must also hold). Never more than `0.05` below the calibrated value; a lower value is clamped. |
+| Suggest threshold | `speaker_memory_suggest_threshold` | calibrated (provisional `0.50`) | Score at or above which a person is offered as "Sounds like:". Clamped to `0.30` … the recognise threshold. |
+| Margin | `speaker_memory_margin` | `0.10` | The best person must beat the runner-up by this to be recognised; the runner-up counts people the row cannot be offered (Me on the remote channel, someone heard on the remote channel on the mic). Clamped to `0.10`–1. |
+| Days an unnamed voice print is kept | `speaker_memory_pending_days` | `30` | With speaker memory on, a recording's voice prints are made while it is processed and kept in the encrypted store, unnamed, until the user names their speakers. An unnamed print older than this many days is dropped: never read again, and removed from the file at the next change and at every launch — also with speaker memory off. Clamped to `1` … `365`; at most 2,000 unnamed prints are kept, the oldest dropped first. No Settings control. |
+| Recordings before recognising | `speaker_memory_auto_min_recordings` | calibrated (provisional `1`) | Confirmed recordings a person needs before being recognised rather than suggested. Never below the calibrated value. |
+
+A non-finite override is ignored. A key whose value was clamped or ignored is logged once when the config is read.
+
+Fixed constants (`SpeakerMemoryPolicy`, not config keys):
+
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| `provisionalConsistency` | `0.50` | A print whose span vectors average a lower cosine to it is never learned, never recognised. Measured: no clean print and no two-voice row falls under it (clean prints start at 0.63, two-voice rows at 0.53), so today it refuses nothing. |
+| `minimumSecondsToSuggest` / `…ToRecognise` / `…ToLearn` | `10` / `20` / `20` s | Clean speech a row needs to be suggested, recognised, or learned. |
+| `maxPrintsPerPerson` | `8` | Past it, the oldest print of the new print's channel goes, never a channel's last. A print from a new model identity replaces the old model's prints. |
+| `maxPeople` | `500` | A new person past it is refused and reported; nobody is dropped. |
+| `maxSuggestions` | `3` | Name buttons per "Sounds like:" row. |
+
+How a print is made (`SpeakerPrintExtractor`, recipe 1; not config keys). A change to any of these is a new recipe (`recipeVersion`), and prints of another recipe are never compared:
+
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| `minimumLineSeconds` | `2.0` s | A transcript line shorter than this gives no audio to a print. |
+| `edgeTrimSeconds` | `0.15` s | Cut from each end of a line: a boundary is where the neighbouring voice is. |
+| `maximumSeconds` | `60` s | Speech a print is pooled from, at most: the row's lines, longest first. A line another speaker of the same channel talks over (by more than 0.3 s) is never taken, even when that leaves the print short or leaves none. |
+| `maximumSpanSeconds` | `10` s | The longest stretch embedded as one vector; a longer line is cut into equal pieces. A print from a single span has `consistency` 0 and is never learned. |
+
+Only unflagged lines count, a mic line only where it overlaps no unflagged line of the other side, and never an echo voice or an "Unknown" row. Under 10 s of such speech: no print (`too_little_speech`). The embedding model is the offline diarizer's (WeSpeaker, 256 numbers per span), identified by its pinned revision and the SHA-256 of its two model folders; no extra download.
+
+The store is `~/Library/Application Support/Parley/voices/voiceprints.bin` (`voiceprints.debug.bin` in a debug build): AES-GCM, key in the Keychain (service `eu.fmasi.parley.voiceprints`, `.debug` appended in a debug build), mode 0600 in a 0700 folder excluded from backups, changed under an `flock` on `.voiceprints.bin.lock`. A voice print is never written anywhere else.
+
 ---
 
 ## Token Ratio Cache

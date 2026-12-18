@@ -224,6 +224,21 @@ One consequence: a mic stream whose echo cluster is now kept has two clusters, s
 - `TranscriberCore/EchoDeduplicator.swift` — `deduplicate(segments:localSpeakerDatabase:remoteSpeakerDatabase:...)`
 - `TranscriberCore/FarEndLift.swift` — `FarEndLift.measure(micURL:systemURL:)`: both WAVs at 16 kHz a 4 s block at a time, RMS per 100 ms frame, `EchoReduction.farEndLift` (#374)
 
+### Stage 7a — Voice prints (optional, #68)
+
+Only with `speaker_memory` on, and only when the diarizer can embed (FluidAudio). After the echo check,
+`SpeakerPrintExtractor.embedChunk` embeds each speaker row of the chunk from the file its diarizer just
+read — the system WAV, and the echo-cancelled copy of the mic when Stage 3a ran — taking unflagged lines
+of at least 2 s that no other speaker talks over (mic lines only where the far end is silent), at most
+60 s per row, one embedding call per row and no diarization pass. Echo lines and clusters judged echo
+give nothing. The spans stay in memory (`SpeakerChunkPrints`); they are never in `session.json`.
+At Stage 9, finalize pools them per speaker under the transcript's labels, stamps
+`metadata.speaker_recognition.ref` (a random id) and, once the transcript is written, keeps the prints
+unnamed in the encrypted store for `speaker_memory_pending_days` (those past their days leave the file at
+every launch, whatever the setting). A re-detect drops its channel's prints before it writes the transcript;
+when it cannot (speaker memory off, the store not answering) it marks the channel in
+`speaker_recognition.stale_tracks` and nothing reads those prints. Details: docs/specs/speaker-memory.md §4.9.
+
 ### Stage 8 — Audio Archival
 
 **What it does:** Combines the two mono WAV files into a stereo AAC `.m4a` archive (L=mic, R=system) via `AVAssetWriter`. Source WAVs are deleted on success. Reads/writes in fixed 65536-frame blocks (~1 MB memory usage, O(block) not O(file)). WAV is a transient crash-resiliency format only — **every** chunk flushes to `.m4a` in the success path, including single-stream (no-mic) and single-chunk recordings (#59).

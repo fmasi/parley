@@ -13,6 +13,8 @@ final class FakeKeychainStore: KeychainStoring, @unchecked Sendable {
     private(set) var setCallCount = 0
     private(set) var getCallCount = 0
     private(set) var deleteCallCount = 0
+    /// The accessibility the last `set(_:service:account:accessibility:)` asked for.
+    private(set) var lastAccessibility: KeychainAccessibility?
 
     /// When set, `set` throws this instead of storing — simulates a Keychain write failure so
     /// callers (e.g. `ConfigManager`'s migration) can be tested on that path.
@@ -27,6 +29,11 @@ final class FakeKeychainStore: KeychainStoring, @unchecked Sendable {
         setCallCount += 1
         if let setError { throw setError }
         storage[Self.key(service, account)] = value
+    }
+
+    func set(_ value: String, service: String, account: String, accessibility: KeychainAccessibility) throws {
+        try set(value, service: service, account: account)
+        lastAccessibility = accessibility
     }
 
     func get(service: String, account: String) throws -> String? {

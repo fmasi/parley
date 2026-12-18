@@ -82,6 +82,9 @@ public final class TranscriptionRunner {
 
     public private(set) var chunkRotator: ChunkRotator?
     public private(set) var chunkProcessor: ChunkProcessor?
+    /// Where a finished recording's unnamed voice prints go (#68). nil: the store at its default place,
+    /// opened only when `speaker_memory` is on and there is a print to keep. Tests hand in a fake-backed one.
+    var speakerPrintStoreForTesting: VoiceprintStore?
 
     /// Test seam: `setupChunkedPipeline` throws before creating the processor.
     var failSetupForTesting = false
@@ -535,10 +538,13 @@ public final class TranscriptionRunner {
     }
 
     /// Finalize a chunked recording session: reconcile speakers, merge chunks, write transcript.
+    /// - Parameter speakerPrints: the chunk prints of the processor that built `sessionState`, when it is
+    ///   not this runner's own (crash recovery). nil: this runner's processor's.
     public func finalize(
         sessionState: SessionState,
         outputDirectory: URL,
-        config: Config
+        config: Config,
+        speakerPrints: SpeakerChunkPrints? = nil
     ) async throws -> TranscriptionResult {
         if let d = finalizeDelayForTesting { try await Task.sleep(for: d) }
         let startTime = ContinuousClock.now
@@ -757,7 +763,7 @@ public final class TranscriptionRunner {
         // 7. Assemble JSON
         let totalEchoFlagged = sessionState.chunks.reduce(0) { $0 + $1.echoSegmentsFlagged }
         let processingIssues = Self.processingIssueDictionaries(chunks: sortedChunks, sessionIssues: sessionState.issues + finalizeIssues)
-        let json = TranscriptAssembler.assemble(
+        var json = TranscriptAssembler.assemble(
             segments: allSegments,
             audioPaths: audioPaths,
             outputFormat: config.outputFormat,
@@ -784,6 +790,27 @@ public final class TranscriptionRunner {
             writtenAt: Date()
         )
 
+        // 7a. Speaker memory (#68): the prints this recording's chunks gave, pooled per speaker under the
+        // transcript's labels. Only its own (the processor's of THIS session), only its chunks', only
+        // rows the transcript has. The transcript gets a random reference and nothing else of a print;
+        // the prints go to the encrypted store, unnamed, once the record is written (below).
+        var printsToKeep: (ref: UUID, prints: [CandidatePrint])?
+        if config.speakerMemory == .on, let chunkPrints = speakerPrints ?? chunkProcessor?.speakerPrints,
+           chunkPrints.session == SpeakerChunkPrints.key(sessionId: sessionState.sessionId, in: outputDirectory) {
+            let rows = Set(allSegments.map {
+                SpeakerRow(track: $0.source.isEmpty ? SpeakerRow.remoteTrack : $0.source, label: $0.speaker)
+            })
+            let prints = chunkPrints.candidates(mapping: speakerMapping, only: Set(sortedChunks.map(\.index)))
+                .filter { rows.contains($0.row) }
+            if !prints.isEmpty {
+                let ref = UUID()
+                var metadata = json["metadata"] as? [String: Any] ?? [:]
+                metadata[SpeakerMemoryBackfill.recordKey] = [SpeakerMemoryBackfill.refKey: ref.uuidString]
+                json["metadata"] = metadata
+                printsToKeep = (ref, prints)
+            }
+        }
+
         // 7b–10. The record's writes — the transcript, its finalized marker, the format file, the progress file's delete —
         // on the folder's queue, bounded, never on the main actor (L review 185): a share that stops answering mid-write
         // leaves the UI on "Finishing…", responsive. Past the bound nothing is claimed: `FolderNotAnswering`, and the
@@ -799,6 +826,17 @@ public final class TranscriptionRunner {
             throw FolderNotAnswering(duringWrite: true)   // it may land later (L review 228)
         }
         try written.get()
+        // 7a's prints, now that the transcript that refers to them exists. Bounded, and never this
+        // finalize's failure: prints that could not be kept are no prints (the reference then finds none).
+        if let printsToKeep {
+            let store = speakerPrintStoreForTesting ?? VoiceprintStore.atDefaultLocation(for: config)
+            let (ref, prints) = printsToKeep
+            let kept = await VoiceprintStore.onTheWayOut("keeping a recording's prints") {
+                try await store.storePending(prints, of: ref)
+            }
+            Logger.transcription.info(
+                "Speaker prints: \(prints.count, privacy: .public) row(s) of this recording \(kept ? "kept unnamed" : "not kept", privacy: .public)")
+        }
         // 4b's deletes, fire-and-forget on the folder's queue once the record is written (L review 215): a mutation never
         // held under a bounded read, so a slow but healthy share is never called "not answering" for it. The list the look
         // found, never looked at again — the merge may have deleted the archives since (L review 240).

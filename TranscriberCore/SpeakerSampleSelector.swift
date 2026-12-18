@@ -41,8 +41,19 @@ public enum SpeakerSampleSelector {
         allSegments: [Candidate],
         overlapTolerance: TimeInterval = defaultOverlapTolerance
     ) -> [Candidate] {
+        let ranked = partition(speaker: speaker, allSegments: allSegments, overlapTolerance: overlapTolerance)
+        return ranked.clean + ranked.overlapped
+    }
+
+    /// One speaker's segments in `rank`'s two groups, each longest first. A voice print takes the
+    /// clean ones only (#68): a sample of two voices can still be played, a print of them is wrong.
+    public static func partition(
+        speaker: String,
+        allSegments: [Candidate],
+        overlapTolerance: TimeInterval = defaultOverlapTolerance
+    ) -> (clean: [Candidate], overlapped: [Candidate]) {
         let mine = allSegments.filter { $0.speaker == speaker && $0.duration > 0 }
-        guard !mine.isEmpty else { return [] }
+        guard !mine.isEmpty else { return ([], []) }
 
         // Only *other* speakers contaminate a sample. Same-speaker segments may legitimately
         // abut or overlap (a split segment is still one voice).
@@ -64,6 +75,6 @@ public enum SpeakerSampleSelector {
         }
 
         let byDuration: (Candidate, Candidate) -> Bool = { $0.duration > $1.duration }
-        return clean.sorted(by: byDuration) + overlapped.sorted(by: byDuration)
+        return (clean.sorted(by: byDuration), overlapped.sorted(by: byDuration))
     }
 }
