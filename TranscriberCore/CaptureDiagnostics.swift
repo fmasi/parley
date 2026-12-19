@@ -167,6 +167,12 @@ public enum CaptureEventKind: String, Codable, Sendable {
     /// `qualityCompromising` or `contentCompromising`: it measures the callback, not the recording.
     /// Frames a late callback costs show up as padding, which `excessivePadding` judges.
     case ioOverrun
+
+    /// The tap's aggregate device was refused, or changed under the capture, because its input could not be shown
+    /// to be the tap's alone (`TapInputLayout`): detail `reason` (`anchor_has_inputs`, `anchor_inputs_unreadable`,
+    /// `extra_input_streams`, `buffer_count`), `anchor_inputs`, `aggregate_inputs` / `buffers`. Nothing is recorded
+    /// as the other side while it holds, so the remote track is lost for as long: an anomaly, never a guess.
+    case tapStreamLayout
 }
 
 extension CaptureEventKind {
@@ -199,6 +205,9 @@ extension CaptureEventKind {
         // A permission-denied tap records nothing but exact zeros for as long as the denial lasts.
         .systemAudioPermissionDenied,
         .neverDelivered, .tapRecoveryGivenUp, .recoveryStuck, .captureGap, .rotationFailed,
+        // The tap's aggregate was refused or changed under the capture: the other side was not recorded meanwhile.
+        // Not content-compromising: nothing that is not the tap's is ever written, so what is there is right.
+        .tapStreamLayout,
     ]
 
     /// The kinds that mean a side's CONTENT is wrong (§7.1) — what turns a track's status into

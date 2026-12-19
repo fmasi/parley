@@ -29,6 +29,10 @@ public enum ClockAnchorPolicy {
         case virtualVolatileClock
         /// The watchdog measured a real frame shortfall — the device is not delivering what it claims.
         case driftRemediation
+        /// The output has input streams of its own (a USB headset, a speakerphone, a dock, an audio interface). As
+        /// the aggregate's sub-device it would put its microphone beside the tap's stream, and nothing tells the
+        /// two apart (`TapInputLayout`). Its clock is fine; its inputs are the problem.
+        case outputHasInputs
     }
 
     public enum Decision: Equatable, Sendable {
@@ -56,11 +60,15 @@ public enum ClockAnchorPolicy {
     ///     clock comes from a member we cannot inspect here — which may itself be Bluetooth. Without
     ///     this, a Multi-Output of speakers + AirPods reads as a healthy 48 kHz wired device and
     ///     reopens the exact failure this policy exists to prevent, one indirection down.
+    ///   - hasInputStreams: whether that device has input streams of its own (or they could not be read:
+    ///     pass true, it cannot be ruled out). A sub-device brings its inputs into the aggregate beside the
+    ///     tap's, and nothing tells them apart (`TapInputLayout`).
     ///   - forcedByDrift: the watchdog has measured a sustained frame shortfall this session.
     public static func decide(
         outputRate: Int,
         isBluetooth: Bool,
         isVirtual: Bool,
+        hasInputStreams: Bool,
         forcedByDrift: Bool
     ) -> Decision {
         // Measured beats claimed: if frames are genuinely short, nothing the device reports about
@@ -70,7 +78,42 @@ public enum ClockAnchorPolicy {
         if handsFreeRates.contains(outputRate) { return .reanchor(.degradedRate) }
         if isBluetooth { return .reanchor(.bluetoothVolatileRate) }
         if isVirtual { return .reanchor(.virtualVolatileClock) }
+        // Last: AirPods have a microphone too, and the more specific reasons above say what to look at.
+        if hasInputStreams { return .reanchor(.outputHasInputs) }
         return .keepOutput
+    }
+
+    /// One output device the helper could clock the aggregate off instead, as `fullRateAnchor` judges it.
+    public struct AnchorCandidate: Equatable, Sendable {
+        public var isBuiltIn: Bool
+        public var hasOutputStreams: Bool
+        /// Its input stream count; nil when it could not be read.
+        public var inputStreams: Int?
+        public var nominalRate: Double
+        public var isVirtual: Bool
+        public var isBluetooth: Bool
+
+        public init(isBuiltIn: Bool, hasOutputStreams: Bool, inputStreams: Int?, nominalRate: Double,
+                    isVirtual: Bool, isBluetooth: Bool) {
+            self.isBuiltIn = isBuiltIn
+            self.hasOutputStreams = hasOutputStreams
+            self.inputStreams = inputStreams
+            self.nominalRate = nominalRate
+            self.isVirtual = isVirtual
+            self.isBluetooth = isBluetooth
+        }
+    }
+
+    /// Which device takes over the clock when the output is not kept (the index into `candidates`), or nil when
+    /// none may. The Mac's own speakers first (always there, a stable clock); else any physical output that is
+    /// neither virtual nor Bluetooth. At `minimum` Hz or more, and never a device with input streams, or whose
+    /// input streams could not be read: its microphone would sit in the aggregate beside the tap's input.
+    public static func fullRateAnchor(among candidates: [AnchorCandidate], minimum: Double) -> Int? {
+        func eligible(_ c: AnchorCandidate) -> Bool {
+            c.hasOutputStreams && c.nominalRate >= minimum && c.inputStreams == 0
+        }
+        if let i = candidates.firstIndex(where: { eligible($0) && $0.isBuiltIn }) { return i }
+        return candidates.firstIndex { eligible($0) && !$0.isVirtual && !$0.isBluetooth }
     }
 
     public static func shouldRemediate(attemptsSoFar: Int) -> Bool {
