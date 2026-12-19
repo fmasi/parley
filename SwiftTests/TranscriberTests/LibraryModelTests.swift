@@ -913,7 +913,8 @@ actor AsyncGate {
     }
 }
 
-/// The summaries the window asked for, each answered with `outcome` (after `gate`, when set).
+/// The summaries the window asked for, each answered with `outcome`; the first after `gate`, when set (one-shot: a call
+/// that should have been refused returns at once and is counted, never hangs the suite).
 final class SummaryCalls: @unchecked Sendable {
     private let lock = NSLock()
     private var _transcripts: [URL] = []
@@ -924,7 +925,11 @@ final class SummaryCalls: @unchecked Sendable {
     var gate: AsyncGate? { get { lock.withLock { _gate } } set { lock.withLock { _gate = newValue } } }
 
     func run(_ transcript: URL) async -> SummaryOutcome {
-        lock.withLock { _transcripts.append(transcript) }
+        let gate = lock.withLock { () -> AsyncGate? in
+            _transcripts.append(transcript)
+            defer { _gate = nil }
+            return _gate
+        }
         await gate?.wait()
         return outcome
     }

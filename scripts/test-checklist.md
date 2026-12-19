@@ -1484,7 +1484,7 @@ before, 181-190 s after), the scratch files on disk 1.38 GB to 2.30 GB with it (
   a 30-minute chunk is processed is about 0.2 GB lower than P-01's.
 
 ## Model update check and re-download (#349)
-- [ ] Settings → Transcription, toggle "Check for Model Updates Online" on, **Check Now**. Expected on this Mac (manifest at aed0274): "Up to date (aed0274). Hugging Face has since added Encoder_v2.mlmodelc, which this version of Parley doesn't use — a Parley update would bring it in." No "Setup", no Re-download button.
+- [ ] Settings → Transcription, toggle "Check for Model Updates Online" on, **Check Now**. Expected on this Mac (manifest at aed0274): "Up to date (aed0274). Hugging Face has added Encoder_v2.mlmodelc, which this version of Parley doesn’t use. Nothing to do." (MS-08) No "Setup", no Re-download button.
 - [ ] Rename `~/Library/Application Support/Parley/model-manifests/FluidInference_parakeet-tdt-0.6b-v3-coreml.json` aside, reopen Settings, Check Now: "No record yet of which model version…" and a **Re-download Model** button.
 - [ ] Click it: the row says the model re-downloads (~N MB) on Save; Cancel puts the button back. Click again, Save: the Engine row shows progress, then "Model downloaded". A new manifest exists (commit 7dd20fe) and Check Now says "Up to date (7dd20fe)."
 - [ ] During the download, `ls ~/Library/Application\ Support/FluidAudio/Models/` shows a `.parley-redownload-…` folder beside `parakeet-tdt-0.6b-v3`; it is gone afterwards, and a recording transcribes normally.
@@ -2234,3 +2234,43 @@ Activity Monitor's Memory column is the same number). Note each number in the PR
 - [ ] **MR-07 The library on the return to idle.** With the Meetings window closed, Record 1 min, Stop.
       PASS: the log stream above shows ONE "Library reconcile: … read" line after the transcript is written, not
       two back to back (before this change); the new recording is in the Meetings window when you open it.
+
+## Summarize / Regenerate in the Meetings window; one space in names — added 2026-12-19
+
+A release build (`python3 scripts/dev.py`). Use recordings of public audio or `say`, never a real third party.
+Keep `log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | grep -iE "summary|library"` running.
+
+- [ ] **MS-01 Summarize, local endpoint.** Summary set to your LM Studio endpoint (`http://localhost:1234…`, read
+      `~/.lmstudio/SHARED-USE.md` first). Meetings → a meeting with no summary → Summary tab. PASS: "No summary for this
+      meeting." with **Summarize** under it and "Written by your model on this Mac (localhost:1234)."; click: a spinner
+      and "Summarizing…", then the summary shows in the tab; the list's row and a search for a word of the summary find
+      it; the transcript's `metadata.disclosure` says `summary_generated: true`, `summary_endpoint: "local (localhost:1234)"`,
+      `transcript_transmitted: false`.
+- [ ] **MS-02 Remote endpoint is named before anything is sent.** Point Summary at a remote OpenAI-compatible endpoint (a
+      test key). PASS: under Summarize, "Sends this meeting’s transcript to <host>, your summary endpoint." (host only: no
+      path, no key); after a run, `transcript_transmitted_to` lists `remote (<host>)`.
+- [ ] **MS-03 Regenerate keeps the old summary.** On a meeting with a summary, **Regenerate Summary…**. PASS: a dialog
+      "Regenerate this summary?" saying the current summary is kept beside the transcript (and the host, when remote);
+      Cancel changes nothing; Regenerate writes a new summary, and the day folder holds
+      `<id>-summary.previous-<date>.md` with the old text, byte for byte. Regenerate again: a second backup, the first
+      untouched. The Meetings list shows no extra meeting and no "skipped" file.
+- [ ] **MS-04 The backup moves with a rename.** Rename… that meeting (new name). PASS: the backup is renamed with the
+      session (`<new id>-summary.previous-….md`), nothing left under the old name.
+- [ ] **MS-05 Off with a reason.** Settings → Summary off; then Apple Intelligence chosen; then no endpoint. PASS: the
+      button is disabled each time with one line naming Settings → Summary, and **Open Settings…** beside it opens Settings.
+- [ ] **MS-06 Failure is said.** Stop LM Studio (or set a wrong port), Summarize. PASS: "Summary failed: Couldn’t reach the
+      summary endpoint — is your model server running?" under the button; the old summary (if any) is unchanged, no
+      backup was made; the button works again once the server is back.
+- [ ] **MS-07 Only while idle, one at a time.** Start a Summarize on a long meeting, then select another meeting. PASS:
+      its button is disabled, "Another meeting’s summary is being written."; start a recording: every Summarize button
+      is disabled with "Summarizing waits until Parley has finished recording or transcribing." (the running one still
+      finishes). Quit during a run: Parley waits for it (post-recording work), or asks as it does after a recording.
+- [ ] **MS-08 Model Updates wording.** Settings → Transcription → Model Updates, Check Now. PASS: "Up to date (…). Hugging
+      Face has added Encoder_v2.mlmodelc, which this version of Parley doesn’t use. Nothing to do." No Re-download button.
+- [ ] **MS-09 One space in new names.** A calendar event titled "Ana / Ben sync" (or type that name in the naming dialog),
+      record 20 s, Stop. PASS: the files are `HHMMSS-Ana Ben sync.*` (one space). Rename it to "x  y" in the rename dialog:
+      `HHMMSS-x y`. An OLD recording whose name has two spaces: the Meetings list, its detail and Rename Speakers…'s
+      picker show one space; opening its rename dialog and saving without touching the name renames nothing (`ls`).
+- [ ] **MS-10 Import.** Transcribe a File… on `ana / ben  sync.m4a` (a `say` clip; `/` typed as `:` in Finder). PASS:
+      the recording is `HHMMSS-ana ben sync`.
+
