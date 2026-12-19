@@ -51,6 +51,11 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// The last pass did not finish (a folder did not answer, the index could not be written, a recording stopped it):
     /// the next one lists everything.
     private var widen = false
+    /// The folder's watcher is starting and asks for the full reconcile once its stream is live (`watcherLive`): until
+    /// then no pass starts, and what is asked for meanwhile waits for that one pass. A pass before the stream is live
+    /// would be followed by the watcher's anyway (it lists what changed before it went live), so the return to idle
+    /// would read the whole library twice.
+    private var waitingForWatcher = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var listeners: [UInt64: AsyncStream<Void>.Continuation] = [:]
     private var nextListener: UInt64 = 0
@@ -134,10 +139,28 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Parley became idle, or stopped being idle. The return to idle runs one full reconcile.
+    /// Parley became idle, or stopped being idle. The return to idle runs one full reconcile (held for the watcher's,
+    /// when it is starting: `holdForWatcher`).
     public func setIdle(_ idle: Bool) {
         guard gate.set(idle: idle), idle else { return }
         request(.all)
+    }
+
+    /// The folder's watcher is (re)starting and will ask for the full reconcile once its stream is live
+    /// (`watcherLive`): no pass starts before that one, and everything asked for meanwhile — the return to idle's
+    /// reconcile, another folder's, a file written — is part of it.
+    public func holdForWatcher() {
+        lock.withLock { waitingForWatcher = true }
+    }
+
+    /// The folder's watcher is live (or could not start): one full reconcile, everything asked for while it was
+    /// starting included. Its stream reports only what happens from now on.
+    public func watcherLive() {
+        lock.withLock {
+            waitingForWatcher = false
+            pending = .all
+        }
+        advance()
     }
 
     /// Whether a pass is running now. The Meetings window reads the build's progress only while one is (#152 review).
@@ -168,7 +191,7 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
                 announce = Array(listeners.values)
             }
             guard !running else { return nil }
-            if var scope = pending, gate.mayIndex {
+            if var scope = pending, gate.mayIndex, !waitingForWatcher {
                 pending = nil
                 // No recordings folder: nothing to reconcile, and nothing to keep asking about.
                 if let root {

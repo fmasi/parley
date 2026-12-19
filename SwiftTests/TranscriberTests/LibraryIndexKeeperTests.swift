@@ -11,11 +11,22 @@ import Testing
     private static let root = URL(fileURLWithPath: "/Users/ana/Recordings", isDirectory: true)
     private static let indexFolder = URL(fileURLWithPath: "/Users/ana/Library/Application Support/Parley", isDirectory: true)
 
-    /// The FSEvents stream, as calls.
+    /// The FSEvents stream, as calls. Like the real one, a watch of a folder says once it is live — later, from its own
+    /// queue: here when the test lets it (`goLive`), after whatever the keeper started meanwhile.
     private final class FakeWatcher: LibraryFolderWatching {
         var calls: [URL?] = []
-        func watch(_ root: URL?) { calls.append(root) }
+        var onLive: () -> Void = {}
+        private var starting = 0
+        func watch(_ root: URL?) {
+            calls.append(root)
+            if root != nil { starting += 1 }
+        }
         var watching: URL? { calls.last ?? nil }
+        /// Every stream started so far goes live.
+        func goLive() {
+            for _ in 0..<starting { onLive() }
+            starting = 0
+        }
     }
 
     /// Records the passes it was asked for and runs them at once.
@@ -41,8 +52,16 @@ import Testing
         let keeper: LibraryIndexKeeper
 
         @MainActor init() {
-            coordinator = LibraryIndexCoordinator(indexer: indexer, gate: LibraryIndexGate(), root: nil)
+            let coordinator = LibraryIndexCoordinator(indexer: indexer, gate: LibraryIndexGate(), root: nil)
+            self.coordinator = coordinator
+            watcher.onLive = { coordinator.watcherLive() }
             keeper = LibraryIndexKeeper(coordinator: coordinator, watcher: watcher, indexFolder: LibraryIndexKeeperTests.indexFolder)
+        }
+
+        /// The watcher's streams go live, then every pass ends.
+        @MainActor func settled() async {
+            watcher.goLive()
+            await coordinator.settled()
         }
 
         /// The app at launch, idle, over the recordings folder.
@@ -50,7 +69,7 @@ import Testing
             let h = Harness()
             h.keeper.setRoot(LibraryIndexKeeperTests.root)
             h.keeper.setActivity(.idle, startInFlight: false)
-            await h.coordinator.settled()
+            await h.settled()
             return h
         }
     }
@@ -64,12 +83,12 @@ import Testing
     @Test func atLaunchTheIndexIsBuiltOnceParleyIsIdle() async {
         let h = Harness()
         h.keeper.setRoot(Self.root)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes.isEmpty, "not known to be idle yet")
         #expect(h.watcher.calls.isEmpty)
 
         h.keeper.setActivity(.idle, startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all])
         #expect(h.indexer.roots == [Self.root])
         #expect(h.watcher.calls == [Self.root])
@@ -79,14 +98,14 @@ import Testing
         let h = Harness()
         h.keeper.setActivity(.recording(since: Date(timeIntervalSince1970: 0)), startInFlight: false)
         h.keeper.setRoot(Self.root)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes.isEmpty)
         #expect(h.watcher.watching == nil)
         h.keeper.setActivity(.transcribing(progress: ""), startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes.isEmpty)
         h.keeper.setActivity(.idle, startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all])
         #expect(h.watcher.watching == Self.root)
     }
@@ -99,16 +118,16 @@ import Testing
         #expect(h.watcher.watching == nil)
         h.keeper.fileChanged(file("2026-01-05/100000-weekly.json"))
         h.keeper.folderMayHaveChanged()
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all], "nothing while recording")
 
         h.keeper.setActivity(.transcribing(progress: ""), startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all], "nothing while transcribing")
         #expect(h.watcher.watching == nil)
 
         h.keeper.setActivity(.idle, startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all, .all])
         #expect(h.watcher.calls == [Self.root, nil, Self.root], "stopped once, started once")
     }
@@ -119,10 +138,10 @@ import Testing
         h.keeper.setActivity(.idle, startInFlight: true)
         #expect(h.watcher.watching == nil)
         h.keeper.fileChanged(file("2026-01-05/100000-weekly.json"))
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all])
         h.keeper.setActivity(.idle, startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all, .all])
         #expect(h.watcher.watching == Self.root)
     }
@@ -135,13 +154,13 @@ import Testing
         #expect(h.watcher.watching == nil, "synchronously")
         #expect(!h.keeper.isIdle)
         h.keeper.folderMayHaveChanged()
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all], "the gate closed with it")
 
         // The phase catches up (recording), then the start is declined and Parley is idle again.
         h.keeper.setActivity(.idle, startInFlight: true)
         h.keeper.setActivity(.idle, startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all, .all])
         #expect(h.watcher.calls == [Self.root, nil, Self.root])
     }
@@ -150,9 +169,50 @@ import Testing
         let h = await Harness.idle()
         h.keeper.setActivity(.idle, startInFlight: false)
         h.keeper.setRoot(Self.root)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all])
         #expect(h.watcher.calls == [Self.root])
+    }
+
+    /// The return to idle reads the library ONCE: the watcher lists what changed before its stream went live, so a pass
+    /// before that would be followed by the watcher's own. Nothing runs until it is live, and what was asked for while
+    /// Parley recorded (the finished transcript's day, a wake) is part of that one pass.
+    @Test func theReturnToIdleWaitsForTheWatcherAndReadsTheLibraryOnce() async {
+        let h = await Harness.idle()
+        #expect(h.indexer.passes == [.all], "at launch: once, not the gate's pass and the watcher's")
+        h.keeper.setActivity(.recording(since: Date(timeIntervalSince1970: 0)), startInFlight: false)
+        h.keeper.fileChanged(file("2026-01-05/100000-weekly.json"))
+        h.keeper.folderMayHaveChanged()
+        h.keeper.setActivity(.idle, startInFlight: false)
+        await h.coordinator.settled()
+        #expect(h.indexer.passes == [.all], "nothing before the watcher is live")
+        h.watcher.goLive()
+        await h.coordinator.settled()
+        #expect(h.indexer.passes == [.all, .all], "one full pass, everything asked for meanwhile in it")
+    }
+
+    /// A capture that starts before the watcher went live: the hold goes with the gate, and the stale stream's word
+    /// starts nothing while Parley records; the next return to idle reads the library once.
+    @Test func aCaptureBeforeTheWatcherIsLiveRunsNothing() async {
+        let h = await Harness.idle()
+        h.keeper.setActivity(.recording(since: Date(timeIntervalSince1970: 0)), startInFlight: false)
+        h.keeper.setActivity(.idle, startInFlight: false)
+        h.keeper.captureWillStart()
+        await h.settled()
+        #expect(h.indexer.passes == [.all], "the gate is closed")
+        h.keeper.setActivity(.idle, startInFlight: false)
+        await h.settled()
+        #expect(h.indexer.passes == [.all, .all])
+    }
+
+    /// Another folder while idle: one pass over it, the watcher's on the new folder.
+    @Test func anotherFolderWhileIdleIsReadOnce() async {
+        let h = await Harness.idle()
+        let other = URL(fileURLWithPath: "/Volumes/Archive/Recordings", isDirectory: true)
+        h.keeper.setRoot(other)
+        await h.settled()
+        #expect(h.indexer.passes == [.all, .all])
+        #expect(h.indexer.roots == [Self.root, other])
     }
 
     // MARK: - The recordings folder
@@ -161,7 +221,7 @@ import Testing
         let h = await Harness.idle()
         let other = URL(fileURLWithPath: "/Volumes/Archive/Recordings", isDirectory: true)
         h.keeper.setRoot(other)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.watcher.calls == [Self.root, other])
         #expect(h.indexer.roots == [Self.root, other])
 
@@ -176,7 +236,7 @@ import Testing
         h.keeper.setRoot(other)
         #expect(h.watcher.watching == nil)
         h.keeper.setActivity(.idle, startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.watcher.watching == other)
         #expect(h.indexer.roots == [Self.root, other])
     }
@@ -185,7 +245,7 @@ import Testing
         let h = Harness()
         h.keeper.setRoot(Self.indexFolder)
         h.keeper.setActivity(.idle, startInFlight: false)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all])
         #expect(h.watcher.watching == nil)
     }
@@ -196,9 +256,9 @@ import Testing
     @Test func aFileWrittenInTheLibraryReconcilesItsDay() async {
         let h = await Harness.idle()
         h.keeper.fileChanged(file("2026-01-05/100000-weekly.json"))
-        await h.coordinator.settled()
+        await h.settled()
         h.keeper.fileChanged(file("2026-01-06/100000-weekly-summary.md"))
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all, .days(["2026-01-05"]), .days(["2026-01-06"])])
     }
 
@@ -207,7 +267,7 @@ import Testing
         h.keeper.fileChanged(URL(fileURLWithPath: "/tmp/2026-01-05/100000.json"))
         h.keeper.fileChanged(file("100000.json"))
         h.keeper.fileChanged(file("Exports/100000.json"))
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all])
     }
 
@@ -217,7 +277,7 @@ import Testing
         let keeper = h.keeper
         let url = file("2026-01-07/100000.json")
         await Task.detached { keeper.fileChanged(url) }.value
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all, .days(["2026-01-07"])])
     }
 
@@ -227,7 +287,7 @@ import Testing
         let token = h.keeper.followTranscriptWrites()
         defer { TranscriptWrites.removeObserver(token) }
         TranscriptWrites.exclusive(file("2026-01-08/100000-weekly.json")) {}
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes.contains(.days(["2026-01-08"])))
     }
 
@@ -236,12 +296,12 @@ import Testing
     @Test func aWakeOrAMountReconcilesEverything() async {
         let h = await Harness.idle()
         h.keeper.folderMayHaveChanged()
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all, .all])
         #expect(h.watcher.calls == [Self.root], "a wake leaves the watcher as it is")
 
         h.keeper.folderMayHaveChanged(volumeMounted: true)
-        await h.coordinator.settled()
+        await h.settled()
         #expect(h.indexer.passes == [.all, .all, .all])
         #expect(h.watcher.calls == [Self.root, nil, Self.root], "a mount re-arms it")
     }

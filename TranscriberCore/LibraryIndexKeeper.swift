@@ -4,7 +4,9 @@ import Foundation
 /// The recordings folder's change stream: the app's FSEvents stream (`LibraryFolderWatcher`); tests use a fake.
 public protocol LibraryFolderWatching: AnyObject {
     /// Watch `root` from now on, or nothing (nil), replacing whatever was watched. Returns at once: the stream is
-    /// created and stopped on the watcher's own queue, never the caller's.
+    /// created and stopped on the watcher's own queue, never the caller's. Watching a folder, it tells the coordinator
+    /// once its stream is live — or could not start — (`LibraryIndexCoordinator.watcherLive`), which runs the full
+    /// reconcile the keeper left to it (`holdForWatcher`).
     func watch(_ root: URL?)
 }
 
@@ -81,15 +83,21 @@ public enum LibraryFolderEvents {
     }
 
     /// The recordings folder (`recording_directory`), whenever it is set or changes.
+    /// Another folder is one full reconcile: while idle and watched, held for the watcher's on the new folder.
     public func setRoot(_ root: URL?) {
         self.root = root
+        holdIfTheWatcherStarts()
+        // The coordinator has the new folder before the watcher can ask for a pass over it.
         coordinator.setRoot(root)
         updateWatch()
     }
 
-    /// Parley's phase and its start in flight (`LibraryPause`): idle only when there is no pause.
+    /// Parley's phase and its start in flight (`LibraryPause`): idle only when there is no pause. The return to idle
+    /// reconciles everything ONCE: when the watcher starts, the pass waits until its stream is live (a pass before that
+    /// would be followed by the watcher's own anyway).
     public func setActivity(_ phase: AppState.Phase, startInFlight: Bool) {
         isIdle = LibraryPause(phase, startInFlight: startInFlight) == nil
+        holdIfTheWatcherStarts()
         // The watcher first: stopped before anything else when a recording begins.
         updateWatch()
         coordinator.setIdle(isIdle)
@@ -114,6 +122,8 @@ public enum LibraryFolderEvents {
     /// again.
     public func folderMayHaveChanged(volumeMounted: Bool = false) {
         if volumeMounted, let watching = watched {
+            // The restarted stream asks for the full reconcile once live: the one below waits for it.
+            coordinator.holdForWatcher()
             watcher.watch(nil)
             watcher.watch(watching)
         }
@@ -124,6 +134,14 @@ public enum LibraryFolderEvents {
     public nonisolated func followTranscriptWrites() -> TranscriptWrites.ObserverToken {
         let coordinator = coordinator
         return TranscriptWrites.addObserver { coordinator.fileChanged($0) }
+    }
+
+    /// When `updateWatch` is about to start the watcher on a folder, the coordinator holds its passes for the reconcile
+    /// the watcher asks for once live.
+    private func holdIfTheWatcherStarts() {
+        let target = LibraryFolderWatch.target(idle: isIdle, root: root, indexFolder: indexFolder)
+        guard target != nil, target != watched else { return }
+        coordinator.holdForWatcher()
     }
 
     private func updateWatch() {
