@@ -1455,8 +1455,9 @@ speakers, not headphones) so the mic hears the far side.
 ## Streamed re-detect decode and VAD (gotcha 116) — added 2026-12-19
 
 Re-detect used to decode a whole archive at 48 kHz (a merged 2-hour call: 3.7 GB peak, 4.17 GB with mic echo
-cancellation); it now streams it into the channel's buffer. Measured on the M5 Pro on a synthetic 2-hour archive
-(debug build): 3.71 GB to 0.49 GB without echo cancellation. Watch memory with Activity Monitor's Memory column
+cancellation); it now streams it into the channel's buffer. Measured on the M5 Pro on a synthetic 2-hour archive,
+release build: 3.72 GB to 0.49 GB without echo cancellation (3.6 s either way), 4.18 GB to 0.50 GB with it (183 s
+before, 181-190 s after), the scratch files on disk 1.38 GB to 2.30 GB with it (the canceller's 16 kHz copies). Watch memory with Activity Monitor's Memory column
 (or `footprint $(pgrep -x Parley)` every few seconds) and time the Re-detect from the click to the rows reloading.
 
 - [ ] **SD-01 2-hour recording, "This side", echo cancellation off.** Pick a recording of about 2 hours (merged
@@ -1466,11 +1467,18 @@ cancellation); it now streams it into the channel's buffer. Measured on the M5 P
   the seconds.
 - [ ] **SD-02 The same with echo cancellation on.** With `"mic_echo_cancel": "on"` in config.json, on a 2-hour
   recording made with it on, Re-detect "This side". PASS: the peak stays near 0.5 GB above the start (it was
-  about 4.2 GB), free disk dips by about 3 GB while it runs and comes back after (scratch WAVs in the temporary
-  folder), the result matches the previous build's, and no "mic echo cancellation failed" line in the log. Note
-  the peak and the seconds.
+  about 4.2 GB), free disk dips by about 2.3 GB at most while it runs and comes back after (scratch WAVs in the
+  temporary folder), the result matches the previous build's, no "mic echo cancellation failed" line in the log
+  and no orange line under the row. Note the peak and the seconds.
 - [ ] **SD-03 MacBook Air M1.** SD-01 and SD-02 on the Air (8 or 16 GB): no swap growth (`sysctl vm.swapusage`
   before and after), and note the peak and the seconds for both in the PR.
+- [ ] **SD-05 Cancel mid-re-detect.** On the SD-02 recording, Re-detect "This side" and click the row's Cancel about
+  20 s in (during "Reading audio…"). PASS: it stops within a couple of seconds (it used to run on for minutes), the
+  rows are as they were, and `ls $TMPDIR | grep -E 'parley-|_split_'` lists nothing the re-detect left.
+- [ ] **SD-06 Too little disk.** On a volume with under 2.5 GB free (a small disk image as `TMPDIR` is enough for
+  the CLI; for the app, fill the disk with a large file), Re-detect "This side" on the SD-02 recording. PASS: it
+  refuses at once with "Re-detect needs about 2.5 GB of free disk space for its working files, and only … is
+  free", nothing is relabeled, and it runs once the space is back.
 - [ ] **SD-04 VAD unchanged.** Re-transcribe the same 1-hour call with the CLI on this build and the previous
   one. PASS: the transcripts' lines, their speakers and their `filtered` flags are identical, and the peak while
   a 30-minute chunk is processed is about 0.2 GB lower than P-01's.
