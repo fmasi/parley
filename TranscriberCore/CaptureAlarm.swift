@@ -291,6 +291,15 @@ public struct CaptureAlarmRegistry: Equatable, Sendable {
         for kind in Array(alarms.keys) where !kind.outlivesRecording { _ = clear(kind) }
     }
 
+    /// What a reader of the registry can see: the alarms and which of them are stale. A change to anything else (the
+    /// last sequence applied, episode counters, the notify floor's dates) changes nothing on screen (`AppState.alarms`).
+    struct Shown: Equatable {
+        let alarms: [AlarmKind: ActiveAlarm]
+        let staleKinds: Set<AlarmKind>
+        let helperSessionId: HelperSessionId?
+    }
+    var shown: Shown { Shown(alarms: alarms, staleKinds: staleKinds, helperSessionId: helperSessionId) }
+
     public var isEmpty: Bool { alarms.isEmpty }
     /// By `raisedAt`, ties broken by kind so the order is stable.
     public var sorted: [ActiveAlarm] {

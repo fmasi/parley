@@ -44,10 +44,15 @@ public protocol DiarizationProvider: Sendable {
         numSpeakers: Int?,
         progress: (@Sendable (Int, Int) -> Void)?
     ) async throws -> DiarizationResult
+
+    /// Let the loaded models go until the next pass reloads them from the local cache (FluidAudio offline, never a
+    /// download). A release asked for during a pass or an embedding waits for it (`ModelResidency`).
+    func releaseModels(_ reason: ModelReleaseReason) async
 }
 
 extension DiarizationProvider {
     public func isReady() async -> Bool { true }
+    public func releaseModels(_ reason: ModelReleaseReason) async {}
 }
 
 /// What a diarizer's throw means for the stream it was diarizing.

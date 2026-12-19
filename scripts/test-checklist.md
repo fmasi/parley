@@ -2167,3 +2167,39 @@ folder under `~/Library/CloudStorage`.
 - [ ] **SG-09 A recording that starts at the very end of a Re-detect.** Hard to hit by hand; if the dialog
       shows "Re-detect was stopped because a recording started", the transcript's `.json` modification date
       must be unchanged. If the Re-detect finished first, the dialog shows its normal result and no "stopped" line.
+
+## Models at rest: the idle footprint — added 2026-12-19
+
+On this Mac, then on the M1 Air (the target). A release build (`python3 scripts/dev.py`). Use a 30-minute
+recording with speech on both sides (a public podcast or YouTube talk on the remote side, never a real third
+party). Keep `log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | grep -E "released|waits for|Memory pressure|Library reconcile"`
+running, and read Parley's footprint with `footprint -p $(pgrep -x Parley) | head -3` (the "phys_footprint" line;
+Activity Monitor's Memory column is the same number). Note each number in the PR.
+
+- [ ] **MR-01 After a recording, GPU (the default).** `diarization_compute_units` absent or `"gpu"`. Note the
+      footprint before Record (idle, freshly launched). Record 30 min, Stop, wait for the transcript. PASS: the log
+      has "FluidAudio model released (the pipeline is idle)", "VAD model released" and "Diarization models released"
+      right after the last chunk; the footprint 1 min, 10 min and 61 min after the transcript is written is within
+      about 150 MB of the idle number, and the same at 10 and 61 min (before this change it stayed up by the models
+      for 60 min, the diarizer's for good). The transcript reads as it does on main (same speakers, no
+      `asr_failed` / `diarization_failed`).
+- [ ] **MR-02 The same on the Neural Engine.** `cfg diarization_compute_units '"neural_engine"'`, relaunch, repeat
+      MR-01. PASS as MR-01. Note the three numbers beside MR-01's.
+- [ ] **MR-03 Between chunks.** During MR-01, at about minute 18 (after the first chunk's transcription, before the
+      second's rotation), note the footprint. PASS: "released (the pipeline is idle)" lines after the first chunk,
+      the footprint back near the idle number until the next rotation, and the second chunk transcribes normally
+      (its reload took under a second in the log's timestamps).
+- [ ] **MR-04 Rename dialog.** Open Rename Speakers… on the MR-01 recording, Re-detect "Other side" at its count.
+      PASS: after the rows reload the log says "Diarization models released (the re-detect ended)"; a second Re-detect
+      works; closing the dialog logs "(the rename dialog closed)" (or nothing more when the models were already
+      released) and the footprint goes back to the idle number plus at most the kept speaker analysis until then.
+- [ ] **MR-05 The recording dot.** While recording, open the menu bar panel and the Meetings window. PASS: the red dot
+      fades down and back up about once a second in both (soft, not a blink), and fades back to full when the
+      recording stops. With the panel closed during a recording, `top -pid $(pgrep -x Parley) -stats cpu -l 5` shows
+      Parley's CPU no higher than before the change (note both).
+- [ ] **MR-06 Memory pressure.** With the rename dialog open after a Re-detect (models held), run
+      `sudo memory_pressure -S -l warn` in a terminal. PASS: the log says "Memory pressure: releasing the loaded
+      speech models" and the models are released; the dialog's next Re-detect works.
+- [ ] **MR-07 The library on the return to idle.** With the Meetings window closed, Record 1 min, Stop.
+      PASS: the log stream above shows ONE "Library reconcile: … read" line after the transcript is written, not
+      two back to back (before this change); the new recording is in the Meetings window when you open it.

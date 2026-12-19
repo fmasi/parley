@@ -330,9 +330,20 @@ public final class ChunkProcessor {
         let task = Task(priority: priority) {
             await self.processChunkAsync(scheduled, extraIssues: issues)
             self.unfinishedStarts[scheduled.index] = nil
+            // Nothing left in flight: the models go until the next chunk (between a call's chunks, or after its last).
+            // A reload from the local cache costs under a second against minutes of idle model memory.
+            if self.unfinishedStarts.isEmpty { await self.releaseModels(.pipelineIdle) }
         }
         tasksByIndex[chunk.index] = task
         return task
+    }
+
+    /// Let the models this processor runs on go — the engine's, the diarizer's and its own VAD — until the next chunk
+    /// reloads them. Each holder waits for its own passes in flight (`ModelResidency`).
+    public nonisolated func releaseModels(_ reason: ModelReleaseReason) async {
+        await transcriber.releaseModels(reason)
+        await diarizer?.releaseModels(reason)
+        await vadSpeechMap.releaseModels(reason)
     }
 
     /// The recording file a chunk came from, as its base name: `meeting-0.wav`, `meeting-0.m4a` and

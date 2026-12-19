@@ -125,9 +125,40 @@ public final class TranscriptionRunner {
         micEchoCancel: MicEchoCancelSetup = .off,
         keepInputs: Bool = false
     ) async throws -> TranscriptionResult {
+        let (transcriber, diarizer) = try engineFactoryForTesting?(config) ?? prepareEngine(config: config)
+        // The run's models go when it ends, whether it wrote a transcript or threw: nothing else needs them until the
+        // next job, which reloads them from the local cache.
+        let vad = vadSpeechMap
+        func release() async {
+            await transcriber.releaseModels(.pipelineIdle)
+            await diarizer?.releaseModels(.pipelineIdle)
+            await vad.releaseModels(.pipelineIdle)
+        }
+        do {
+            let result = try await runPass(systemAudio: systemAudio, micAudio: micAudio, outputDirectory: outputDirectory,
+                                           config: config, provenance: provenance, micEchoCancel: micEchoCancel,
+                                           keepInputs: keepInputs, transcriber: transcriber, diarizer: diarizer)
+            await release()
+            return result
+        } catch {
+            await release()
+            throw error
+        }
+    }
+
+    private func runPass(
+        systemAudio: URL,
+        micAudio: URL?,
+        outputDirectory: URL,
+        config: Config,
+        provenance: CaptureProvenance?,
+        micEchoCancel: MicEchoCancelSetup,
+        keepInputs: Bool,
+        transcriber: any TranscriptionEngine,
+        diarizer: (any DiarizationProvider)?
+    ) async throws -> TranscriptionResult {
         let startTime = ContinuousClock.now
         detectedLanguages = []
-        let (transcriber, diarizer) = try engineFactoryForTesting?(config) ?? prepareEngine(config: config)
 
         let isDualStream = micAudio != nil
         // No mic — tuples with system-only URLs (the mic is skipped below).

@@ -46,6 +46,9 @@ struct RenameDialog: View {
     /// from disk on every Re-detect, including the common "try 2, then try 3" flow.
     /// On the units the user chose (`diarization_compute_units`): re-detect diarizes a whole channel in
     /// one pass, so it is where the Neural Engine's lower footprint matters most.
+    /// Not the runner's diarizer: that one is built with the config's clustering settings, which the dialog's
+    /// re-detect has never applied, so sharing it would change what a re-detect finds. Its models are released
+    /// after each re-detect and when the dialog closes instead.
     @State private var diarizer = FluidAudioDiarizer(computeUnits: ConfigManager.shared.config.diarizationComputeUnits)
     /// The speaker analysis of the channel last re-detected, for this dialog only (#341): a Re-detect
     /// of it at another count clusters again instead of diarizing again. One channel at a time, and
@@ -541,6 +544,10 @@ struct RenameDialog: View {
                     rediarizeStartedAt = nil
                 }
             }
+            // The dialog's models are idle until the next Re-detect (an idle manager holds about 0.9 GB); that one
+            // reloads them in about 135 ms. The speaker analysis (`speakerAnalysis`) is kept: a Re-detect at another
+            // count still only clusters.
+            await diarizer.releaseModels(.redetectEnded)
         }
     }
 
@@ -693,6 +700,9 @@ struct RenameDialog: View {
             // embeddings. A re-detect the cancel has not stopped yet cannot keep one after this.
             let analysis = speakerAnalysis
             Task { await analysis.close() }
+            // Its own diarizer's models too: a re-detect the cancel has not stopped yet releases them when it ends.
+            let models = diarizer
+            Task { await models.releaseModels(.dialogClosed) }
             stopPlayback()
             previousPreview.map { try? FileManager.default.removeItem(at: $0) }
             previousPreview = nil

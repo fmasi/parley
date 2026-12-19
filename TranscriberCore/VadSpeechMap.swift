@@ -42,19 +42,60 @@ public struct SpeechRegion: Sendable {
 
 /// Wraps FluidAudio's VadManager to produce a speech map for quality filtering.
 /// Runs concurrently with diarization — near-zero added latency (RTFx ~100x).
-public actor VadSpeechMap {
-    private var manager: VadManager?
+public actor VadSpeechMap: ModelReleasing {
+    private var manager: (any SpeechActivityDetecting)?
+    /// The analyses in flight, and a release waiting for them.
+    private var residency = ModelResidency()
+    /// Whether the model is on disk, how it loads, and the download gate a load waits on (a test's stand-ins).
+    private let isCached: @Sendable () -> Bool
+    private let loader: @Sendable () async throws -> any SpeechActivityDetecting
+    private let downloads: ModelDownloadGate
 
-    public init() {}
+    /// Released on memory pressure with every other holder (`ResidentModels`).
+    public init() {
+        self.init(downloads: FluidAudioRuntime.downloads, isCached: { VadSpeechMap.isModelCached() },
+                  loader: { try await VadSpeechMap.loadFromCache() })
+    }
+
+    /// A test's VAD: its own download gate, cache check and loader (`ModelResidencyTests`).
+    init(downloads: ModelDownloadGate, isCached: @escaping @Sendable () -> Bool,
+         loader: @escaping @Sendable () async throws -> any SpeechActivityDetecting) {
+        self.downloads = downloads
+        self.isCached = isCached
+        self.loader = loader
+        ResidentModels.register(self)
+    }
+
+    /// Whether the Silero model is loaded now (the tests' view).
+    var isLoaded: Bool { manager != nil }
+    /// Analyses in flight (tests).
+    var passesInFlight: Int { residency.passes }
+
+    /// Let the Silero model go until the next analysis reloads it from the local cache (FluidAudio offline).
+    /// Asked for during an analysis, it happens when the last one in flight ends.
+    /// While a model download is in progress only memory pressure releases it (`FluidAudioRuntime.prepareOfflineLoad`).
+    public func releaseModels(_ reason: ModelReleaseReason) async {
+        guard reason == .memoryPressure || !downloads.isAllowing else { return }
+        guard residency.requestRelease(reason) else { return }
+        unload(reason)
+    }
+
+    private func unload(_ reason: ModelReleaseReason) {
+        guard manager != nil else { return }
+        manager = nil
+        Logger.transcription.info("VAD model released (\(reason.rawValue, privacy: .public))")
+    }
 
     /// Analyze audio and return speech regions with probabilities.
     /// Returns nil if VAD model is not cached (graceful degradation), or if the file holds no samples.
     public func analyze(audioPath: URL) async throws -> [SpeechRegion]? {
-        guard Self.isModelCached() else {
+        guard isCached() else {
             Logger.transcription.debug("VAD model not cached — skipping speech map analysis")
             return nil
         }
         let startTime = ContinuousClock.now
+        residency.began()
+        defer { if let reason = residency.ended() { unload(reason) } }
         let mgr = try await ensureLoaded()
         // Not `mgr.process(audioPath)`: FluidAudio's file path decodes the whole file at its own rate
         // first, then resamples it in one pass. A 61-minute 48 kHz chunk took 2.0 GB and 20 s that way;
@@ -72,7 +113,7 @@ public actor VadSpeechMap {
     /// this actor a path and paying for a second decode of identical audio.
     /// Returns nil if VAD model is not cached (graceful degradation), matching `analyze(audioPath:)`.
     public func analyze(samples: [Float]) async throws -> [SpeechRegion]? {
-        guard Self.isModelCached() else {
+        guard isCached() else {
             Logger.transcription.debug("VAD model not cached — skipping speech map analysis")
             return nil
         }
@@ -84,6 +125,8 @@ public actor VadSpeechMap {
         // degradation as the model-not-cached case above, just for an input that can't hold one.
         guard !samples.isEmpty else { return nil }
         let startTime = ContinuousClock.now
+        residency.began()
+        defer { if let reason = residency.ended() { unload(reason) } }
         let mgr = try await ensureLoaded()
         let results = try await mgr.process(samples)
         return Self.regions(from: results, startTime: startTime)
@@ -143,21 +186,31 @@ public actor VadSpeechMap {
         Logger.transcription.info("VAD model pre-download complete")
     }
 
-    private func ensureLoaded() async throws -> VadManager {
+    private func ensureLoaded() async throws -> any SpeechActivityDetecting {
         if let mgr = manager {
             return mgr
         }
-
-        FluidAudioRuntime.configure()  // offline: load only, never a re-download (#351)
-        let loadStart = ContinuousClock.now
-        Logger.transcription.info("Loading Silero VAD model from cache...")
-
-        let mgr = try await VadManager()
-
-        let elapsed = ContinuousClock.now - loadStart
-        Logger.transcription.info("VAD model loaded in \(elapsed.components.seconds)s")
-
+        // Offline, and never while a model download has FluidAudio online (#351).
+        try await FluidAudioRuntime.prepareOfflineLoad(gate: downloads)
+        if let mgr = manager { return mgr }
+        let mgr = try await loader()
         manager = mgr
         return mgr
     }
+
+    private static func loadFromCache() async throws -> any SpeechActivityDetecting {
+        let loadStart = ContinuousClock.now
+        Logger.transcription.info("Loading Silero VAD model from cache...")
+        let mgr = try await VadManager()
+        let elapsed = ContinuousClock.now - loadStart
+        Logger.transcription.info("VAD model loaded in \(elapsed.components.seconds)s")
+        return mgr
+    }
 }
+
+/// What `VadSpeechMap` asks of a loaded VAD model: FluidAudio's `VadManager`, or a test's stand-in.
+protocol SpeechActivityDetecting: Sendable {
+    func process(_ samples: [Float]) async throws -> [VadResult]
+}
+
+extension VadManager: SpeechActivityDetecting {}
