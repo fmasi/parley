@@ -157,4 +157,155 @@ import Testing
         var m = RateDriftMonitor()
         #expect(m.record(frames: 4800, declaredRate: 0, hostNanos: nanos(1)) == .notYet)
     }
+
+    // MARK: - Pauses are not drift (the IOProc stops while nothing plays, gotchas 66 / 73 / 78)
+
+    /// Feeds `seconds` of callbacks the way the HAL stamps them: `frames` per buffer, each buffer's host time
+    /// `frames / deliveredRate` after the last (the device's own cadence). Returns the verdicts and the time after.
+    private func deliver(
+        _ m: inout RateDriftMonitor, from start: Double, seconds: Double, deliveredRate: Double,
+        frames: Int = 512, declaredRate: Double = 48000
+    ) -> (verdicts: [RateDriftMonitor.Verdict], end: Double) {
+        var t = start
+        var verdicts: [RateDriftMonitor.Verdict] = []
+        let step = Double(frames) / deliveredRate
+        while t < start + seconds {
+            verdicts.append(m.record(frames: frames, declaredRate: declaredRate, hostNanos: nanos(t)))
+            t += step
+        }
+        return (verdicts, t)
+    }
+
+    private func drifted(_ verdicts: [RateDriftMonitor.Verdict]) -> Bool {
+        verdicts.contains { if case .drift = $0 { return true } else { return false } }
+    }
+
+    /// #220's log: `rateDrift actual=0` after a 51-minute stretch with no callbacks. The window had just slid
+    /// (healthy); the first buffer after the pause was judged over 51 minutes of host time. A pause in the IO is
+    /// not a device delivering slowly: nothing was playing, so nothing could be delivered.
+    @Test func longPauseThenNormalDeliveryIsNotDrift() {
+        var m = RateDriftMonitor()
+        let before = deliver(&m, from: 100, seconds: 12, deliveredRate: 48000)
+        #expect(!drifted(before.verdicts))
+        let after = deliver(&m, from: before.end + 51 * 60, seconds: 12, deliveredRate: 48000)
+        #expect(!drifted(after.verdicts), "a 51-minute pause in the IO is not a rate drift")
+        #expect(after.verdicts.contains(.healthy), "the window restarts at the pause and judges the audio after it")
+    }
+
+    /// The hang-up shape (#308 / #333, gotcha 93): a sub-second pause inside a 5 s window. With 0.4 s missing from a
+    /// 5.4 s window the old monitor read ~44.4 kHz delivered and fired. 44042 Hz is not a rate any device runs at.
+    @Test func subSecondPauseMidWindowIsNotDrift() {
+        var m = RateDriftMonitor()
+        let first = deliver(&m, from: 50, seconds: 3, deliveredRate: 48000)
+        let second = deliver(&m, from: first.end + 0.4, seconds: 8, deliveredRate: 48000)
+        #expect(!drifted(first.verdicts + second.verdicts), "a 0.4 s pause mid-window is not a rate drift")
+    }
+
+    /// A pause in the middle of a window: the measurement restarts after it, and the device is still judged.
+    @Test func gapMidWindowRestartsTheWindow() {
+        var m = RateDriftMonitor()
+        let first = deliver(&m, from: 0, seconds: 2, deliveredRate: 48000)
+        let second = deliver(&m, from: first.end + 3, seconds: 4.9, deliveredRate: 48000)
+        // 4.9 s after the pause: the restarted window has not filled yet, so nothing is judged.
+        #expect(second.verdicts.allSatisfy { $0 == .notYet }, "the window restarts at the pause")
+        let third = deliver(&m, from: second.end, seconds: 1, deliveredRate: 48000)
+        #expect(third.verdicts.contains(.healthy))
+    }
+
+    /// Many pauses, each well under a window: no single one may count against the window it falls in.
+    @Test func manyPausesAreNotDrift() {
+        var m = RateDriftMonitor()
+        var t = 0.0
+        var verdicts: [RateDriftMonitor.Verdict] = []
+        for _ in 0..<40 {
+            let run = deliver(&m, from: t, seconds: 1.5, deliveredRate: 48000)
+            verdicts += run.verdicts
+            t = run.end + 0.6   // the IO stops for 0.6 s (a notification sound ending, a route settling)
+        }
+        #expect(!drifted(verdicts), "pauses between runs of normal delivery are not a rate drift")
+    }
+
+    /// The other side of the line: a device that delivers slowly WITHOUT stopping must still be caught, whatever
+    /// the hands-free rate, at the cadence the HAL really delivers it (each buffer later than its frames account for).
+    @Test(arguments: [44100.0, 32000, 24000, 16000, 8000])
+    func continuousSlowDeliveryStillFires(deliveredRate: Double) {
+        var m = RateDriftMonitor()
+        let run = deliver(&m, from: 10, seconds: 12, deliveredRate: deliveredRate)
+        #expect(drifted(run.verdicts), "a device delivering \(Int(deliveredRate)) Hz under a 48 kHz declaration is a drift")
+    }
+
+    /// Larger IO buffers (1024 frames) stretch the time each buffer's frames leave uncovered; HFP rates must still fire.
+    @Test(arguments: [24000.0, 16000, 8000])
+    func continuousSlowDeliveryWithLargerBuffersStillFires(deliveredRate: Double) {
+        var m = RateDriftMonitor()
+        let run = deliver(&m, from: 10, seconds: 12, deliveredRate: deliveredRate, frames: 1024)
+        #expect(drifted(run.verdicts))
+    }
+
+    /// Fewer frames per buffer at the declared cadence (the other way a slow device can look): still a drift.
+    @Test func shortBuffersAtFullCadenceStillFire() {
+        var m = RateDriftMonitor()
+        var t = 0.0
+        var verdicts: [RateDriftMonitor.Verdict] = []
+        while t < 12 {
+            verdicts.append(m.record(frames: 256, declaredRate: rate, hostNanos: nanos(t)))   // half of 512
+            t += 512.0 / 48000
+        }
+        #expect(drifted(verdicts))
+    }
+
+    /// Drift that begins after a pause: the restarted window catches it.
+    @Test func driftAfterAPauseIsCaught() {
+        var m = RateDriftMonitor()
+        let healthy = deliver(&m, from: 0, seconds: 8, deliveredRate: 48000)
+        let slow = deliver(&m, from: healthy.end + 30, seconds: 8, deliveredRate: 24000)
+        #expect(!drifted(healthy.verdicts))
+        #expect(drifted(slow.verdicts))
+    }
+
+    /// A drift found after a pause is bounded to the audio after the pause: the healthy window before the pause is
+    /// not the "prior" window the bound may reach into (44.1 kHz: close to the band, so that share would be large).
+    @Test func onsetBoundAfterAPauseStartsAtThePause() throws {
+        var m = RateDriftMonitor()
+        let healthy = deliver(&m, from: 0, seconds: 11, deliveredRate: 48000)   // two healthy windows
+        let slow = deliver(&m, from: healthy.end + 30, seconds: 8, deliveredRate: 44100)
+        #expect(drifted(slow.verdicts))
+        let onset = try #require(m.onsetWithinSeconds)
+        #expect(onset < 6, "the onset bound must not reach back across the pause (was \(onset) s)")
+    }
+
+    /// Short dropouts, each under the gap threshold, that add up to a real shortfall are what a drift looks like on
+    /// the wire: frames missing all the time. They must still fire.
+    @Test func frequentShortDropoutsAreStillDrift() {
+        var m = RateDriftMonitor()
+        var t = 0.0
+        var verdicts: [RateDriftMonitor.Verdict] = []
+        var n = 0
+        while t < 15 {
+            verdicts.append(m.record(frames: 512, declaredRate: rate, hostNanos: nanos(t)))
+            t += 512.0 / 48000
+            n += 1
+            if n % 10 == 0 { t += 0.03 }   // 30 ms missing every ~107 ms of audio: about 22 % short
+        }
+        #expect(drifted(verdicts), "continuous short dropouts are a delivery shortfall, not pauses")
+    }
+
+    /// The gap threshold follows the buffer: 8 buffer durations, never under 50 ms, never over half of what one
+    /// pause could take from a window before the band reads it as drift ((1 - 0.95) × 5 s / 2 = 0.125 s).
+    @Test func gapThresholdFollowsTheBuffer() {
+        let m = RateDriftMonitor()
+        #expect(abs(m.gapThresholdSeconds(previousFrames: 512, declaredRate: 48000) - 8 * 512 / 48000) < 1e-9)
+        #expect(m.gapThresholdSeconds(previousFrames: 64, declaredRate: 48000) == 0.05)
+        #expect(abs(m.gapThresholdSeconds(previousFrames: 4096, declaredRate: 48000) - 0.125) < 1e-9)
+        #expect(m.gapThresholdSeconds(previousFrames: 0, declaredRate: 48000) == 0.05)
+    }
+
+    /// Host time that runs backwards (a fallback "now" stamp beside device stamps) is no pause.
+    @Test func hostTimeGoingBackIsNotAPause() {
+        var m = RateDriftMonitor(windowSeconds: 1)
+        _ = m.record(frames: 48000, declaredRate: rate, hostNanos: nanos(10))
+        _ = m.record(frames: 0, declaredRate: rate, hostNanos: nanos(9.99))
+        let v = m.record(frames: 0, declaredRate: rate, hostNanos: nanos(11))
+        #expect(v == .healthy)
+    }
 }
