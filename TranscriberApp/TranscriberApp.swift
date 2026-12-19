@@ -219,6 +219,11 @@ struct TranscriberApp: App {
         let renamingCoordinator = coordinator
         RenameWindowController.shared.isSessionInFlight = { renamingCoordinator.isSessionInFlight(transcript: $0) }
         RenameWindowController.shared.isIdle = { state.isIdle }
+        // Re-detect decodes GBs of audio: never beside a live capture (`RedetectAvailability`).
+        RenameWindowController.shared.redetectBlockedReason = {
+            RedetectAvailability.blockedReason(isRecording: state.isRecording, isTranscribing: state.isTranscribing,
+                                               startInFlight: renamingCoordinator.isStartInFlight)
+        }
         RenameWindowController.shared.onSessionRenamed = { renamingCoordinator.transcriptRenamed(from: $0, to: $1) }
         // A name chosen during the recording that its finish could not apply (#358): the dialog starts from it.
         RenameWindowController.shared.unappliedSessionName = { renamingCoordinator.unappliedSessionName(forTranscript: $0) }

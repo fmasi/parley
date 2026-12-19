@@ -103,6 +103,9 @@ struct RenameDialog: View {
     /// The names a close would lose, each time they change (#359): the window asks before a close
     /// throws them away.
     let onUnsavedNamesChange: ([String]) -> Void
+    /// Why Re-detect can't run now (`RedetectAvailability`): nil when it can. Read in `body`, so a recording starting
+    /// while the dialog is open disables the button and stops a Re-detect already running.
+    let redetectBlockedReason: @MainActor () -> String?
 
     init(
         jsonPath: URL,
@@ -112,6 +115,7 @@ struct RenameDialog: View {
         initialChannelNames: [String: [String: String]] = [:],
         initialEcho: EchoNotice.Findings = .none,
         audio: RecordingAudioAvailability = .available,
+        redetectBlockedReason: @escaping @MainActor () -> String? = { nil },
         onSave: @escaping @MainActor ([String: String], String?, URL) async -> RenameSaveOutcome,
         onCancel: @escaping (_ transcriptRewritten: Bool) -> Void = { _ in },
         onUnsavedNamesChange: @escaping ([String]) -> Void = { _ in }
@@ -127,6 +131,7 @@ struct RenameDialog: View {
         self.onSave = onSave
         self.onCancel = onCancel
         self.onUnsavedNamesChange = onUnsavedNamesChange
+        self.redetectBlockedReason = redetectBlockedReason
     }
 
     /// Ask before a Cancel, Escape or a window close throws away kept names not yet saved (#359).
@@ -187,6 +192,13 @@ struct RenameDialog: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                // While a recording starts, runs or is finished: why Re-detect is off (`RedetectAvailability`).
+                if let blocked = redetectBlockedReason() {
+                    Label(blocked, systemImage: "record.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(channels, id: \.self) { channel in
                     // Resolved once per row: `detectedCount` filters `speakers`, and SwiftUI
                     // re-evaluates this body on every stepper tick.
@@ -216,8 +228,9 @@ struct RenameDialog: View {
                             Button("Re-detect") { confirmThenRediarize(channel: channel, count: count) }
                                 .font(.caption)
                                 // Not without the recording's audio (#29): the notice above says why.
-                                .disabled(rediarizing != nil || staleRowsChannel != nil || !audio.allowsRedetect(on: channel))
-                                .help(audio.redetectHelp(on: channel) ?? "")
+                                .disabled(rediarizing != nil || staleRowsChannel != nil || !audio.allowsRedetect(on: channel)
+                                          || redetectBlockedReason() != nil)
+                                .help(redetectBlockedReason() ?? audio.redetectHelp(on: channel) ?? "")
                         }
                     }
                     if let absorbed = absorbedClusters[channel], absorbed > 0 {
@@ -366,6 +379,11 @@ struct RenameDialog: View {
     }
 
     private func rediarize(channel: String, count: Int) {
+        // Decided again here: a recording can have started while the confirmation was up.
+        if let blocked = redetectBlockedReason() {
+            rediarizeError = blocked
+            return
+        }
         rediarizing = channel
         rediarizeError = nil
         rediarizeOutcomes[channel] = nil
@@ -638,6 +656,14 @@ struct RenameDialog: View {
         .modifier(GlassBackgroundModifier(cornerRadius: 12))
         .onChange(of: unsavedNames) { _, names in
             onUnsavedNamesChange(names)
+        }
+        // A recording started under a running Re-detect: stopped, never left to compete with the capture for memory. The
+        // transcript is only written at the very end of a Re-detect, so a cancel leaves it as it was.
+        .onChange(of: redetectBlockedReason()) { _, blocked in
+            guard RedetectAvailability.shouldStopRunning(blockedReason: blocked, isRunning: rediarizing != nil) else { return }
+            Logger.transcription.info("Re-detect stopped: a recording started")
+            rediarizeTask?.cancel()
+            rediarizeError = RedetectAvailability.stoppedNotice
         }
         .task {
             // Off the main actor: a long meeting's transcript is several hundred KB.
