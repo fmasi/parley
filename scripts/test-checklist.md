@@ -1452,6 +1452,29 @@ speakers, not headphones) so the mic hears the far side.
 - [ ] **P-02 MacBook Air M1.** The same on the Air: note the peak and the seconds per chunk in the PR.
 - [ ] **P-03 Diarizer on the Neural Engine.** Set `"diarization_compute_units": "neural_engine"` in config.json and repeat P-01 (and P-02 on the Air). PASS: the same speakers as with `"all"`; note the peak and the seconds per chunk for both, so the default can be chosen per Mac.
 
+## Streamed re-detect decode and VAD (gotcha 116) — added 2026-12-19
+
+Re-detect used to decode a whole archive at 48 kHz (a merged 2-hour call: 3.7 GB peak, 4.17 GB with mic echo
+cancellation); it now streams it into the channel's buffer. Measured on the M5 Pro on a synthetic 2-hour archive
+(debug build): 3.71 GB to 0.49 GB without echo cancellation. Watch memory with Activity Monitor's Memory column
+(or `footprint $(pgrep -x Parley)` every few seconds) and time the Re-detect from the click to the rows reloading.
+
+- [ ] **SD-01 2-hour recording, "This side", echo cancellation off.** Pick a recording of about 2 hours (merged
+  archive, the default), open it in the rename dialog and Re-detect "This side" at its people count. PASS: Parley's
+  memory peaks near 0.5 GB above where it started (it was about 3.7 GB more), the re-detect finishes, and the
+  speakers are those the previous build gave at that count (same rows, same lines under each). Note the peak and
+  the seconds.
+- [ ] **SD-02 The same with echo cancellation on.** With `"mic_echo_cancel": "on"` in config.json, on a 2-hour
+  recording made with it on, Re-detect "This side". PASS: the peak stays near 0.5 GB above the start (it was
+  about 4.2 GB), free disk dips by about 3 GB while it runs and comes back after (scratch WAVs in the temporary
+  folder), the result matches the previous build's, and no "mic echo cancellation failed" line in the log. Note
+  the peak and the seconds.
+- [ ] **SD-03 MacBook Air M1.** SD-01 and SD-02 on the Air (8 or 16 GB): no swap growth (`sysctl vm.swapusage`
+  before and after), and note the peak and the seconds for both in the PR.
+- [ ] **SD-04 VAD unchanged.** Re-transcribe the same 1-hour call with the CLI on this build and the previous
+  one. PASS: the transcripts' lines, their speakers and their `filtered` flags are identical, and the peak while
+  a 30-minute chunk is processed is about 0.2 GB lower than P-01's.
+
 ## Model update check and re-download (#349)
 - [ ] Settings → Transcription, toggle "Check for Model Updates Online" on, **Check Now**. Expected on this Mac (manifest at aed0274): "Up to date (aed0274). Hugging Face has since added Encoder_v2.mlmodelc, which this version of Parley doesn't use — a Parley update would bring it in." No "Setup", no Re-download button.
 - [ ] Rename `~/Library/Application Support/Parley/model-manifests/FluidInference_parakeet-tdt-0.6b-v3-coreml.json` aside, reopen Settings, Check Now: "No record yet of which model version…" and a **Re-download Model** button.
