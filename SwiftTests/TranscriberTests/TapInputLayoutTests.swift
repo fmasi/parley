@@ -66,10 +66,24 @@ import Testing
     /// A layout that changes under the capture rebuilds the aggregate (which checks again), at most twice a
     /// session: a device that keeps changing must not rebuild in a loop. The alarm stays up meanwhile.
     @Test func layoutRebuildsAreBounded() {
-        #expect(TapInputLayout.shouldRebuild(attemptsSoFar: 0))
-        #expect(TapInputLayout.shouldRebuild(attemptsSoFar: TapInputLayout.maxLayoutRebuilds - 1))
-        #expect(!TapInputLayout.shouldRebuild(attemptsSoFar: TapInputLayout.maxLayoutRebuilds))
         #expect(TapInputLayout.maxLayoutRebuilds == 2)
+        var latch = TapInputLayout.FaultLatch()
+        let first = latch.fault(stopping: false)
+        #expect(first == .report(rebuild: true), "the first fault of a build reports and rebuilds")
+        let sameBuild = latch.fault(stopping: false)
+        #expect(sameBuild == .none, "once per build: the cycles after it are dropped silently")
+        #expect(latch.reportedThisBuild)
+        latch.newBuild()
+        #expect(!latch.reportedThisBuild)
+        let second = latch.fault(stopping: false)
+        #expect(second == .report(rebuild: true))
+        latch.newBuild()
+        let third = latch.fault(stopping: false)
+        #expect(third == .report(rebuild: false), "reported, but no third rebuild: a device that keeps changing cannot loop")
+        latch.newBuild()
+        let fourth = latch.fault(stopping: false)
+        #expect(fourth == .report(rebuild: false))
+        #expect(latch.rebuilds == TapInputLayout.maxLayoutRebuilds)
     }
 
     /// Stable words in the record (`.diag.jsonl` reason).
@@ -84,7 +98,7 @@ import Testing
     @Test func refusalMessageNamesTheFix() {
         let m = TapInputLayout.Refusal.anchorHasInputs.message
         #expect(m.contains("microphone"))
-        #expect(m.contains("speakers"))
+        #expect(m.contains("Connect headphones"))
         for r in [TapInputLayout.Refusal.anchorInputsUnreadable, .extraInputStreams] {
             #expect(!r.message.isEmpty)
             #expect(r.message.contains("other side"))
@@ -95,5 +109,25 @@ import Testing
     @Test func layoutEventCountsAgainstQuality() {
         #expect(CaptureEventKind.qualityCompromising.contains(.tapStreamLayout))
         #expect(CaptureEventKind.tapStreamLayout.rawValue == "tapStreamLayout")
+    }
+
+    /// A stop under way: nothing is reported or rebuilt, and the build's report is still owed.
+    @Test func aStoppingSessionNeitherReportsNorRebuilds() {
+        var latch = TapInputLayout.FaultLatch()
+        let stopping = latch.fault(stopping: true)
+        #expect(stopping == .none && !latch.reportedThisBuild && latch.rebuilds == 0)
+    }
+
+    /// A refusal while recording says what to do in the alarm, not only in the log: no "start again" mid-session.
+    @Test func midSessionRefusalsSayWhatToDo() {
+        for refusal in [TapInputLayout.Refusal.anchorHasInputs, .anchorInputsUnreadable, .extraInputStreams] {
+            #expect(refusal.alarmMessage.contains("isn’t being recorded"))
+            #expect(refusal.alarmMessage.contains("System Settings > Sound"))
+            #expect(!refusal.alarmMessage.contains("start again"))
+            #expect(refusal.message.contains("start again"))
+        }
+        #expect(TapInputLayout.Refusal.anchorHasInputs.message.contains("Connect headphones or choose another output"))
+        #expect(!TapInputLayout.Refusal.anchorHasInputs.message.contains("speakers"),
+                "speakers without a microphone would already have been chosen")
     }
 }

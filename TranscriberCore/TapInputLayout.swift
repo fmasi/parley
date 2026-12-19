@@ -27,15 +27,30 @@ public enum TapInputLayout {
         /// knows, so no stream is taken as the tap's by position.
         case extraInputStreams = "extra_input_streams"
 
-        /// What a start that fails on this says (the helper's "Capture failed: …" reply).
+        /// What a start that fails on this says (the helper's "Capture failed: …" reply). An output without a
+        /// microphone, the Mac's speakers among them, would already have been chosen to keep time: what is left is
+        /// headphones or another output.
         public var message: String {
             switch self {
             case .anchorHasInputs:
-                return "The other side can't be recorded while the sound plays through a device that also has a microphone, and no output without one was found to keep time. Play the call through the Mac's speakers or headphones, then start again."
+                return "The other side can't be recorded while the sound plays through a device that also has a microphone, and no output without one was found to keep time. Connect headphones or choose another output in System Settings > Sound, then start again."
             case .anchorInputsUnreadable:
-                return "The other side can't be recorded: the sound output device didn't say whether it has a microphone. Choose another output in System Settings > Sound, then start again."
+                return "The other side can't be recorded: the sound output device didn't say whether it has a microphone. Connect headphones or choose another output in System Settings > Sound, then start again."
             case .extraInputStreams:
                 return "The other side can't be recorded: the system audio capture came back with more than one input, and Parley can't tell which one is the call. Choose another output in System Settings > Sound, then start again."
+            }
+        }
+
+        /// What the alarm says when a rebuild during a recording is refused (the output changed under it): the
+        /// recording goes on with the microphone, and the user can act now.
+        public var alarmMessage: String {
+            switch self {
+            case .anchorHasInputs:
+                return "The other side isn’t being recorded: the sound now plays through a device that also has a microphone, and no output without one was found to keep time. Connect headphones or choose another output in System Settings > Sound."
+            case .anchorInputsUnreadable:
+                return "The other side isn’t being recorded: the sound output device didn’t say whether it has a microphone. Connect headphones or choose another output in System Settings > Sound."
+            case .extraInputStreams:
+                return "The other side isn’t being recorded: the system audio capture came back with more than one input, and Parley can’t tell which one is the call. Choose another output in System Settings > Sound."
             }
         }
     }
@@ -73,5 +88,31 @@ public enum TapInputLayout {
     /// and the write-progress alarm ("The other side's audio arrives but can't be recorded") stays up.
     public static let maxLayoutRebuilds = 2
 
-    public static func shouldRebuild(attemptsSoFar: Int) -> Bool { attemptsSoFar < maxLayoutRebuilds }
+    /// The IOProc's layout fault (`holdsOnlyTheTap` false): reported once per build, and a rebuild asked for at most
+    /// `maxLayoutRebuilds` times a session. The helper holds one under its state lock; the IO cycle reads
+    /// `reportedThisBuild` (a Bool), and only the first fault of a build calls `fault`.
+    public struct FaultLatch: Equatable, Sendable {
+        public enum Action: Equatable, Sendable {
+            /// Already reported for this build, or the session is stopping.
+            case none
+            /// Report it; rebuild while the session's rebuilds last.
+            case report(rebuild: Bool)
+        }
+
+        public private(set) var reportedThisBuild = false
+        public private(set) var rebuilds = 0
+
+        public init() {}
+
+        /// A build published its format: its faults are reported again. The session's rebuild count stays.
+        public mutating func newBuild() { reportedThisBuild = false }
+
+        public mutating func fault(stopping: Bool) -> Action {
+            guard !reportedThisBuild, !stopping else { return .none }
+            reportedThisBuild = true
+            guard rebuilds < TapInputLayout.maxLayoutRebuilds else { return .report(rebuild: false) }
+            rebuilds += 1
+            return .report(rebuild: true)
+        }
+    }
 }

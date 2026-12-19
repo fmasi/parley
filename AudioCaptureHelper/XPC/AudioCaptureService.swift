@@ -1549,6 +1549,11 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         tap.onEvent = { [weak self] kind, severity, detail in
             self?.record(kind, severity, detail)
         }
+        // A rebuild during the recording refused the aggregate (`TapInputLayout`): the alarm says what to do. Cleared
+        // like any failed recovery, by the next rung that succeeds or the tap's first frames.
+        tap.onLayoutRefused = { [weak self] refusal in
+            self?.raiseAlarm(.remoteRecoveryFailed, refusal.alarmMessage)
+        }
         try wireTapHealer(to: tap, token: token)
         // srst: the ladder forgets the episode and runs one immediate `rebuildTap` rung, whose rebuild
         // re-registers the system listeners; the mic's AVCaptureSession is reopened too. The output

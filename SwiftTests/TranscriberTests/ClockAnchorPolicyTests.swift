@@ -154,4 +154,78 @@ import Testing
         #expect(!ClockAnchorPolicy.shouldRemediate(attemptsSoFar: ClockAnchorPolicy.maxDriftRemediations))
         #expect(!ClockAnchorPolicy.shouldRemediate(attemptsSoFar: ClockAnchorPolicy.maxDriftRemediations + 5))
     }
+
+    // MARK: - The build's whole decision (`plan`): what clocks the aggregate, what it says, whether it is refused
+
+    private func plan(output: ClockAnchorPolicy.AnchorCandidate, at outputIndex: Int?,
+                      among candidates: [ClockAnchorPolicy.AnchorCandidate],
+                      drift: Bool = false) -> ClockAnchorPolicy.AnchorPlan {
+        ClockAnchorPolicy.plan(output: output, outputIndex: outputIndex, candidates: candidates, forcedByDrift: drift)
+    }
+
+    /// The case the layout rule exists for: sound through a USB headset on a Mac with speakers. The speakers clock the
+    /// aggregate, so its only input is the tap's; the user still hears the headset.
+    @Test func usbHeadsetAndBuiltInSpeakersClockOffTheSpeakers() {
+        let headset = candidate(inputs: 1)
+        let list = [headset, candidate(builtIn: true)]
+        let p = plan(output: headset, at: 0, among: list)
+        #expect(p.decision == .reanchor(.outputHasInputs))
+        #expect(p.anchor == .candidate(1) && p.anchorInputStreams == 0)
+        #expect(p.refusal == nil && p.note == nil)
+    }
+
+    /// Nothing without a microphone to move to: refused, never a Bluetooth device as the fallback clock.
+    @Test func nothingEligibleIsRefusedNeverBluetooth() {
+        let headset = candidate(inputs: 1)
+        let airPods = candidate(inputs: 0, bluetooth: true)
+        let p = plan(output: headset, at: 0, among: [headset, airPods])
+        #expect(p.anchor == .output && p.refusal == .anchorHasInputs)
+        let unreadable = candidate(inputs: nil)
+        let q = plan(output: unreadable, at: 0, among: [unreadable, airPods])
+        #expect(q.decision == .reanchor(.outputHasInputs))
+        #expect(q.anchor == .output && q.refusal == .anchorInputsUnreadable)
+    }
+
+    /// An output that is fine is kept, and nothing is said.
+    @Test func aCleanOutputIsKept() {
+        let speakers = candidate(builtIn: true)
+        let p = plan(output: speakers, at: 0, among: [speakers])
+        #expect(p == ClockAnchorPolicy.AnchorPlan(decision: .keepOutput, anchor: .output, anchorInputStreams: 0, note: nil, refusal: nil))
+    }
+
+    /// AirPods (with their microphone) and speakers: the speakers clock it, as before.
+    @Test func bluetoothOutputClocksOffTheSpeakers() {
+        let airPods = candidate(inputs: 1, bluetooth: true)
+        let p = plan(output: airPods, at: 1, among: [candidate(builtIn: true), airPods])
+        #expect(p.decision == .reanchor(.bluetoothVolatileRate) && p.anchor == .candidate(0) && p.refusal == nil)
+    }
+
+    /// Bluetooth with no other output: kept with no safety net (a warning), and refused for its microphone. The
+    /// refusal is the build's answer; the note is what the log says about the clock.
+    @Test func bluetoothAloneIsWarnedAndRefusedForItsMicrophone() {
+        let airPods = candidate(inputs: 1, bluetooth: true)
+        let p = plan(output: airPods, at: 0, among: [airPods])
+        #expect(p.anchor == .output && p.note == .noSafetyNet(.bluetoothVolatileRate) && p.refusal == .anchorHasInputs)
+        let headphones = candidate(inputs: 0, bluetooth: true)
+        let q = plan(output: headphones, at: 0, among: [headphones])
+        #expect(q.note == .noSafetyNet(.bluetoothVolatileRate) && q.refusal == nil)
+    }
+
+    /// Degraded now with nothing better: the anomaly at build. When the best full-rate device IS the output, it says so.
+    @Test func degradedWithNothingBetterSaysWhich() {
+        let slow = candidate(rate: 24000)
+        let p = plan(output: slow, at: 0, among: [slow])
+        #expect(p.note == .noFullRateAnchor(.degradedRate, alreadyBest: false) && p.anchor == .output)
+        let speakers = candidate(builtIn: true)
+        let q = plan(output: speakers, at: 0, among: [speakers], drift: true)
+        #expect(q.decision == .reanchor(.driftRemediation))
+        #expect(q.note == .noFullRateAnchor(.driftRemediation, alreadyBest: true) && q.anchor == .output && q.refusal == nil)
+    }
+
+    /// The default output missing from the device list (a race): the plan still moves to an eligible device.
+    @Test func anOutputNotInTheListStillMoves() {
+        let headset = candidate(inputs: 2)
+        let p = plan(output: headset, at: nil, among: [candidate(builtIn: true)])
+        #expect(p.anchor == .candidate(0) && p.refusal == nil)
+    }
 }
