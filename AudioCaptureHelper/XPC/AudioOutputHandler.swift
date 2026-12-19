@@ -115,6 +115,9 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Whether the remote is expected right now (the watchdog's last gate reading, lock-only). Read on
     /// the audio queue per system append.
     var systemGateOpen: (() -> Bool)?
+    /// Whether the watchdog saw nothing playing since the last tap append, taken (cleared) by the call
+    /// (`OutputIdleLatch`, lock-only). Read on the audio queue once per tap append.
+    var systemOutputWentIdle: (() -> Bool)?
     /// System frames (real and padding) written while the gate was open: judged against
     /// `systemExpectedSeconds` at finalize (round 2 item 17). Audio-queue confined. Never reset.
     private var gateOpenSystemFrames = GateOpenFrameCounter()
@@ -510,9 +513,12 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
         totalSystemFramesWritten += Int64(samples.count)
         noteWritten(Int64(samples.count), track: .system)
         gateOpenSystemFrames.add(pad + Int64(samples.count), gateOpen: systemGateOpen?() ?? true)
-        // The tap path is where the 2026-08-04 corruption was written. This is its tripwire.
+        // The tap path is where the 2026-08-04 corruption was written. This is its tripwire. A pad that covers
+        // a stretch with nothing playing (the tap's IO stops then, gotcha 78) is not a deficit.
         notePadding(
-            systemPadMonitor.record(padFrames: pad, dataFrames: Int64(samples.count), rate: rate),
+            systemPadMonitor.record(
+                padFrames: pad, dataFrames: Int64(samples.count), rate: rate,
+                outputWentIdle: systemOutputWentIdle?() ?? false),
             track: "system")
         return OpenTapCycle(
             lead: lead,

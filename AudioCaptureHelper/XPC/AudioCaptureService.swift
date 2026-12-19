@@ -659,6 +659,8 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
             // Lock-only: the watchdog's cached last gate reading, for counting the frames written while the
             // remote was expected (round 2 item 17).
             outputHandler.systemGateOpen = { [weak self] in self?.livenessWatchdog.lastGateOpen ?? true }
+            // Lock-only: whether a tick saw nothing playing since the last tap append (`OutputIdleLatch`).
+            outputHandler.systemOutputWentIdle = { [weak self] in self?.livenessWatchdog.takeOutputWentIdle() ?? false }
             outputHandler.onStreamStopped = { [weak self, weak outputHandler] error in
                 self?.handleStreamStopped(error, from: outputHandler)
             }

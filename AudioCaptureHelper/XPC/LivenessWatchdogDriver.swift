@@ -19,7 +19,10 @@ final class LivenessWatchdogDriver {
     /// a promotion seen on a tick, or the bounded expiry — whichever comes first, once. Queue-confined.
     private var sleepPause = SleepPauseClock()
     private let outputActivity = OutputActivityProbe()
-    private let gateOpenLock = OSAllocatedUnfairLock<Bool>(initialState: true)
+    /// The last tick's gate reading and whether a tick saw nothing playing since the tap's last append
+    /// (`OutputIdleLatch`), under one lock: the tick writes both at once.
+    private struct GateState { var open = true; var idle = OutputIdleLatch() }
+    private let gateOpenLock = OSAllocatedUnfairLock<GateState>(initialState: GateState())
 
     var lastMicHeartbeatNanos: (() -> UInt64)?
     var lastSystemHeartbeatNanos: (() -> UInt64)?
@@ -41,7 +44,10 @@ final class LivenessWatchdogDriver {
     var fullWakeProbe: (() -> Bool?)?
     /// The last tick's gate reading. Cheap and lock-only, so `trackHealth()` (H6) can read it from
     /// the audio queue; the probe itself is a HAL read and must not run there.
-    var lastGateOpen: Bool { gateOpenLock.withLock { $0 } }
+    var lastGateOpen: Bool { gateOpenLock.withLock { $0.open } }
+    /// Whether a tick saw nothing playing since the last call, and clears it: the tap's append takes it, so the
+    /// pad that covers an idle stretch is not counted as a delivery deficit (`PadRatioMonitor`). Lock-only.
+    func takeOutputWentIdle() -> Bool { gateOpenLock.withLock { $0.idle.take() } }
 
     private static func freshMonitors() -> [CaptureTrack: TrackLivenessMonitor] {
         [.mic: TrackLivenessMonitor(track: CaptureTrack.mic.rawValue),
@@ -160,6 +166,7 @@ final class LivenessWatchdogDriver {
         timer?.cancel(); timer = nil
         monitors = Self.freshMonitors()
         sleepPause = SleepPauseClock()
+        gateOpenLock.withLock { $0.idle.reset() }
     }
 
     private func tick() {
@@ -173,7 +180,7 @@ final class LivenessWatchdogDriver {
             resume(work, reason: "implicit wake: \(reason)")
         }
         let gateOpen = outputActivity.othersRunningOutput()
-        gateOpenLock.withLock { $0 = gateOpen }
+        gateOpenLock.withLock { $0.open = gateOpen; $0.idle.tick(gateOpen: gateOpen) }
         // Paused for sleep (a DarkWake tick): nothing is expected of either track — the app records the
         // sleep as a capture gap (final review H-M4). The 2 s cap in accountGate bounds the first tick after
         // the pause.

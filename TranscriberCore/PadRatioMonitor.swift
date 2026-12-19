@@ -67,15 +67,23 @@ public struct PadRatioMonitor {
     }
 
     /// Feed one append. `padFrames` is the silence just fabricated, `dataFrames` the real samples
-    /// written alongside it.
-    public mutating func record(padFrames newPad: Int64, dataFrames: Int64, rate: Double) -> Verdict {
+    /// written alongside it. `outputWentIdle`: nothing was playing at some point since the previous append
+    /// (`OutputIdleLatch`, the tap only), so this pad covers a stretch with nothing to capture.
+    ///
+    /// Padding counts only when frames went missing: never the pad that arrives WITH the first delivered
+    /// frame (the tap has no buffers before it, so the leading pad comes in that same append: a start offset,
+    /// gotcha 66), and never the pad after the output went idle (the tap's IO stops while nothing plays,
+    /// gotcha 78). The data alongside it counts as usual.
+    public mutating func record(padFrames newPad: Int64, dataFrames: Int64, rate: Double, outputWentIdle: Bool = false) -> Verdict {
         guard rate > 0, !reported else { return .notYet }
         // Nothing counts until the track proves it can deliver. Once it has, everything counts —
         // including padding, which is the whole point.
+        let deliveredBefore = hasDeliveredData
         if dataFrames > 0 { hasDeliveredData = true }
         guard hasDeliveredData else { return .notYet }
-        padFrames += max(0, newPad)
-        totalFrames += max(0, newPad) + max(0, dataFrames)
+        let countedPad = deliveredBefore && !outputWentIdle ? max(0, newPad) : 0
+        padFrames += countedPad
+        totalFrames += countedPad + max(0, dataFrames)
 
         let totalSeconds = Double(totalFrames) / rate
         guard totalSeconds >= minimumSeconds, totalFrames > 0 else { return .notYet }
@@ -98,4 +106,30 @@ public struct PadRatioMonitor {
         totalFrames = 0
         reported = false
     }
+}
+
+
+/// Whether the output went idle since the tap's last append: the liveness watchdog's tick marks it when no other
+/// process is running output (`OutputActivity`, the gate), and the next system append takes the mark
+/// (`PadRatioMonitor.record(outputWentIdle:)`). The tap delivers nothing while nothing plays (gotcha 78), so the
+/// pad that append brings covers that stretch. A mark only ever drops ONE append's pad: a device delivering short
+/// while something plays keeps the gate open, and its pad, spread over every append, still counts. The probe
+/// fails open (reads "playing"), so a probe that cannot answer leaves the pad counted, as before.
+public struct OutputIdleLatch: Sendable {
+    private var idleSeen = false
+
+    public init() {}
+
+    /// One watchdog tick's gate reading.
+    public mutating func tick(gateOpen: Bool) {
+        if !gateOpen { idleSeen = true }
+    }
+
+    /// Whether a tick saw the output idle since the last take; clears the mark.
+    public mutating func take() -> Bool {
+        defer { idleSeen = false }
+        return idleSeen
+    }
+
+    public mutating func reset() { idleSeen = false }
 }

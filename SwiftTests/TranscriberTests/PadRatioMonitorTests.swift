@@ -217,4 +217,84 @@ import Testing
         var monitor = PadRatioMonitor()
         #expect(monitor.record(padFrames: 100, dataFrames: 100, rate: 0) == .notYet)
     }
+
+    // MARK: - Padding over a stretch with nothing to capture (the tap is idle while nothing plays)
+
+    /// The tap's real shape (gotchas 66 / 78): it delivers NOTHING while the output is idle, so the leading pad
+    /// never arrives on its own. It comes in the same append as the first delivered buffer: up to 60 s of pad
+    /// beside 512 frames. That pad is before the first delivered frame, a start offset (gotcha 66), and must not
+    /// count. The test above feeds the pad alone, which the tap path never does.
+    @Test func leadingPadDeliveredWithTheFirstBufferIsNotCorruption() {
+        var monitor = PadRatioMonitor()
+        var fired: PadRatioMonitor.Verdict?
+        var v = monitor.record(padFrames: 48_000 * 60, dataFrames: 512, rate: Self.rate())
+        if case .excessive = v { fired = v }
+        for _ in 0..<300 {
+            v = monitor.record(padFrames: 0, dataFrames: 48_000, rate: Self.rate())
+            if case .excessive = v, fired == nil { fired = v }
+        }
+        #expect(fired == nil, "a call that starts a minute after the recording is not a corrupted recording")
+    }
+
+    /// Mid-chunk: a video played, then nothing for two minutes, then the call. The pad that covers the idle
+    /// stretch arrives with the first buffer after it, and the liveness watchdog saw nothing playing meanwhile
+    /// (`outputWentIdle`). Nothing could be captured, so nothing went missing.
+    @Test func padAfterTheOutputWentIdleIsNotCorruption() {
+        var monitor = PadRatioMonitor()
+        var fired: PadRatioMonitor.Verdict?
+        for _ in 0..<20 {
+            let v = monitor.record(padFrames: 0, dataFrames: 48_000, rate: Self.rate())
+            if case .excessive = v { fired = v }
+        }
+        var v = monitor.record(padFrames: 48_000 * 60, dataFrames: 512, rate: Self.rate(), outputWentIdle: true)
+        if case .excessive = v { fired = v }
+        v = monitor.record(padFrames: 48_000 * 60, dataFrames: 512, rate: Self.rate(), outputWentIdle: false)
+        if case .excessive = v { fired = v }
+        #expect(fired != nil, "the same pad with the output busy all along is a deficit (control)")
+
+        var idle = PadRatioMonitor()
+        var idleFired: PadRatioMonitor.Verdict?
+        for _ in 0..<20 { _ = idle.record(padFrames: 0, dataFrames: 48_000, rate: Self.rate()) }
+        for _ in 0..<2 {
+            let w = idle.record(padFrames: 48_000 * 60, dataFrames: 512, rate: Self.rate(), outputWentIdle: true)
+            if case .excessive = w { idleFired = w }
+        }
+        for _ in 0..<120 {
+            let w = idle.record(padFrames: 0, dataFrames: 48_000, rate: Self.rate())
+            if case .excessive = w, idleFired == nil { idleFired = w }
+        }
+        #expect(idleFired == nil, "two minutes with nothing playing is not a delivery deficit")
+    }
+
+    /// The incident's shape stays caught: a device delivering half while something plays the whole time.
+    /// An idle mark on one append drops that append's pad only.
+    @Test func deficitWithAnIdleBlipStillFires() {
+        var monitor = PadRatioMonitor()
+        var fired: PadRatioMonitor.Verdict?
+        for second in 0..<120 {
+            let v = monitor.record(padFrames: 24_000, dataFrames: 24_000, rate: Self.rate(), outputWentIdle: second == 10)
+            if case .excessive = v, fired == nil { fired = v }
+        }
+        #expect(fired != nil)
+    }
+
+    /// The watchdog's side: a tick that sees nothing playing marks the next append; the mark is taken once.
+    @Test func outputIdleLatch() {
+        var latch = OutputIdleLatch()
+        let fresh = latch.take()
+        #expect(!fresh)
+        latch.tick(gateOpen: true)
+        let afterOpen = latch.take()
+        #expect(!afterOpen)
+        latch.tick(gateOpen: false)
+        latch.tick(gateOpen: true)
+        let marked = latch.take()
+        #expect(marked, "a closed tick since the last append marks it, even if the gate opened again")
+        let again = latch.take()
+        #expect(!again, "taken once")
+        latch.tick(gateOpen: false)
+        latch.reset()
+        let afterReset = latch.take()
+        #expect(!afterReset)
+    }
 }
