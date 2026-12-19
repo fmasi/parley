@@ -1,6 +1,7 @@
 import AVFoundation
 import Testing
 import Foundation
+import FluidAudio
 @testable import TranscriberCore
 
 struct VadSpeechMapTests {
@@ -83,63 +84,116 @@ struct VadSpeechMapAnalyzeSamplesTests {
     }
 }
 
-/// `analyze(audioPath:)` reads the file itself, a block at a time at 16 kHz, instead of FluidAudio's file
-/// path, which decoded a whole chunk at 48 kHz first (2.0 GB and 20 s for 61 minutes). The samples it
-/// hands the VAD are the ones the whole-file reader produces.
-@Suite("VadSpeechMap block reading")
-struct VadSpeechMapBlockReadingTests {
-    private func wav(_ samples: [Float], rate: Double) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vad-\(UUID().uuidString).wav")
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
-        let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        if !samples.isEmpty {
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))!
-            buffer.frameLength = AVAudioFrameCount(samples.count)
-            samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
-            try file.write(from: buffer)
+/// The VAD streams (#perf): `analyze` reads a file a block at a time and hands the model one 4096-sample window
+/// at a time through FluidAudio's `processStreamingChunk`, carrying the model's state, instead of holding the
+/// stream at 16 kHz and letting `VadManager.process(_:)` copy it into windows (each stream held twice, ~230 MB
+/// an hour). The windows are the ones `process` cuts — from sample 0, 4096 each, the last one partial — so the
+/// probabilities are the same, bit for bit.
+@Suite("VadSpeechMap streaming")
+struct VadSpeechMapStreamingTests {
+    /// Blocks of the given sizes over 0, 1, 2, …
+    static func blocks(_ sizes: [Int]) -> (read: () -> [Float], all: [Float]) {
+        var next = 0
+        var pieces = sizes.map { n -> [Float] in defer { next += n }; return (next..<(next + n)).map(Float.init) }
+        let all = pieces.flatMap { $0 }
+        return ({ pieces.isEmpty ? [] : pieces.removeFirst() }, all)
+    }
+
+    /// The windows `VadManager.process(_ samples:)` cuts from the whole stream.
+    static func processWindows(_ samples: [Float]) -> [[Float]] {
+        stride(from: 0, to: samples.count, by: VadSpeechMap.windowSize).map {
+            Array(samples[$0..<min($0 + VadSpeechMap.windowSize, samples.count)])
         }
-        return url
     }
 
-    private func tone(seconds: Double, rate: Double) -> [Float] {
-        (0..<Int(seconds * rate)).map { Float(0.3 * sin(2 * .pi * 220 * Double($0) / rate)) }
+    @Test(arguments: [[65_536, 65_536, 1_000], [4_096, 4_096], [1, 4_095, 4_097, 3], [10_000], [100, 50], [8_192]])
+    func theWindowsAreTheOnesProcessCuts(sizes: [Int]) async throws {
+        let (read, all) = Self.blocks(sizes)
+        var windows: [[Float]] = []
+        var states: [Int] = []
+        let probabilities = try await VadSpeechMap.probabilities(readBlock: read, initial: 0) { window, state in
+            windows.append(window); states.append(state)
+            return (Float(window.count), state + 1)
+        }
+        #expect(windows == Self.processWindows(all))
+        #expect(states == Array(0..<windows.count), "each window gets the state the one before it left")
+        #expect(probabilities == windows.map { Float($0.count) })
     }
 
-    @Test func a48kHzFileReadsAsTheWholeFileReaderReadsIt() throws {
-        let url = try wav(tone(seconds: 5.3, rate: 48_000), rate: 48_000); defer { try? FileManager.default.removeItem(at: url) }
-        let blocks = try VadSpeechMap.samples16k(contentsOf: url)
-        let whole = try AudioDecode.mono16kHzFloat(contentsOf: url)
-        #expect(abs(blocks.count - whole.count) <= 1)
-        let worst = zip(blocks, whole).map { abs($0 - $1) }.max() ?? 1
-        #expect(worst < 1e-3, "differs by \(worst)")
+    /// A cancel of the calling task stops the analysis before the next window, as a `CancellationError`.
+    @Test func aCancelStopsItBeforeTheNextWindow() async throws {
+        let (calls, cancelled) = await Task { () -> (Int, Bool) in
+            let (read, _) = Self.blocks([40_000])
+            var calls = 0
+            do {
+                _ = try await VadSpeechMap.probabilities(readBlock: read, initial: 0) { _, s in
+                    calls += 1
+                    if calls == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                    return (0.5, s + 1)
+                }
+                return (calls, false)
+            } catch is CancellationError {
+                return (calls, true)
+            } catch {
+                return (calls, false)
+            }
+        }.value
+        #expect(cancelled)
+        #expect(calls == 2, "no window runs after the cancel")
     }
 
-    @Test func a16kHzFileIsReadUnchanged() throws {
-        let samples = tone(seconds: 2, rate: 16_000)
-        let url = try wav(samples, rate: 16_000); defer { try? FileManager.default.removeItem(at: url) }
-        #expect(try VadSpeechMap.samples16k(contentsOf: url) == samples)
+    @Test func noSamplesIsNoWindows() async throws {
+        var calls = 0
+        let probabilities = try await VadSpeechMap.probabilities(readBlock: { [] }, initial: 0) { _, s in calls += 1; return (1, s) }
+        #expect(probabilities.isEmpty && calls == 0)
     }
 
-    @Test func anEmptyFileHasNoSamples() throws {
-        let url = try wav([], rate: 48_000); defer { try? FileManager.default.removeItem(at: url) }
-        #expect(try VadSpeechMap.samples16k(contentsOf: url).isEmpty)
+    /// A failure of the model on one window is the analysis' failure, as `process` threw it.
+    @Test func aWindowThatFailsFailsTheAnalysis() async throws {
+        struct ModelFailed: Error {}
+        let (read, _) = Self.blocks([20_000])
+        await #expect(throws: ModelFailed.self) {
+            _ = try await VadSpeechMap.probabilities(readBlock: read, initial: 0) { _, s in
+                if s == 2 { throw ModelFailed() }
+                return (0.5, s + 1)
+            }
+        }
     }
-}
 
-extension VadSpeechMapBlockReadingTests {
-    /// A file whose header claims more audio than it holds (a lagging writer, a truncated copy): the
-    /// reader returns the audio that is there and stops, it does not throw the whole file away.
-    @Test(arguments: [16_000.0, 48_000.0])
-    func aHeaderThatOverReportsReadsTheAudioThatIsThere(rate: Double) throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vad-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try RecoveryFixtures.writeFakeWav(at: url, seconds: 1, sampleRate: Int(rate))
-        var data = try Data(contentsOf: url)
-        let claimed = UInt32(2 * rate) * 2  // two seconds of 16-bit mono, against one written
-        withUnsafeBytes(of: (36 + claimed).littleEndian) { data.replaceSubrange(4..<8, with: $0) }
-        withUnsafeBytes(of: claimed.littleEndian) { data.replaceSubrange(40..<44, with: $0) }
-        try data.write(to: url)
-        let samples = try VadSpeechMap.samples16k(contentsOf: url)
-        #expect(abs(samples.count - 16_000) <= 64, "read \(samples.count) samples")
+    static let ami = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("fixtures/diarization/ES2004a.Mix-Headset.wav")
+
+    /// With the real Silero model: the streamed probabilities are `process(samples)`'s, bit for bit, over the AMI
+    /// fixture (17 min, 4,099 windows and a partial one of 171 samples). The model is fetched where the tests may
+    /// (`TestModels.ensureVAD`, as the diarization tests fetch theirs); skipped only locally without it, and with
+    /// `PARLEY_REQUIRE_AMI_FIXTURE=1` a missing fixture or model fails.
+    @Test func theStreamedProbabilitiesAreProcesssBitForBit() async throws {
+        let required = ProcessInfo.processInfo.environment["PARLEY_REQUIRE_AMI_FIXTURE"] == "1"
+        guard FileManager.default.fileExists(atPath: Self.ami.path), try await TestModels.ensureVAD() else {
+            #expect(!required, "PARLEY_REQUIRE_AMI_FIXTURE=1 but the AMI fixture or the VAD model is missing")
+            return
+        }
+        FluidAudioRuntime.configure()
+        let manager = try await VadManager()
+        let samples = try AudioDecode.mono16kHzFloat(contentsOf: Self.ami)
+        #expect(samples.count % VadSpeechMap.windowSize != 0, "the fixture ends in a partial window")
+        let whole = try await manager.process(samples).map(\.probability)
+
+        let reader = try Mono16kReader(url: Self.ami)
+        let streamed = try await VadSpeechMap.probabilities(readBlock: { try reader.read(maxFrames: 1 << 16) },
+                                                            initial: VadStreamState.initial()) { window, state in
+            let result = try await manager.processStreamingChunk(window, state: state)
+            return (result.probability, result.state)
+        }
+        #expect(streamed.count == whole.count)
+        #expect(streamed == whole, "first difference at \(firstDifference(streamed, whole))")
+
+        // And through the actor's own two entry points: the regions they report are the windows' probabilities.
+        let map = VadSpeechMap()
+        let fromFile = try #require(try await map.analyze(audioPath: Self.ami))
+        #expect(fromFile.map(\.probability) == whole)
+        #expect(fromFile.last?.end == Double(whole.count) * Double(VadSpeechMap.windowSize) / 16_000)
+        let fromSamples = try #require(try await map.analyze(samples: samples))
+        #expect(fromSamples.map(\.probability) == whole)
     }
 }

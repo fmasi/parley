@@ -192,6 +192,18 @@ import AVFoundation
         #expect(none.contains("0 speakers found") && none.contains("2 echo voices kept separate"))
     }
 
+    /// A re-detect whose echo cancellation fell back to the raw mic says so under the row (#342: never silent).
+    @Test func aReDetectThatFellBackToTheRawMicSaysSo() {
+        var outcome = TranscriptRediarizer.Outcome(speakerCount: 1, segmentsRelabeled: 3, echoClusters: 0, echoFlagged: 0)
+        #expect(EchoNotice.redetectEchoCancelFallback(outcome) == nil)
+        outcome.echoCancelFallbacks = 1
+        let one = EchoNotice.redetectEchoCancelFallback(outcome) ?? ""
+        #expect(one.hasPrefix("Echo cancellation failed on 1 audio file, so its raw microphone audio was used"), "\(one)")
+        #expect(one.contains("other side's voice may show up on this side"))
+        outcome.echoCancelFallbacks = 3
+        #expect(EchoNotice.redetectEchoCancelFallback(outcome)?.contains("3 audio files, so their raw microphone") == true)
+    }
+
     // MARK: - The people count the stepper pre-fills
 
     @Test func thePeopleCountLeavesTheEchoVoiceOut() {

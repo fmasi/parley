@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import TranscriberCore
-import struct FluidAudio.VadResult
+import struct FluidAudio.VadStreamState
 import class FluidAudio.AsrManager
 
 /// Speech models at rest: when Parley no longer needs them they are let go (an idle diarizer manager holds about
@@ -224,12 +224,12 @@ private actor LoadCounter {
     func bump() { count += 1 }
 }
 
-/// A VAD model that holds its analysis until the test lets it go.
+/// A VAD model that holds its analysis until the test lets it go (at its first window; once let go, every window passes).
 private struct HeldVad: SpeechActivityDetecting {
     let latch: Latch
-    func process(_ samples: [Float]) async throws -> [VadResult] {
+    func probability(ofWindow window: [Float], state: VadStreamState) async throws -> (probability: Float, state: VadStreamState) {
         await latch.wait()
-        return []
+        return (0, state)
     }
 }
 

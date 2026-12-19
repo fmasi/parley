@@ -243,7 +243,7 @@ import Testing
     }
 
     private func redetect(_ t: URL, _ source: String = "local", at count: Int, with d: any DiarizationProvider,
-                          cache: SpeakerAnalysisCache?, canceller: (any MicEchoSampleCancelling)? = nil,
+                          cache: SpeakerAnalysisCache?, canceller: (any MicEchoCancelling)? = nil,
                           log: ProgressLog? = nil) async throws -> TranscriptRediarizer.Outcome {
         try await TranscriptRediarizer.rediarize(transcript: t, source: source, speakerCount: count, diarizer: d,
                                                  speakerAnalysis: cache, echoCanceller: canceller,
@@ -355,21 +355,21 @@ import Testing
     // MARK: - The echo canceller in the key (#341 review)
 
     /// Counts its calls; passes the mic through, or throws on the calls listed.
-    final class CountingCanceller: MicEchoSampleCancelling, @unchecked Sendable {
+    final class CountingCanceller: MicEchoCancelling, @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0
         private let failing: Set<Int>
         init(failing: Set<Int> = []) { self.failing = failing }
         var calls: Int { lock.withLock { count } }
-        func cancelEcho(microphone: [Float], reference: [Float]) throws -> (samples: [Float], framesReverted: Int) {
+        func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord {
             let call = lock.withLock { count += 1; return count }
             if failing.contains(call) { throw CocoaError(.featureUnsupported) }
-            return (microphone, 0)
+            return try passThrough(micURL, to: outputURL)
         }
     }
     /// Another canceller: another analysis.
-    struct OtherCanceller: MicEchoSampleCancelling {
-        func cancelEcho(microphone: [Float], reference: [Float]) throws -> (samples: [Float], framesReverted: Int) { (microphone, 0) }
+    struct OtherCanceller: MicEchoCancelling {
+        func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord { try passThrough(micURL, to: outputURL) }
     }
 
     /// A recording as the app writes it — one stereo AAC chunk (L = mic, R = system) — whose mic was echo-cancelled.
@@ -473,4 +473,11 @@ import Testing
         // A chunk that contributes nothing needs no length.
         #expect(TranscriptRediarizer.expectedSampleCount(lengths: [600, nil], offsets: [0, 600], contributes: [true, false]) != nil)
     }
+}
+
+/// The mic, uncancelled, as a canceller's 16 kHz output.
+private func passThrough(_ micURL: URL, to outputURL: URL) throws -> MicEchoCancelRecord {
+    let mic = try AudioDecode.mono16kHzFloat(contentsOf: micURL)
+    try LocalVQEMicEchoCanceller.writeWAV(mic, to: outputURL, sampleRate: 16_000)
+    return MicEchoCancelRecord(engine: "pass-through", modelSHA256: "", framesReverted: 0, seconds: Double(mic.count) / 16_000)
 }

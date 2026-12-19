@@ -276,7 +276,7 @@ struct TranscriberApp: App {
             await VoiceprintStore.dropExpiredAtLaunch(config: launchConfig)
         }
 
-        // Decoded audio a crashed or killed run left in the temp folder (up to ~0.7 GB per two-hour call): exact scratch
+        // Decoded audio a crashed or killed run left in the temp folder (up to ~2.3 GB for a two-hour call's re-detect): exact scratch
         // names only, older than this process, nothing while another Parley runs. Off the main actor, after the CLI check.
         Task.detached(priority: .background) { TemporaryAudioSweep.runAtLaunch() }
         // A recordings folder a cloud service syncs uploads the meetings off the Mac: said in the menu, and once as a

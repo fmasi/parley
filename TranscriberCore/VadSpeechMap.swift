@@ -86,6 +86,11 @@ public actor VadSpeechMap: ModelReleasing {
         Logger.transcription.info("VAD model released (\(reason.rawValue, privacy: .public))")
     }
 
+    /// The window the model reads: FluidAudio's 4096 samples (256 ms at 16 kHz).
+    static let windowSize = VadManager.chunkSize
+    /// Samples read from a file, or taken from a buffer, per block.
+    static let readBlock = 1 << 16
+
     /// Analyze audio and return speech regions with probabilities.
     /// Returns nil if VAD model is not cached (graceful degradation), or if the file holds no samples.
     public func analyze(audioPath: URL) async throws -> [SpeechRegion]? {
@@ -98,60 +103,97 @@ public actor VadSpeechMap: ModelReleasing {
         defer { if let reason = residency.ended() { unload(reason) } }
         let mgr = try await ensureLoaded()
         // Not `mgr.process(audioPath)`: FluidAudio's file path decodes the whole file at its own rate
-        // first, then resamples it in one pass. A 61-minute 48 kHz chunk took 2.0 GB and 20 s that way;
-        // read a block at a time to 16 kHz, the same audio takes about a fifth of that.
-        let samples = try Self.samples16k(contentsOf: audioPath)
-        guard !samples.isEmpty else { return nil }
-        let results = try await mgr.process(samples)
-        return Self.regions(from: results, startTime: startTime)
+        // first, then resamples it in one pass. A 61-minute 48 kHz chunk took 2.0 GB and 20 s that way
+        // (gotcha 98). Nor the stream whole at 16 kHz into `mgr.process(samples)`, which copies it into
+        // 4096-sample windows (the stream held twice, ~230 MB an hour): read a block at a time and hand
+        // the model one window at a time.
+        let reader = try Mono16kReader(url: audioPath)
+        let probabilities = try await Self.streamedProbabilities(mgr) { try reader.read(maxFrames: Self.readBlock) }
+        guard !probabilities.isEmpty else { return nil }
+        return Self.regions(from: probabilities, startTime: startTime)
     }
 
     /// Analyze already-decoded mono samples at the VAD's target sample rate (16 kHz).
     ///
-    /// Exists so a caller that has already decoded the same audio for another consumer (the
-    /// diarizer, in `TranscriptRediarizer`, #204) can share that buffer here instead of handing
-    /// this actor a path and paying for a second decode of identical audio.
+    /// Exists so a caller that has already decoded the same audio for another consumer can share
+    /// that buffer here instead of handing this actor a path and paying for a second decode of
+    /// identical audio. Windows are taken from the buffer one at a time, never a copy of it.
     /// Returns nil if VAD model is not cached (graceful degradation), matching `analyze(audioPath:)`.
     public func analyze(samples: [Float]) async throws -> [SpeechRegion]? {
         guard isCached() else {
             Logger.transcription.debug("VAD model not cached — skipping speech map analysis")
             return nil
         }
-        // `decodeChannelAudio` already throws `noAudioForChannel` before an empty `combined`
-        // would ever reach here on the production path, so this shouldn't fire in practice — but
-        // `mgr.process([])`'s behavior on an empty array isn't part of this type's contract with
-        // FluidAudio, and the `try?` at the call site would otherwise turn a thrown/crashing edge
-        // case into silent degradation with no signal at all. Nil here is the same graceful
-        // degradation as the model-not-cached case above, just for an input that can't hold one.
+        // An empty buffer has no window to analyse: nil, the same graceful degradation as the
+        // model-not-cached case above, rather than an empty map that reads as "no speech anywhere".
         guard !samples.isEmpty else { return nil }
         let startTime = ContinuousClock.now
         residency.began()
         defer { if let reason = residency.ended() { unload(reason) } }
         let mgr = try await ensureLoaded()
-        let results = try await mgr.process(samples)
-        return Self.regions(from: results, startTime: startTime)
+        var offset = 0
+        let probabilities = try await Self.streamedProbabilities(mgr) {
+            let end = min(offset + Self.readBlock, samples.count)
+            defer { offset = end }
+            return Array(samples[offset..<end])
+        }
+        return Self.regions(from: probabilities, startTime: startTime)
     }
 
-    /// The file as 16 kHz mono samples, read a block at a time (only the 16 kHz result is ever whole).
-    static func samples16k(contentsOf url: URL) throws -> [Float] {
-        let reader = try Mono16kReader(url: url)
-        var samples = [Float]()
-        while true {
-            let block = try reader.read(maxFrames: 1 << 16)
-            if block.isEmpty { break }
-            samples.append(contentsOf: block)
+    /// The model over a stream, through FluidAudio's `processStreamingChunk`: the same `processChunk` that
+    /// `process(_ samples:)` runs, on the same windows, with the state threaded from one window to the next —
+    /// so the same probabilities, bit for bit (`VadSpeechMapStreamingTests`, on the AMI fixture).
+    private static func streamedProbabilities(_ manager: any SpeechActivityDetecting,
+                                              readBlock: () throws -> [Float]) async throws -> [Float] {
+        try await probabilities(readBlock: readBlock, initial: VadStreamState.initial()) { window, state in
+            try await manager.probability(ofWindow: window, state: state)
         }
-        return samples
+    }
+
+    /// Each window's speech probability, in order: the stream `readBlock` returns (until an empty block) cut into
+    /// windows as `VadManager.process(_ samples:)` cuts it — `windowSize` samples from sample 0, the last one
+    /// partial (the model pads it) — each handed to `step` with the state the window before it left. Only one
+    /// window and one block are held. A cancel of the calling task stops it before the next window
+    /// (`CancellationError`): an hour's chunk is some 14,000 of them.
+    static func probabilities<State>(
+        readBlock: () throws -> [Float],
+        initial: State,
+        step: ([Float], State) async throws -> (probability: Float, state: State)
+    ) async throws -> [Float] {
+        var probabilities: [Float] = []
+        var state = initial
+        var window: [Float] = []
+        window.reserveCapacity(windowSize)
+        func run() async throws {
+            try Task.checkCancellation()
+            let result = try await step(window, state)
+            probabilities.append(result.probability)
+            state = result.state
+            window.removeAll(keepingCapacity: true)
+        }
+        while true {
+            let block = try readBlock()
+            if block.isEmpty { break }
+            var offset = 0
+            while offset < block.count {
+                let take = min(windowSize - window.count, block.count - offset)
+                window.append(contentsOf: block[offset..<(offset + take)])
+                offset += take
+                if window.count == windowSize { try await run() }
+            }
+        }
+        if !window.isEmpty { try await run() }
+        return probabilities
     }
 
     /// Shared region-building + logging behind both `analyze` overloads above.
-    private static func regions(from results: [VadResult], startTime: ContinuousClock.Instant) -> [SpeechRegion] {
-        let chunkDuration = Double(VadManager.chunkSize) / Double(VadManager.sampleRate)
-        let regions = results.enumerated().map { (index, result) in
+    private static func regions(from probabilities: [Float], startTime: ContinuousClock.Instant) -> [SpeechRegion] {
+        let chunkDuration = Double(windowSize) / Double(VadManager.sampleRate)
+        let regions = probabilities.enumerated().map { (index, probability) in
             SpeechRegion(
                 start: Double(index) * chunkDuration,
                 end: Double(index + 1) * chunkDuration,
-                probability: result.probability
+                probability: probability
             )
         }
 
@@ -208,9 +250,16 @@ public actor VadSpeechMap: ModelReleasing {
     }
 }
 
-/// What `VadSpeechMap` asks of a loaded VAD model: FluidAudio's `VadManager`, or a test's stand-in.
+/// What `VadSpeechMap` asks of a loaded VAD model: FluidAudio's `VadManager`, or a test's stand-in. One window at a
+/// time, the state threaded from the window before (`VadSpeechMap.probabilities`).
 protocol SpeechActivityDetecting: Sendable {
-    func process(_ samples: [Float]) async throws -> [VadResult]
+    func probability(ofWindow window: [Float], state: VadStreamState) async throws -> (probability: Float, state: VadStreamState)
 }
 
-extension VadManager: SpeechActivityDetecting {}
+extension VadManager: SpeechActivityDetecting {
+    /// `processStreamingChunk`: the same `processChunk` `process(_ samples:)` runs on each window, with its state.
+    func probability(ofWindow window: [Float], state: VadStreamState) async throws -> (probability: Float, state: VadStreamState) {
+        let result = try await processStreamingChunk(window, state: state)
+        return (result.probability, result.state)
+    }
+}

@@ -118,6 +118,9 @@ public enum AudioSourceResolver {
     /// side entirely (#204). The old two-channel path wrote both sides and left the caller to
     /// delete the one it didn't want — half the decode and half the write were pure waste on a
     /// caller (like re-detect) that only ever needed one side.
+    ///
+    /// A cancel of the calling task stops it at the next decoded buffer (`CancellationError`, the file removed): a
+    /// 2-hour archive's split takes long enough that a re-detect a recording's start cancels must not wait it out.
     public static func splitChannel(
         stereoAac: URL,
         outputDirectory: URL,
@@ -127,7 +130,7 @@ public enum AudioSourceResolver {
         let wantLocal = channel == .local
         let (local, remote) = try await split(
             stereoAac: stereoAac, outputDirectory: outputDirectory,
-            wantLocal: wantLocal, wantRemote: !wantLocal, workName: workName)
+            wantLocal: wantLocal, wantRemote: !wantLocal, workName: workName, onBuffer: { !Task.isCancelled })
         // Exactly one of these is guaranteed non-nil, matching `wantLocal` — see `split(...)`.
         guard let result = wantLocal ? local : remote else {
             preconditionFailure("split returned nil for the requested channel — contract violation")

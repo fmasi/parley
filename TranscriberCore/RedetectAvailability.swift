@@ -2,8 +2,9 @@ import Foundation
 
 /// When the rename dialog's Re-detect may run: never beside a live capture.
 ///
-/// A Re-detect decodes a whole channel and holds it with its embeddings (about 0.36 GB per hour of audio, and the decode
-/// itself is several times that); on a long call that can push an 8 GB Mac into swap, and a swapping Mac is one whose
+/// A Re-detect decodes a whole channel and holds it with its embeddings (about 0.36 GB per hour of audio; the decode
+/// streams each archive into it, gotcha 119, but a 2-hour channel still holds about 0.5 GB with the diarizer's own on
+/// top); on a long call that can push an 8 GB Mac into swap, and a swapping Mac is one whose
 /// real-time capture can drop audio. So while a recording is starting, running or being finished the button is disabled
 /// with one line of why, and a Re-detect that is already running when a recording starts is CANCELLED, not left to finish:
 /// its work is a pure read until it writes the transcript at its very end (`TranscriptRediarizer`'s checkpoints throw

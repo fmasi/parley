@@ -8,8 +8,9 @@ import os
 /// (`parley-<stem>_split_mic.wav` / `…_split_system.wav` from a re-detect, and the `parley-archive-<UUID>` folder a chunk's
 /// split goes into),
 /// and a chunk's echo-cancelled mic (`parley-mic-aec-…`, and the canceller's `parley-aec-…` passes). On the normal path every one is removed by its owner (a `defer`,
-/// FluidAudio's `cleanup()`); a crash, a force-quit or a power loss mid-decode leaves them, up to ~0.7 GB for a two-hour
-/// call, and macOS purges the temp folder only after days. Left to pile up they fill the disk of a Mac whose app is meant
+/// FluidAudio's `cleanup()`); a crash, a force-quit or a power loss mid-decode leaves them, up to ~2.3 GB for a two-hour
+/// call's re-detect with echo cancellation (both 48 kHz splits, 0.69 GB each, and the canceller's 16 kHz copies, 0.46 GB
+/// each; `TranscriptRediarizer.scratchBytesNeeded`), 0.7 GB without it, and macOS purges the temp folder only after days. Left to pile up they fill the disk of a Mac whose app is meant
 /// to run for months.
 ///
 /// What may go is decided here, purely, over a listing:
