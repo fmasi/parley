@@ -123,7 +123,12 @@ public final class AppState {
     /// the user dismissed one (PR #222 review).
     public var hasMenuAlerts: Bool {
         criticalError != nil || interruptionWarning != nil || truncatedErrorMessage != nil || !alarms.isEmpty
+            || recordingsFolderSyncWarning != nil
     }
+
+    /// The recordings folder is one a cloud service syncs, so the meetings in it leave the Mac (`RecordingsFolderSync`):
+    /// set at launch and after a folder change, cleared when the folder is changed or kept on purpose. Shown in the menu.
+    public var recordingsFolderSyncWarning: RecordingsFolderSync.Warning?
 
     public var isIdle: Bool {
         if case .idle = phase { return true }

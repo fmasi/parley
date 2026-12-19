@@ -187,6 +187,47 @@ struct AlertBanner: View {
     }
 }
 
+/// The recordings folder is synced by a cloud service (`RecordingsFolderSync`): what is wrong, and the two answers — choose
+/// another folder, or keep this one on purpose. In Setup, Settings and the menu. `onKeep` nil: the owner already kept this
+/// folder (Settings still says so, quietly).
+struct SyncedFolderBanner: View {
+    let warning: RecordingsFolderSync.Warning
+    let onChoose: () -> Void
+    let onKeep: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.icloud.fill")
+                    .foregroundStyle(.orange)
+                    .font(.footnote)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(warning.title).font(.footnote.weight(.semibold))
+                    Text(warning.message)
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                Button(warning.chooseButton, action: onChoose)
+                if let onKeep {
+                    Button(warning.keepButton, action: onKeep)
+                } else {
+                    Text("You chose to keep this folder.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .controlSize(.small)
+            .padding(.leading, 22)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.quinary)
+        )
+    }
+}
+
 // MARK: - System Settings deep links
 
 /// The exact System Settings pane behind each permission Parley asks for.
