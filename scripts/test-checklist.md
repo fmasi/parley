@@ -2274,3 +2274,26 @@ Keep `log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | gre
 - [ ] **MS-10 Import.** Transcribe a File… on `ana / ben  sync.m4a` (a `say` clip; `/` typed as `:` in Finder). PASS:
       the recording is `HHMMSS-ana ben sync`.
 
+
+## Dependency bump: Sparkle 2.10.1 → 2.11.0 (deps/bump-2026-12) — added 2026-12-19
+
+FluidAudio (0.18.7) and SettingsAccess (2.1.0) were already at their latest release; only Sparkle moved
+(Package.swift's floors were raised to what is resolved). Sparkle 2.11's changes that reach Parley: the
+installer finds the app to replace by its `CFBundleName` and bundle identifier, no longer by the file name on
+disk (its #2953), and an update check started from a status item now activates the app (its #2950).
+
+- [ ] **DB-01 Real update flow (owner).** With 0.13.0-beta.1 installed in /Applications, publish a test build of
+      this branch through the real appcast flow (`release.sh`, a throwaway pre-release or `scripts/sparkle-dryrun.sh`)
+      and use Check for Updates… in the menu. PASS: the update window comes to the front (not behind other
+      windows), the download verifies and installs, Parley relaunches as the new version
+      (`defaults read /Applications/Parley.app/Contents/Info.plist ATGitDescription`), and Microphone, System
+      Audio Recording and Calendar are still granted (no prompt, no repair window).
+- [ ] **DB-02 Renamed app.** Rename the installed app to `Parley copy.app` (or move it to ~/Applications), then
+      repeat DB-01. PASS: the update replaces that copy in place, under its name, and it relaunches; nothing new
+      appears in /Applications.
+- [ ] **DB-03 No update while recording.** Start a recording, then Check for Updates… with a newer build on the
+      feed. PASS: as before the bump: the update prompts and never installs or relaunches by itself while the
+      recording runs; the recording's transcript is complete after Stop.
+- [ ] **DB-04 Tampered archive.** During `scripts/sparkle-dryrun.sh`, before clicking Install, append one byte
+      to the newer zip it serves on localhost (`printf x >> <the zip>`). PASS: Sparkle refuses the update (signature error) and the installed
+      app is untouched.
