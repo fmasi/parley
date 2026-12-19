@@ -243,10 +243,14 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
         var settledWaiters: [CheckedContinuation<Void, Never>] = []
         var announce: [AsyncStream<Void>.Continuation] = []
         // Hot: optional work waits until the Mac cools (`ProcessingPolicy`); in Low Power Mode it runs in the background.
-        let plan = throttle.plan(for: .libraryIndex)
+        // Decided and recorded under the lock from one reading of the conditions: a change that lands after it is seen
+        // by the observer as a change, and decides again.
+        var plan = ProcessingPolicy.plan(for: .libraryIndex, under: .normal)
         var deferred = false
         let start = lock.withLock { () -> (URL, LibraryReconcile.Scope)? in
-            lastConditions = throttle.conditions
+            let conditions = throttle.conditions
+            lastConditions = conditions
+            plan = ProcessingPolicy.plan(for: .libraryIndex, under: conditions)
             // A pass a recording stopped (`.paused`) asks for nothing here: the return to idle reconciles everything.
             // A pass that did not finish leaves part of the library unlisted: the next event lists everything.
             if let end {

@@ -1,7 +1,8 @@
 import os
 
 /// `os_signpost` intervals around Parley's expensive stages, for Instruments (docs/profiling.md): subsystem
-/// `eu.fmasi.parley`, category `performance`. Free when nothing records them (`OSSignposter` checks first).
+/// `eu.fmasi.parley`, category `performance`. Each costs about one log line, a handful per chunk; none is emitted per
+/// audio buffer, and the capture helper emits none.
 ///
 /// Privacy: an interval carries its stage's static name and, at most, a count (a chunk index, seconds of audio) marked
 /// `.public`. Never a name, a path, a label or any text of a meeting.

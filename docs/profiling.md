@@ -124,9 +124,16 @@ ASAN_OPTIONS=detect_leaks=0 bash scripts/swift-test.sh 'WavFileWriterTests|Audio
 counter (libmalloc's `malloc_logger` hook) then sees nothing; it says so in its own message. That is the instrument, not
 a finding.
 
-Last run (2026-12-19, main `c94f3a9`, M5 Pro, Xcode 27): no ThreadSanitizer report in 223 tests of 22 concurrency-heavy
-suites, no AddressSanitizer report in 297 tests of 17 audio, I/O, index and MCP suites. Findings, when there are any,
-go to a GitHub issue each, not into an unrelated PR.
+Last runs (2026-12-19, M5 Pro, Xcode 27). Address Sanitizer, main `c94f3a9`: no report in 297 tests of 17 audio,
+I/O, index and MCP suites. Thread Sanitizer: no report in 223 tests of 22 concurrency suites at `c94f3a9`; on this
+branch, 911 tests of 109 suites (the thermal throttle, the chunk processor, the library coordinator, every
+`RecordingCoordinator*` suite, the re-detect, the MCP server, the voice-print store) passed with 5 reports, all in
+TEST code: a fake folder read that sets a plain captured flag on a `FolderReads` queue while `Harness.until` polls it
+from the test (`RecordingCoordinatorImportTests.aRecordingFolderThatDoesNotAnswerIsRefused`,
+`RecordingCoordinatorFolderReadsRoundETests.aStartDuringASlowRetryReadOfItsFolderWaitsForItsAnswer`,
+`TranscriptionRunnerReadsRoundETests.slowLeftoverDeletesNeverMakeTheFolderNotAnswering`,
+`RecordingCoordinatorYieldAndFolderTests.aStartDuringTheSalvageReadIsLeftUntouched`). The product code they drive
+reported nothing; the flags want a lock or an atomic. Findings, when there are any, go to a GitHub issue each, not into an unrelated PR.
 
 ## 6. Measuring on an 8 GB MacBook Air M1
 
