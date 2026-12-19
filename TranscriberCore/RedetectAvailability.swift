@@ -7,8 +7,10 @@ import Foundation
 /// real-time capture can drop audio. So while a recording is starting, running or being finished the button is disabled
 /// with one line of why, and a Re-detect that is already running when a recording starts is CANCELLED, not left to finish:
 /// its work is a pure read until it writes the transcript at its very end (`TranscriptRediarizer`'s checkpoints throw
-/// `CancellationError`, the transcript is untouched), so a cancel loses minutes of the user's patience and nothing else,
-/// while finishing could cost the meeting. The names typed in the dialog stay; the user runs it again afterwards.
+/// `CancellationError`; a cancel before its final write leaves the transcript untouched), so a cancel loses minutes of the
+/// user's patience and nothing else, while finishing could cost the meeting. A cancel that arrives after the last
+/// checkpoint cannot stop the write — the Re-detect then completes, and the dialog must say it did, not that it stopped.
+/// The names typed in the dialog stay; the user runs it again afterwards.
 ///
 /// The same rule for an import already lives in `ImportAvailability` (refused while recording; a Record during one
 /// stops it, #389) — deliberately a separate decision, the wording differs and an import has a queue of its own.
@@ -25,6 +27,12 @@ public enum RedetectAvailability {
         if isRecording || startInFlight { return whileRecording }
         if isTranscribing { return whileFinishing }
         return nil
+    }
+
+    /// Whether `message` is one of the refusals above (the dialog shows a refusal as its error line, and clears it once
+    /// Re-detect is allowed again — never another error, nor the stopped notice, which stays until the next run).
+    public static func isBlockedMessage(_ message: String?) -> Bool {
+        message == whileRecording || message == whileFinishing
     }
 
     /// Whether a Re-detect already running must stop for `blockedReason`: only for a recording — a transcription

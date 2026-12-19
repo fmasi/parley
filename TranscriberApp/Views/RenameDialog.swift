@@ -54,6 +54,8 @@ struct RenameDialog: View {
     /// Held so Cancel/close can abort a running re-detect. Without it the unstructured Task
     /// outlives the dialog and rewrites the transcript after the user asked it not to.
     @State private var rediarizeTask: Task<Void, Never>?
+    /// This run was cancelled because a recording started (not by the user's Cancel): said only if it really stopped.
+    @State private var stoppedForRecording = false
     /// The `speaker_names` already saved per channel, loaded ONCE by `RenameWindowController` when
     /// the dialog was opened, rather than re-read from disk on every "Re-detect" press (#207).
     /// Refreshed after a successful re-detect, since names may have changed (cleared on this
@@ -386,6 +388,7 @@ struct RenameDialog: View {
         }
         rediarizing = channel
         rediarizeError = nil
+        stoppedForRecording = false
         rediarizeOutcomes[channel] = nil
         // `carryOver[channel]` stays until this run succeeds: a failed or cancelled run leaves the
         // rows, and their suggestions, as they were (#359 review).
@@ -502,6 +505,9 @@ struct RenameDialog: View {
                     // produced. Leaving it pinned showed "3 speakers" after a run that yielded 2,
                     // which reads as a result rather than as the request it was.
                     speakerCounts[channel] = nil
+                    // Finished even if a recording started past the last checkpoint: no "stopped" line over a rewritten
+                    // transcript (the notice is only set by the cancel's own catch). An error set above stays.
+                    stoppedForRecording = false
                     rediarizing = nil
                     rediarizePhase = nil
                     rediarizeFraction = nil
@@ -510,6 +516,9 @@ struct RenameDialog: View {
             } catch is CancellationError {
                 // The user asked for this. Reporting it as a failure would make Cancel look broken.
                 await MainActor.run {
+                    // Cancelled by a recording's start (not the user's Cancel): the dialog says why.
+                    if stoppedForRecording { rediarizeError = RedetectAvailability.stoppedNotice }
+                    stoppedForRecording = false
                     rediarizing = nil
                     rediarizePhase = nil
                     rediarizeFraction = nil
@@ -659,11 +668,15 @@ struct RenameDialog: View {
         }
         // A recording started under a running Re-detect: stopped, never left to compete with the capture for memory. The
         // transcript is only written at the very end of a Re-detect, so a cancel leaves it as it was.
+        // The notice is said only when the cancel really stopped it (`catch is CancellationError` below): a cancel after the
+        // last checkpoint cannot stop the write, and that Re-detect completes.
         .onChange(of: redetectBlockedReason()) { _, blocked in
+            // Allowed again: a refusal shown as the error line goes away (never another error, nor the stopped notice).
+            if blocked == nil, RedetectAvailability.isBlockedMessage(rediarizeError) { rediarizeError = nil }
             guard RedetectAvailability.shouldStopRunning(blockedReason: blocked, isRunning: rediarizing != nil) else { return }
-            Logger.transcription.info("Re-detect stopped: a recording started")
+            Logger.transcription.info("Re-detect: a recording started, cancelling")
+            stoppedForRecording = true
             rediarizeTask?.cancel()
-            rediarizeError = RedetectAvailability.stoppedNotice
         }
         .task {
             // Off the main actor: a long meeting's transcript is several hundred KB.

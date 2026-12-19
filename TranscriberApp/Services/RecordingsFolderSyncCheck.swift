@@ -21,9 +21,11 @@ enum RecordingsFolderSyncCheck {
     /// Looks at the configured folder and sets or clears the menu's warning. `announce`: also one notification (the launch's
     /// check), since a menu banner alone is seen only when the menu is opened.
     static func refresh(appState: AppState, configManager: ConfigManager, announce: Bool = false) async {
+        let asked = configManager.config.recordingDirectory
+        let finding = await RecordingsFolderSync.check(folderAt: asked)
+        // The config as it is NOW: the look can take seconds, and a Keep clicked meanwhile must not be undone by a stale copy.
         let config = configManager.config
-        let finding = await RecordingsFolderSync.check(folderAt: config.recordingDirectory)
-        guard configManager.config.recordingDirectory == config.recordingDirectory else { return }   // changed meanwhile: its own check follows
+        guard config.recordingDirectory == asked else { return }   // changed meanwhile: its own check follows
         guard RecordingsFolderSync.shouldWarn(finding, folder: config.recordingDirectory, acceptedFolder: config.acceptedSyncedRecordingsFolder),
               let finding else {
             appState.recordingsFolderSyncWarning = nil

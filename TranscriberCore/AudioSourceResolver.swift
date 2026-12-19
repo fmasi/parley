@@ -121,12 +121,13 @@ public enum AudioSourceResolver {
     public static func splitChannel(
         stereoAac: URL,
         outputDirectory: URL,
-        channel: Channel
+        channel: Channel,
+        workName: String? = nil
     ) async throws -> URL {
         let wantLocal = channel == .local
         let (local, remote) = try await split(
             stereoAac: stereoAac, outputDirectory: outputDirectory,
-            wantLocal: wantLocal, wantRemote: !wantLocal)
+            wantLocal: wantLocal, wantRemote: !wantLocal, workName: workName)
         // Exactly one of these is guaranteed non-nil, matching `wantLocal` — see `split(...)`.
         guard let result = wantLocal ? local : remote else {
             preconditionFailure("split returned nil for the requested channel — contract violation")
@@ -147,6 +148,8 @@ public enum AudioSourceResolver {
         onBuffer: @escaping () -> Bool = { true },
         keepReadable: ((_ frames: Int, _ sampleRate: Double, _ reason: String) -> Void)? = nil
     ) async throws -> (local: URL?, remote: URL?) {
+        // The split WAVs may be scratch in the temp folder: a run that makes them holds the lease the launch sweep respects.
+        ScratchLease.hold()
         // #246: the split WAVs are written into `outputDirectory`, so it has to exist first.
         try OutputDirectory.ensureExists(outputDirectory)
 

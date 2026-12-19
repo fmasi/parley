@@ -39,8 +39,9 @@ public enum RecordingsFolderSync {
 
     /// The finding for `folder`, nil when it is not synced (or cannot be told to be).
     public static func finding(for folder: URL, home: URL, isUbiquitous: (URL) -> Bool?, exists: (URL) -> Bool) -> Finding? {
-        let path = folder.standardizedFileURL.path
-        let homePath = home.standardizedFileURL.path
+        // Where it really is: a link into iCloud Drive (or a temp home behind /var) is judged by its target.
+        let path = resolved(folder, exists: exists)
+        let homePath = resolved(home, exists: exists)
         let iCloudRoot = homePath + "/Library/Mobile Documents"
         let providerRoot = homePath + "/Library/CloudStorage"
         
@@ -96,6 +97,22 @@ public enum RecordingsFolderSync {
             await Task.detached(priority: .utility) { finding(forFolderAt: path) }.value
         }
         return found ?? nil
+    }
+
+    /// `url` with its links followed as far as it exists: `resolvingSymlinksInPath` leaves a path alone when its last
+    /// component is missing, so the nearest existing parent is resolved and the rest put back.
+    private static func resolved(_ url: URL, exists: (URL) -> Bool) -> String {
+        var existing = url.standardizedFileURL
+        var tail: [String] = []
+        var levels = 0
+        while !exists(existing), existing.path != "/", levels < levelLimit {
+            tail.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+            levels += 1
+        }
+        var result = existing.resolvingSymlinksInPath().standardizedFileURL
+        for component in tail { result.appendPathComponent(component) }
+        return result.standardizedFileURL.path
     }
 
     private static func isInside(_ path: String, _ root: String) -> Bool {

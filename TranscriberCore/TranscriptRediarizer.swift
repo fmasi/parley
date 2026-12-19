@@ -1251,13 +1251,15 @@ public enum TranscriptRediarizer {
                 case .needsSplit:
                     let channel: AudioSourceResolver.Channel = wantsLocal ? .local : .remote
                     let split = try await AudioSourceResolver.splitChannel(
-                        stereoAac: chunk, outputDirectory: scratchDirectory, channel: channel)
+                        stereoAac: chunk, outputDirectory: scratchDirectory, channel: channel,
+                        workName: TemporaryAudioSweep.scratchStem())
                     defer { try? FileManager.default.removeItem(at: split) }
                     let samples = try AudioDecode.mono16kHzFloat(contentsOf: split)
                     if wantsLocal, let echoCanceller {
                         // The archive's other side is the far-end reference, as the WAV was in the pipeline.
                         let reference = try await AudioSourceResolver.splitChannel(
-                            stereoAac: chunk, outputDirectory: scratchDirectory, channel: .remote)
+                            stereoAac: chunk, outputDirectory: scratchDirectory, channel: .remote,
+                            workName: TemporaryAudioSweep.scratchStem())
                         defer { try? FileManager.default.removeItem(at: reference) }
                         let far = try AudioDecode.mono16kHzFloat(contentsOf: reference)
                         do {

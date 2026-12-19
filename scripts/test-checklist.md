@@ -2158,6 +2158,12 @@ folder under `~/Library/CloudStorage`.
       an import) are gone within a few seconds, `keepme.wav` is still there, the log has "Temp sweep: removed N
       decoded-audio scratch item(s)", and nothing in the recordings folder changed (the import's own work files
       are removed by the import sweep, "An import left unfinished by the last run").
-- [ ] **SG-08 The sweep waits for a running CLI.** Start `/Applications/Parley.app/Contents/MacOS/Parley transcribe <a long file>`
-      in Terminal, then launch the app. PASS: the log has no "Temp sweep: removed" line and the CLI's
-      `fluidaudio-streaming-*.raw` is still in `$TMPDIR`. Run it again after the CLI ends: the sweep runs.
+- [ ] **SG-08 The sweep waits for a run that makes scratch.** Start `/Applications/Parley.app/Contents/MacOS/Parley transcribe <a long file>`
+      in Terminal, then launch the app. PASS: the log has "Temp sweep: another run is using scratch" and no
+      "Temp sweep: removed" line, and the CLI's `fluidaudio-streaming-*.raw` is still in `$TMPDIR`. Run it
+      again after the CLI ends: the sweep runs. The same holds for a dev build or `just ci` running its
+      tests while you relaunch the app with `python3 scripts/dev.py` (a long-lived `Parley mcp` does not hold
+      it: with only that running the sweep still runs).
+- [ ] **SG-09 A recording that starts at the very end of a Re-detect.** Hard to hit by hand; if the dialog
+      shows "Re-detect was stopped because a recording started", the transcript's `.json` modification date
+      must be unchanged. If the Re-detect finished first, the dialog shows its normal result and no "stopped" line.

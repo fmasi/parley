@@ -43,6 +43,15 @@ import Testing
         #expect(!RedetectAvailability.shouldStopRunning(blockedReason: RedetectAvailability.whileFinishing, isRunning: true))
     }
 
+    @Test func theBlockedLinesAreRecognisedSoTheDialogCanClearThem() {
+        // The dialog shows a refusal as its error line; once Re-detect is allowed again that line must not linger.
+        #expect(RedetectAvailability.isBlockedMessage(RedetectAvailability.whileRecording))
+        #expect(RedetectAvailability.isBlockedMessage(RedetectAvailability.whileFinishing))
+        #expect(!RedetectAvailability.isBlockedMessage(RedetectAvailability.stoppedNotice))
+        #expect(!RedetectAvailability.isBlockedMessage("Re-detection failed. See Console for details."))
+        #expect(!RedetectAvailability.isBlockedMessage(nil))
+    }
+
     @Test func theStoppedNoticeSaysWhatToDo() {
         #expect(RedetectAvailability.stoppedNotice.contains("again"))
         #expect(RedetectAvailability.stoppedNotice.contains("recording"))

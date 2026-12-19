@@ -69,6 +69,28 @@ import Testing
         #expect(found?.provider == .iCloudDrive)
     }
 
+    @Test func aLinkIntoICloudDriveIsStillICloudDrive() throws {
+        // A symlinked recordings folder (and a temp home that is itself behind /var -> /private/var) is judged by where it leads.
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("sync-link-\(UUID().uuidString)", isDirectory: true)
+        let realHome = base.appendingPathComponent("home", isDirectory: true)
+        let drive = realHome.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        try FileManager.default.createDirectory(at: drive, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let link = base.appendingPathComponent("Meetings")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: drive)
+        let found = RecordingsFolderSync.finding(
+            for: link.appendingPathComponent("Recordings", isDirectory: true), home: realHome,
+            isUbiquitous: { _ in nil }, exists: { FileManager.default.fileExists(atPath: $0.path) })
+        #expect(found?.provider == .iCloudDrive)
+        // A link to an ordinary folder stays ordinary.
+        let plain = base.appendingPathComponent("plain", isDirectory: true)
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        let plainLink = base.appendingPathComponent("PlainLink")
+        try FileManager.default.createSymbolicLink(at: plainLink, withDestinationURL: plain)
+        #expect(RecordingsFolderSync.finding(for: plainLink, home: realHome, isUbiquitous: { _ in nil },
+                                             exists: { FileManager.default.fileExists(atPath: $0.path) }) == nil)
+    }
+
     // MARK: Whether to speak
 
     @Test func warnsUnlessThisVeryFolderWasKept() {

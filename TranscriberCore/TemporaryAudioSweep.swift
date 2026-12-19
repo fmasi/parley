@@ -5,8 +5,9 @@ import os
 ///
 /// Parley decodes audio to scratch files in `FileManager.temporaryDirectory`: FluidAudio's disk-backed copy of a whole
 /// channel (`fluidaudio-streaming-<UUID>.raw`, 16 kHz Float32: 0.23 GB an hour), a Parley archive split to WAVs
-/// (`<stem>_split_mic.wav` / `<stem>_split_system.wav`, and the `parley-archive-<UUID>` folder a chunk's split goes into),
-/// and a chunk's echo-cancelled mic (`parley-mic-aec-…`). On the normal path every one is removed by its owner (a `defer`,
+/// (`parley-<stem>_split_mic.wav` / `…_split_system.wav` from a re-detect, and the `parley-archive-<UUID>` folder a chunk's
+/// split goes into),
+/// and a chunk's echo-cancelled mic (`parley-mic-aec-…`, and the canceller's `parley-aec-…` passes). On the normal path every one is removed by its owner (a `defer`,
 /// FluidAudio's `cleanup()`); a crash, a force-quit or a power loss mid-decode leaves them, up to ~0.7 GB for a two-hour
 /// call, and macOS purges the temp folder only after days. Left to pile up they fill the disk of a Mac whose app is meant
 /// to run for months.
@@ -17,8 +18,8 @@ import os
 ///   sweep (`sweepImportLeftAtLaunch`) owns them;
 /// - only what was last modified BEFORE this process started: anything this run made, an import or a recovery included
 ///   (they start after launch), is newer by construction;
-/// - nothing when another copy of this executable is running (`ProcessInspection`): a CLI transcription started before
-///   the GUI owns files older than it;
+/// - nothing while any run holds the scratch lease (`ScratchLease`): a CLI transcription, a dev build or the test runner
+///   started before this launch owns files older than it, whatever executable it is;
 /// - never a link.
 public enum TemporaryAudioSweep {
     public struct Entry: Equatable, Sendable {
@@ -43,8 +44,9 @@ public enum TemporaryAudioSweep {
     private static let uuid = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
     private static let filePatterns = [
         "^fluidaudio-streaming-\(uuid)\\.raw$",
-        "^[^/]+_split_(mic|system)\\.wav$",
+        "^parley-[^/]+_split_(mic|system)\\.wav$",
         "^parley-mic-aec-([0-9]+-)?\(uuid)\\.wav$",
+        "^parley-aec-(mic16|ref16|clean)-\(uuid)\\.wav$",
     ]
     private static let folderPattern = "^parley-archive-\(uuid)$"
 
@@ -59,10 +61,13 @@ public enum TemporaryAudioSweep {
         return filePatterns.contains { matches(name, $0) }
     }
 
+    /// The file stem a re-detect's temp channel splits are made under (`parley-redetect-<UUID>`, so they are told from any
+    /// other `_split_mic.wav` in the temp folder).
+    public static func scratchStem() -> String { "parley-redetect-\(UUID().uuidString)" }
+
     /// The names of `entries` to remove.
-    public static func removable(_ entries: [Entry], processStart: Date, otherInstanceRunning: Bool) -> [String] {
-        guard !otherInstanceRunning else { return [] }
-        return entries.compactMap { entry in
+    public static func removable(_ entries: [Entry], processStart: Date) -> [String] {
+        entries.compactMap { entry in
             guard !entry.isSymlink, isOwned(name: entry.name, isDirectory: entry.isDirectory),
                   let modified = entry.modified, modified < processStart else { return nil }
             return entry.name
@@ -72,8 +77,7 @@ public enum TemporaryAudioSweep {
     /// Lists `directory` (the temp folder), removes what `removable` says and counts it. A folder that cannot be read,
     /// or a file that cannot be removed, is left: the next launch looks again.
     @discardableResult
-    public static func sweep(directory: URL, processStart: Date, otherInstanceRunning: Bool,
-                             fileManager: FileManager = .default) -> Outcome {
+    public static func sweep(directory: URL, processStart: Date, fileManager: FileManager = .default) -> Outcome {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
         guard let urls = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return Outcome() }
         var byName: [String: URL] = [:]
@@ -84,7 +88,7 @@ public enum TemporaryAudioSweep {
                          isSymlink: values?.isSymbolicLink == true, modified: values?.contentModificationDate)
         }
         var outcome = Outcome()
-        for name in removable(entries, processStart: processStart, otherInstanceRunning: otherInstanceRunning) {
+        for name in removable(entries, processStart: processStart) {
             guard let url = byName[name] else { continue }
             let size = bytes(at: url, fileManager: fileManager)
             do {
@@ -116,8 +120,12 @@ public enum TemporaryAudioSweep {
             Logger.files.info("Temp sweep: this process's start time is unknown — nothing swept")
             return
         }
-        let outcome = sweep(directory: FileManager.default.temporaryDirectory, processStart: started,
-                            otherInstanceRunning: ProcessInspection.otherInstanceOfThisExecutableRunning())
+        // Only when no run holds the lease: its scratch may be older than this process.
+        let temp = FileManager.default.temporaryDirectory
+        guard let outcome = ScratchLease.process.tryExclusive({ sweep(directory: temp, processStart: started) }) else {
+            Logger.files.info("Temp sweep: another run is using scratch — left for a later launch")
+            return
+        }
         if outcome.removed > 0 {
             Logger.files.info("Temp sweep: removed \(outcome.removed, privacy: .public) decoded-audio scratch item(s) a previous run left (\(outcome.bytes / 1_000_000, privacy: .public) MB)")
         }

@@ -223,6 +223,7 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling, MicEchoSampleCancelli
     /// end half a second ahead, which those levels give. Pass 3 reads the mic and the cleaned mic back and
     /// writes the guarded output. The result is the same as `cancelEcho(microphone:reference:)` on the decoded files.
     public func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord {
+        ScratchLease.hold()   // its three scratch WAVs (and `outputURL`) may be in the temp folder
         let rate = LocalVQEEchoCanceller.sampleRate
         let block = Self.blockSeconds * rate
         let micReader = try Mono16kReader(url: micURL), refReader = try Mono16kReader(url: systemURL)

@@ -620,6 +620,35 @@ struct TranscriptRediarizerTimelineTests {
         #expect(d.samplesSeen == 11 * 16_000)
     }
 
+    /// Cancels the task it runs in, in the middle of the diarization pass (a recording starting under a Re-detect).
+    final class CancellingDiarizer: DiarizationProvider, @unchecked Sendable {
+        func diarize(audioPath: URL, numSpeakers: Int?) async throws -> DiarizationResult {
+            try await FakeDiarizer().diarize(audioPath: audioPath, numSpeakers: numSpeakers)
+        }
+        func diarize(audio: [Float], numSpeakers: Int?, progress: (@Sendable (Int, Int) -> Void)?) async throws -> DiarizationResult {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await FakeDiarizer().diarize(audio: audio, numSpeakers: numSpeakers, progress: progress)
+        }
+    }
+
+    /// A cancel before the final write (the dialog stops a Re-detect when a recording starts) throws `CancellationError`
+    /// and leaves the transcript's bytes as they were, with no `.bak` made.
+    @Test func aCancelMidPassLeavesTheTranscriptUntouched() async throws {
+        let (t, _, cleanup) = try makeTwoChunkRecording(); defer { cleanup() }
+        let before = try Data(contentsOf: t)
+        let task = Task {
+            try await TranscriptRediarizer.rediarize(transcript: t, source: "remote", speakerCount: 1, diarizer: CancellingDiarizer())
+        }
+        do {
+            _ = try await task.value
+            Issue.record("expected a CancellationError")
+        } catch is CancellationError {
+            // expected
+        }
+        #expect(try Data(contentsOf: t) == before)
+        #expect(!FileManager.default.fileExists(atPath: TranscriptRediarizer.backupURL(for: t).path))
+    }
+
     /// R6 review round 1: with no `chunk_durations` the skipped chunk's length is read from its file.
     @Test func aMissingDurationFallsBackToTheFile() async throws {
         let (t, _, cleanup) = try makeTwoChunkRecording(withDurations: false); defer { cleanup() }

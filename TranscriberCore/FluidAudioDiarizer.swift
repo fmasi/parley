@@ -381,11 +381,14 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
     static let embeddingSlot = -1
 
     private func ensureLoaded(forcedSpeakerCount: Int? = nil) async throws -> OfflineDiarizerManager {
+        // Every diarization pass comes through here, and FluidAudio's offline pass maps the channel to a
+        // `fluidaudio-streaming-*.raw` in the temp folder: the lease the launch sweep respects (`ScratchLease`).
+        ScratchLease.hold()
         // A non-positive count is a NO-OP by design, not an error: it means "no hint", and maps to
         // the same unforced slot as nil. Callers that consider 0 a caller bug reject it themselves —
         // `TranscriptRediarizer.rediarize` throws `invalidSpeakerCount` before reaching here — because
         // there it also disables absorption, which makes it meaningful rather than merely absent.
-        try await ensureLoaded(key: forcedSpeakerCount.map { $0 > 0 ? $0 : 0 } ?? 0)
+        return try await ensureLoaded(key: forcedSpeakerCount.map { $0 > 0 ? $0 : 0 } ?? 0)
     }
 
     /// - Parameter key: a forced speaker count, 0 for the unforced manager, or `embeddingSlot`.

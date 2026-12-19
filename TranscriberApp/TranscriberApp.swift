@@ -37,6 +37,10 @@ final class LaunchGate {
     /// answered with the "Setup required" lockout (#174, #220).
     private static let onboardingCompletedKey = "onboardingCompleted"
 
+    /// Whether Setup has been completed (the launch notification about a synced folder waits for it: Setup shows the
+    /// same warning itself).
+    static var isOnboarded: Bool { UserDefaults.standard.bool(forKey: onboardingCompletedKey) }
+
     static func markOnboarded() {
         UserDefaults.standard.set(true, forKey: onboardingCompletedKey)
     }
@@ -280,7 +284,7 @@ struct TranscriberApp: App {
         let syncCheckConfig = ConfigManager.shared
         RecordingsFolderSyncCheck.attach(state)
         Task { @MainActor in
-            await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: true)
+            await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: LaunchGate.isOnboarded)
         }
 
         Task.detached(priority: .background) {
