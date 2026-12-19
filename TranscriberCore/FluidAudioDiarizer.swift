@@ -314,6 +314,9 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
     /// been evicted during it, alive as a second model stack for as long as the embedding held it.
     public func embed(audio: [Float], spans: [Range<TimeInterval>]) async throws -> [[Float]] {
         guard !spans.isEmpty else { return [] }
+        // It may load a manager (`ensureLoaded(key:)`), as a pass does: the same scratch lease the launch sweep
+        // respects (`ScratchLease`), taken before anything the diarizer touches can land in the temp folder.
+        ScratchLease.hold()
         return try await onModels(.embedding) {
             let mgr: OfflineDiarizerManager
             if let loaded = self.managers[0] ?? self.forcedSlots.held.last.flatMap({ self.managers[$0] }) {
