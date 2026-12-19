@@ -152,24 +152,10 @@ public protocol MicEchoCancelling: Sendable {
     func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord
 }
 
-/// The same cancellation on samples already decoded to 16 kHz mono: what re-detect uses on the
-/// archive's two channels (#342). A reference shorter than the mic counts as silence past its end.
-public protocol MicEchoSampleCancelling: Sendable {
-    func cancelEcho(microphone: [Float], reference: [Float]) throws -> (samples: [Float], framesReverted: Int)
-}
-
-/// The canceller's input, as both cancel paths take it: the reference cut to the mic, and silence past its own end.
-private func referenceBlock(_ reference: UnsafeBufferPointer<Float>, from offset: Int, count n: Int) -> [Float] {
-    let available = max(0, min(n, reference.count - offset))
-    var block = available > 0 ? Array(reference[offset..<(offset + available)]) : []
-    if available < n { block.append(contentsOf: repeatElement(0, count: n - available)) }
-    return block
-}
-
 /// LocalVQE v1.4-AEC plus the near-end guard. Reads both WAVs at 16 kHz mono (the rate ASR uses),
 /// writes a 16 kHz mono float WAV the length of the mic. A reference shorter than the mic counts as
 /// silence past its end; a longer one is cut to the mic.
-public struct LocalVQEMicEchoCanceller: MicEchoCancelling, MicEchoSampleCancelling {
+public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
     public static let engine = "localvqe-v1.4-aec-coreml"
 
     public enum Failure: Error, Equatable {
@@ -221,7 +207,9 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling, MicEchoSampleCancelli
     /// (#361); pass 2 streams the scratch files through the canceller at that delay, writes the cleaned mic
     /// to a scratch file and keeps only each stream's RMS per 100 ms frame; the guard's decision needs the far
     /// end half a second ahead, which those levels give. Pass 3 reads the mic and the cleaned mic back and
-    /// writes the guarded output. The result is the same as `cancelEcho(microphone:reference:)` on the decoded files.
+    /// writes the guarded output. Re-detect uses it too, on an archive's two split sides (#342): only 4 s blocks
+    /// and the 100 ms levels are held, however long the chunk. The output is the one a whole-clip cancellation of
+    /// the decoded files gives (`MicEchoCancellationTests`, against the in-memory oracle in the tests).
     public func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord {
         let rate = LocalVQEEchoCanceller.sampleRate
         let block = Self.blockSeconds * rate
@@ -320,58 +308,6 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling, MicEchoSampleCancelli
         return MicEchoCancelRecord(engine: Self.engine, modelSHA256: canceller.modelSHA256,
                                    framesReverted: blend.revertedFrames, seconds: Double(micCount) / Double(rate),
                                    delaySamples: stream.estimatedDelay, erleDB: erle, farEndLiftDB: lift)
-    }
-
-    /// On samples already in memory (re-detect): the delay is estimated over all of them first (#361), then
-    /// the canceller streams over them a block at a time and the guard mixes in place, so only the input and
-    /// the output are held.
-    public func cancelEcho(microphone mic: [Float], reference: [Float]) throws -> (samples: [Float], framesReverted: Int) {
-        let rate = LocalVQEEchoCanceller.sampleRate
-        let canceller = try LocalVQEEchoCanceller(assetsDirectory: assetsDirectory)
-        let block = Self.blockSeconds * rate
-        let estimate = LocalVQEEchoCanceller.DelayEstimate(canceller)
-        try mic.withUnsafeBufferPointer { m in
-            try reference.withUnsafeBufferPointer { r in
-                var offset = 0
-                while offset < m.count {
-                    let n = min(block, m.count - offset)
-                    let refBlock = referenceBlock(r, from: offset, count: n)
-                    try refBlock.withUnsafeBufferPointer { rb in
-                        try estimate.push(microphone: UnsafeBufferPointer(rebasing: m[offset..<(offset + n)]), reference: rb)
-                    }
-                    offset += n
-                }
-            }
-        }
-        let stream = try LocalVQEEchoCanceller.Stream(canceller, delay: estimate)
-        let frame = NearEndGuard.frameLength(sampleRate: rate, parameters: guardParameters)
-        var micLevels = NearEndGuard.Frames(frame: frame), refLevels = micLevels
-        var cleaned = [Float]()
-        cleaned.reserveCapacity(mic.count)
-        try mic.withUnsafeBufferPointer { m in
-            try reference.withUnsafeBufferPointer { r in
-                var offset = 0
-                while offset < m.count {
-                    let n = min(block, m.count - offset)
-                    let micBlock = UnsafeBufferPointer(rebasing: m[offset..<(offset + n)])
-                    let refBlock = referenceBlock(r, from: offset, count: n)
-                    try refBlock.withUnsafeBufferPointer { rb in
-                        micLevels.add(micBlock); refLevels.add(rb)
-                        cleaned.append(contentsOf: try stream.push(microphone: micBlock, reference: rb))
-                    }
-                    offset += n
-                }
-            }
-        }
-        cleaned.append(contentsOf: try stream.finish())
-        let frames = (mic.count + frame - 1) / frame
-        var cleanLevels = NearEndGuard.Frames(frame: frame)
-        cleaned.withUnsafeBufferPointer { cleanLevels.add($0) }
-        let mask = NearEndGuard.revertMask(micDB: micLevels.levels(frames: frames), cleanDB: cleanLevels.levels(frames: frames),
-                                           refDB: refLevels.levels(frames: frames), parameters: guardParameters)
-        let blend = NearEndGuard.Blend(mask: mask, frame: frame, count: mic.count, sampleRate: rate, parameters: guardParameters)
-        if blend.revertedFrames > 0 { blend.apply(microphone: mic[...], to: &cleaned[...], from: 0) }
-        return (cleaned, blend.revertedFrames)
     }
 
     static func writeWAV(_ samples: [Float], to url: URL, sampleRate: Int) throws {

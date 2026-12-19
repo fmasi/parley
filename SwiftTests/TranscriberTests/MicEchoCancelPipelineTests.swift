@@ -510,12 +510,15 @@ private struct ThrowingCanceller: MicEchoCancelling {
 /// Re-detect on a transcript whose mic was echo-cancelled cancels it again (#342), with the archive's
 /// system side as the reference; otherwise it leaves the mic alone.
 @Suite(.serialized) struct RediarizeEchoCancelTests {
-    /// Records what it was handed and returns a constant, so the diarizer's input shows it ran.
-    final class MarkingCanceller: MicEchoSampleCancelling, @unchecked Sendable {
+    /// Records what it was handed (the two split sides, decoded) and writes a constant, so the diarizer's input
+    /// shows it ran.
+    final class MarkingCanceller: MicEchoCancelling, @unchecked Sendable {
         private(set) var calls: [(microphone: [Float], reference: [Float])] = []
-        func cancelEcho(microphone: [Float], reference: [Float]) throws -> (samples: [Float], framesReverted: Int) {
-            calls.append((microphone, reference))
-            return ([Float](repeating: 0.25, count: microphone.count), 0)
+        func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord {
+            let microphone = try AudioDecode.mono16kHzFloat(contentsOf: micURL)
+            calls.append((microphone, try AudioDecode.mono16kHzFloat(contentsOf: systemURL)))
+            try LocalVQEMicEchoCanceller.writeWAV([Float](repeating: 0.25, count: microphone.count), to: outputURL, sampleRate: 16_000)
+            return MicEchoCancelRecord(engine: "marking", modelSHA256: "", framesReverted: 0, seconds: Double(microphone.count) / 16_000)
         }
     }
 
@@ -593,8 +596,8 @@ private struct ThrowingCanceller: MicEchoCancelling {
 }
 
 extension RediarizeEchoCancelTests {
-    struct ThrowingSampleCanceller: MicEchoSampleCancelling {
-        func cancelEcho(microphone: [Float], reference: [Float]) throws -> (samples: [Float], framesReverted: Int) {
+    struct ThrowingFileCanceller: MicEchoCancelling {
+        func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord {
             throw LocalVQEEchoCanceller.Failure.assetChecksumMismatch("daf_controller.f32")
         }
     }
@@ -604,7 +607,7 @@ extension RediarizeEchoCancelTests {
         let (t, cleanup) = try await makeRecording(cancelled: true); defer { cleanup() }
         let diarizer = RecordingDiarizer()
         _ = try await TranscriptRediarizer.rediarize(transcript: t, source: "local", speakerCount: 1, diarizer: diarizer,
-                                                     echoCanceller: ThrowingSampleCanceller())
+                                                     echoCanceller: ThrowingFileCanceller())
         #expect(abs(crossingsPerSecond(diarizer.audio) - 880) < 60, "the raw 440 Hz mic, not nothing or the far end")
     }
 }

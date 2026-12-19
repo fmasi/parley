@@ -376,7 +376,7 @@ public enum TranscriptRediarizer {
         diarizer: any DiarizationProvider,
         speakerAnalysis: SpeakerAnalysisCache? = nil,
         scratchDirectory: URL = FileManager.default.temporaryDirectory,
-        echoCanceller: (any MicEchoSampleCancelling)? = LocalVQEMicEchoCanceller.bundled(),
+        echoCanceller: (any MicEchoCancelling)? = LocalVQEMicEchoCanceller.bundled(),
         echoTemporalThreshold: Double? = nil,
         echoTextThreshold: Double? = nil,
         echoLocalLeadMarginSeconds: Double? = nil,
@@ -406,7 +406,7 @@ public enum TranscriptRediarizer {
         speakerAnalysis: SpeakerAnalysisCache? = nil,
         speakerPrints: SpeakerPrints? = nil,
         scratchDirectory: URL = FileManager.default.temporaryDirectory,
-        echoCanceller: (any MicEchoSampleCancelling)? = nil,
+        echoCanceller: (any MicEchoCancelling)? = nil,
         echoTemporalThreshold: Double? = nil,
         echoTextThreshold: Double? = nil,
         echoLocalLeadMarginSeconds: Double? = nil,
@@ -1142,9 +1142,10 @@ public enum TranscriptRediarizer {
 
     /// Decode the requested channel to mono Float samples at the diarizer target rate
     /// (16 kHz), concatenating chunks in THAT domain when needed — about 3x smaller than the
-    /// 48kHz stereo Int16 source (matches `AudioDecode`'s own "3x smaller" note below), and it
-    /// lets the caller skip the old file-based concatenation step
-    /// entirely (#204). A stereo chunk is split down to just the wanted side first
+    /// 48kHz stereo Int16 source, and it lets the caller skip the old file-based concatenation step
+    /// entirely (#204). Each chunk is streamed into the one channel-length buffer a block at a time,
+    /// so the channel is the only thing held whole, however long the archive (a merged recording is
+    /// one archive). A stereo chunk is split down to just the wanted side first
     /// (`AudioSourceResolver.splitChannel`), so neither the decode nor the write ever touches the
     /// unwanted side.
     ///
@@ -1164,7 +1165,7 @@ public enum TranscriptRediarizer {
         hasCaptureGaps: Bool,
         gapSeconds: [Double],
         scratchDirectory: URL,
-        echoCanceller: (any MicEchoSampleCancelling)? = nil,
+        echoCanceller: (any MicEchoCancelling)? = nil,
         echoCancelFallbacks: inout Int,
         onProgress: (@Sendable (Progress) -> Void)?
     ) async throws -> DecodedChannelAudio {
@@ -1232,10 +1233,12 @@ public enum TranscriptRediarizer {
                 if let offsets {
                     let target = Int((offsets[index] * AudioDecode.targetSampleRate).rounded())
                     if combined.count < target {
-                        combined.append(contentsOf: [Float](repeating: 0, count: target - combined.count))
+                        combined.append(contentsOf: repeatElement(0, count: target - combined.count))
                     }
                 }
-                let decodedChunk: [Float]
+                let wasEmpty = combined.isEmpty
+                // Each chunk is streamed straight into `combined`, a block at a time (`AudioDecode.appendMono16kHzFloat`):
+                // never a whole file at its own rate beside it. A merged 2-hour archive is ONE chunk here.
                 switch role {
                 case .skip:
                     // This chunk holds only the other channel. With offsets the next chunk's offset
@@ -1245,33 +1248,38 @@ public enum TranscriptRediarizer {
                     let duration = try skippedChunkDuration(index: index, of: chunks.count,
                                                             cached: cachedDurations.map { plausible($0) ? $0 : 0 },
                                                             fileLength: fileLengths[index])
-                    decodedChunk = [Float](repeating: 0, count: Int(duration * AudioDecode.targetSampleRate))
+                    combined.append(contentsOf: repeatElement(0, count: Int(duration * AudioDecode.targetSampleRate)))
                 case .useDirectly:
-                    decodedChunk = try AudioDecode.mono16kHzFloat(contentsOf: chunk)
+                    try AudioDecode.appendMono16kHzFloat(contentsOf: chunk, to: &combined)
                 case .needsSplit:
                     let channel: AudioSourceResolver.Channel = wantsLocal ? .local : .remote
                     let split = try await AudioSourceResolver.splitChannel(
                         stereoAac: chunk, outputDirectory: scratchDirectory, channel: channel)
                     defer { try? FileManager.default.removeItem(at: split) }
-                    let samples = try AudioDecode.mono16kHzFloat(contentsOf: split)
                     if wantsLocal, let echoCanceller {
-                        // The archive's other side is the far-end reference, as the WAV was in the pipeline.
+                        // The archive's other side is the far-end reference, as the WAV was in the pipeline. The
+                        // file canceller streams both a 4 s block at a time into a scratch WAV (#342), which is then
+                        // streamed in here: the same samples the canceller gives on the decoded channels, without
+                        // holding the mic, the reference and the cleaned mic whole.
                         let reference = try await AudioSourceResolver.splitChannel(
                             stereoAac: chunk, outputDirectory: scratchDirectory, channel: .remote)
                         defer { try? FileManager.default.removeItem(at: reference) }
-                        let far = try AudioDecode.mono16kHzFloat(contentsOf: reference)
+                        let cleaned = scratchDirectory.appendingPathComponent("parley-redetect-aec-\(UUID().uuidString).wav")
+                        defer { try? FileManager.default.removeItem(at: cleaned) }
                         do {
-                            decodedChunk = try await ChunkProcessor.offThePool(qos: .userInitiated) {
-                                try echoCanceller.cancelEcho(microphone: samples, reference: far).samples
+                            _ = try await ChunkProcessor.offThePool(qos: .userInitiated) {
+                                try echoCanceller.cancelEcho(micURL: split, systemURL: reference, outputURL: cleaned)
                             }
+                            // All or nothing: a cleaned mic that cannot be read in full appends nothing.
+                            try AudioDecode.appendMono16kHzFloat(contentsOf: cleaned, to: &combined)
                         } catch {
                             // As in the pipeline: a canceller that cannot run leaves the raw mic, never a failed re-detect.
                             Logger.transcription.error("Re-detect: mic echo cancellation failed for chunk \(position + 1, privacy: .public), diarizing its raw mic: \(ChunkProcessor.echoCancelFailureDetail(error), privacy: .private)")
                             echoCancelFallbacks += 1
-                            decodedChunk = samples
+                            try AudioDecode.appendMono16kHzFloat(contentsOf: split, to: &combined)
                         }
                     } else {
-                        decodedChunk = samples
+                        try AudioDecode.appendMono16kHzFloat(contentsOf: split, to: &combined)
                     }
                 }
                 // `combined` accumulates every chunk in the recording — on a 90-minute call at
@@ -1283,10 +1291,9 @@ public enum TranscriptRediarizer {
                 // reallocations. Chunks differ in length (the last is usually short), so this is an
                 // estimate — over- or under-shooting only costs capacity or one extra grow. Only when
                 // a chunk's length is unknown: otherwise `expected` sized it exactly.
-                if combined.isEmpty, expected == nil {
-                    combined.reserveCapacity(decodedChunk.count * chunks.count)
+                if wasEmpty, expected == nil, !combined.isEmpty {
+                    combined.reserveCapacity(combined.count * chunks.count)
                 }
-                combined.append(contentsOf: decodedChunk)
             }
             guard !combined.isEmpty else { throw RediarizeError.noAudioForChannel(source) }
             return .samples(combined)
@@ -1303,17 +1310,19 @@ public enum TranscriptRediarizer {
 /// module-qualified spelling `FluidAudio.AudioConverter` resolves to a (nonexistent) member of
 /// THAT struct rather than the class. Neither collision has a source-level workaround, so this
 /// mirrors FluidAudio's own implementation instead (read at the file's native format in
-/// chunks, mix to mono Float32 if needed, then one `AVAudioConverter` pass to 16 kHz) — the same
+/// chunks, mix to mono Float32 if needed, then `AVAudioConverter` to 16 kHz) — the same
 /// system `AVAudioConverter` API, called with the same target format, so the result matches what
 /// FluidAudio's own converter would have produced for the same file.
 ///
-/// Not streaming end-to-end: the whole file is read into `monoSamples` at its NATIVE rate first,
-/// then resampled to 16 kHz in one pass — so a chunk's peak memory is roughly 2x its native-rate
-/// decoded size (the native-rate buffer plus `resample`'s same-size input copy and smaller output
-/// buffer, briefly coexisting). For a 5-minute 48 kHz chunk that's tens of MB, not gigabytes, and
-/// each chunk is freed before the next one is decoded (`decodeChannelAudio`'s loop), so this
-/// doesn't accumulate across a long recording — just worth naming so a future reader doesn't
-/// wonder why this isn't reading in 16kHz-sized pieces throughout.
+/// Streamed: the file is read a block at a time through `Mono16kReader`, whose one `AVAudioConverter` keeps its
+/// resampling state across blocks, so the samples are the ones a single pass over the whole file gives — bit for
+/// bit (`AudioDecodeStreamingTests` pins it against the whole-file decode this type used to run, over WAV at 16,
+/// 24, 44.1 and 48 kHz, stereo, a split archive channel and the AMI fixture; an AAC file read directly only to within
+/// its decoder's own run-to-run noise, gotcha 117 — re-detect never reads one: an archive is split to a WAV first).
+/// Nothing the size of the file at
+/// its own rate is held: that decode read a whole file at 48 kHz, then copied it into one buffer to resample it, and
+/// a chunked recording is merged into ONE archive (`merge_chunked_audio`), so re-detect on a 2-hour call held
+/// 1.38 GB + 1.38 GB + the 0.46 GB result (3.7 GB peak measured).
 enum AudioDecode {
     static let targetSampleRate: Double = 16000
 
@@ -1340,28 +1349,45 @@ enum AudioDecode {
         var provided = false
     }
 
+    /// Samples read per block: about 4 s at 16 kHz.
+    static let blockFrames = 1 << 16
+
     static func mono16kHzFloat(contentsOf url: URL) throws -> [Float] {
-        let audioFile = try AVAudioFile(forReading: url)
-        let format = audioFile.processingFormat
-        let chunkSize = max(4096, Int(format.sampleRate))
-        var monoSamples: [Float] = []
-        // Capacity at the file's NATIVE sample rate — the size of THIS intermediate buffer, not
-        // the smaller post-resample result (3x smaller for a 48kHz source going to 16kHz).
-        monoSamples.reserveCapacity(Int(audioFile.length))
+        let reader = try Mono16kReader(url: url)
+        var samples: [Float] = []
+        // Sized once from the file's stated length (a resampler's rounding to spare): growing into it would
+        // double the buffer near the end, briefly holding three times the result.
+        samples.reserveCapacity(reader.expectedFrames + 4096)
+        try append(blocks: { try reader.read(maxFrames: blockFrames) }, to: &samples)
+        return samples
+    }
 
-        while audioFile.framePosition < audioFile.length {
-            let remaining = Int(audioFile.length - audioFile.framePosition)
-            let framesToRead = AVAudioFrameCount(min(chunkSize, remaining))
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: framesToRead) else {
-                throw DecodeError.bufferAllocationFailed
+    /// Appends the file as 16 kHz mono to `samples`, a block at a time: what `mono16kHzFloat` returns, written
+    /// straight into the caller's buffer (re-detect's channel, sized for the whole recording). All or nothing:
+    /// a read that fails part-way leaves `samples` as it was. Returns the count appended.
+    @discardableResult
+    static func appendMono16kHzFloat(contentsOf url: URL, to samples: inout [Float]) throws -> Int {
+        let reader = try Mono16kReader(url: url)
+        return try append(blocks: { try reader.read(maxFrames: blockFrames) }, to: &samples)
+    }
+
+    /// Appends each block `next` returns until an empty one. All or nothing: when `next` throws, what this call
+    /// appended is removed (the buffer keeps its capacity) and the error is thrown — a chunk half-appended would
+    /// shift every later chunk on re-detect's timeline.
+    @discardableResult
+    static func append(blocks next: () throws -> [Float], to samples: inout [Float]) throws -> Int {
+        let start = samples.count
+        do {
+            while true {
+                let block = try next()
+                if block.isEmpty { break }
+                samples.append(contentsOf: block)
             }
-            try audioFile.read(into: buffer)
-            if buffer.frameLength == 0 { break }
-            monoSamples.append(contentsOf: try monoFloat32(from: buffer))
+        } catch {
+            samples.removeSubrange(start...)
+            throw error
         }
-
-        guard format.sampleRate != targetSampleRate else { return monoSamples }
-        return try resample(monoSamples, from: format.sampleRate, to: targetSampleRate)
+        return samples.count - start
     }
 
     /// Extract mono Float32 samples from a buffer, mixing channels down if the source isn't
