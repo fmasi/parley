@@ -207,7 +207,8 @@ import Testing
         let first = deliver(&m, from: 0, seconds: 2, deliveredRate: 48000)
         let second = deliver(&m, from: first.end + 3, seconds: 4.9, deliveredRate: 48000)
         // 4.9 s after the pause: the restarted window has not filled yet, so nothing is judged.
-        #expect(second.verdicts.allSatisfy { $0 == .notYet }, "the window restarts at the pause")
+        #expect(second.verdicts.first == .paused(seconds: 3), "the callback that ends the pause reports it")
+        #expect(second.verdicts.dropFirst().allSatisfy { $0 == .notYet }, "the window restarts at the pause")
         let third = deliver(&m, from: second.end, seconds: 1, deliveredRate: 48000)
         #expect(third.verdicts.contains(.healthy))
     }
@@ -307,5 +308,89 @@ import Testing
         _ = m.record(frames: 0, declaredRate: rate, hostNanos: nanos(9.99))
         let v = m.record(frames: 0, declaredRate: rate, hostNanos: nanos(11))
         #expect(v == .healthy)
+    }
+
+    // MARK: - A pause is reported, never dropped (no silent loss)
+
+    /// The callback that ends a pause says so, with the host time no delivered frame accounts for: the helper counts
+    /// it in the record and raises the ones nothing explains (`TapIOPauses`). A HAL stall during a call (gotcha 73) is
+    /// remote audio lost; before pauses were told apart it read as a drift, and it must not now read as nothing.
+    @Test(arguments: [0.13, 0.4, 1.0, 1.5, 3.0])
+    func aPauseIsReportedOnTheCallbackThatEndsIt(pause: Double) {
+        var m = RateDriftMonitor()
+        let before = deliver(&m, from: 0, seconds: 2, deliveredRate: 48000)
+        let after = deliver(&m, from: before.end + pause, seconds: 1, deliveredRate: 48000)
+        guard case .paused(let seconds) = after.verdicts.first else {
+            Issue.record("a \(pause) s pause must be reported, got \(String(describing: after.verdicts.first))")
+            return
+        }
+        #expect(abs(seconds - pause) < 0.001)
+        #expect(!after.verdicts.dropFirst().contains { if case .paused = $0 { return true } else { return false } })
+    }
+
+    /// A gap under the threshold is part of the measurement (a slow device), never a pause.
+    @Test func aGapUnderTheThresholdIsNoPause() {
+        var m = RateDriftMonitor()
+        let before = deliver(&m, from: 0, seconds: 2, deliveredRate: 48000)
+        let after = deliver(&m, from: before.end + 0.03, seconds: 1, deliveredRate: 48000)
+        #expect(!after.verdicts.contains { if case .paused = $0 { return true } else { return false } })
+    }
+}
+
+/// The tap's pauses for the record (`TrackAccounting.ioPauseCount` / `ioPauseSeconds`), and the ones nothing explains
+/// raised as `tapIOPause`: a second or more with no tick seeing nothing playing and no sleep.
+@Suite struct TapIOPausesTests {
+
+    @Test func everyPauseIsCountedAndOnlyAnUnexplainedSecondIsRaised() {
+        var p = TapIOPauses()
+        let r1 = p.note(seconds: 0.2, during: OutputIdleLatch.Reading())
+        #expect(!r1, "under a second: counted, not raised")
+        let r2 = p.note(seconds: 1.5, during: OutputIdleLatch.Reading())
+        #expect(r2, "a second and a half while something played")
+        #expect(p.count == 2)
+        #expect(abs(p.seconds - 1.7) < 1e-9)
+    }
+
+    /// What the ticks saw explains that much of a pause: 3 s with two closed ticks (at most 3.3 s idle) is explained;
+    /// 5 s with one (at most 2.2 s) leaves 2.8 s nothing explains.
+    @Test func theIdleTheTicksSawExplainsThatMuch() {
+        var p = TapIOPauses()
+        let r3 = p.note(seconds: 3, during: OutputIdleLatch.Reading(idleTicks: 2))
+        #expect(!r3)
+        let r4 = p.note(seconds: 5, during: OutputIdleLatch.Reading(idleTicks: 1))
+        #expect(r4)
+        #expect(p.count == 2)
+    }
+
+    @Test func aSleepExplainsAPause() {
+        var p = TapIOPauses()
+        let r5 = p.note(seconds: 600, during: OutputIdleLatch.Reading(slept: true))
+        #expect(!r5)
+        #expect(p.count == 1 && p.seconds == 600)
+    }
+
+    /// A stuttering device: every pause counted, at most `maxEvents` raised a session.
+    @Test func eventsAreBoundedCountsAreNot() {
+        var p = TapIOPauses()
+        let raised = (0..<(TapIOPauses.maxEvents + 5)).filter { _ in p.note(seconds: 2, during: OutputIdleLatch.Reading()) }
+        #expect(raised.count == TapIOPauses.maxEvents)
+        #expect(p.count == TapIOPauses.maxEvents + 5)
+    }
+
+    @Test func nonsenseIsIgnored() {
+        var p = TapIOPauses()
+        let r6 = p.note(seconds: .nan, during: OutputIdleLatch.Reading())
+        #expect(!r6)
+        let r7 = p.note(seconds: -1, during: OutputIdleLatch.Reading())
+        #expect(!r7)
+        let r8 = p.note(seconds: .infinity, during: OutputIdleLatch.Reading())
+        #expect(!r8)
+        #expect(p.count == 0 && p.seconds == 0)
+    }
+
+    /// The other side was not captured for that long: the quality notice says so; what was captured is right.
+    @Test func anUnexplainedPauseIsAQualityEventNotAContentOne() {
+        #expect(CaptureEventKind.qualityCompromising.contains(.tapIOPause))
+        #expect(!CaptureEventKind.contentCompromising.contains(.tapIOPause))
     }
 }

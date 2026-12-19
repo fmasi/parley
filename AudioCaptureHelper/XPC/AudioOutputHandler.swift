@@ -144,6 +144,10 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Session-wide frame totals for per-track coverage (§7.1): delivered = real frames (padding
     /// excluded). MUST be read on the audio queue (the service uses `audioQueue.sync` from an XPC thread).
+    /// The tap's IO pauses this session (`TapIOPauses`), for the coverage. Audio-queue confined; never reset by a rotation.
+    private var systemIOPauses = TapIOPauses()
+    func tapIOPauses() -> TapIOPauses { systemIOPauses }
+
     func trackTotals() -> (micDelivered: Int64, micPad: Int64, micZero: Int64, sysDelivered: Int64, sysPad: Int64) {
         (totalMicFramesWritten - totalMicPadFrames, totalMicPadFrames, micExactZeroFrames,
          totalSystemFramesWritten - totalSystemPadFrames, totalSystemPadFrames)
@@ -515,6 +519,15 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
         // One lock for both: the gate's last reading and the idle readings since the last append (taken).
         let gate = systemTapGate?() ?? (open: true, idle: OutputIdleLatch.Reading())
         gateOpenSystemFrames.add(pad + Int64(samples.count), gateOpen: gate.open)
+        // A pause in the tap's IO ends here: counted for the record, raised when no idle reading or sleep explains it.
+        if lead.pausedSeconds > 0, systemIOPauses.note(seconds: lead.pausedSeconds, during: gate.idle) {
+            record(.tapIOPause, .anomaly, [
+                "source": "system-tap",
+                "seconds": String(format: "%.2f", lead.pausedSeconds),
+                "idle_ticks": "\(gate.idle.idleTicks)",
+                "pauses": "\(systemIOPauses.count)",
+            ])
+        }
         // The tap path is where the 2026-08-04 corruption was written. This is its tripwire. A pad that covers
         // a stretch with nothing playing (the tap's IO stops then, gotcha 78) is not a deficit, up to what the
         // watchdog's ticks saw of it.

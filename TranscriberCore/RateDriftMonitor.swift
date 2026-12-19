@@ -23,6 +23,11 @@ import Foundation
 /// as ~44 kHz delivered (#308's 44042 Hz is not a rate any device runs at) and a 51-minute pause as `actual=0`
 /// (#220): a false `rateDrift` in the record, an aggregate rebuild just as audio resumed, and one of the
 /// session's two remediations spent.
+///
+/// A pause is still reported (`Verdict.paused`), never dropped: a HAL stall while a call plays (gotcha 73) is remote
+/// audio not captured. The helper counts every pause in the record and raises the ones nothing explains
+/// (`TapIOPauses`). A sub-second pause cannot be told from the output stopping for a moment (a hang-up, a sound
+/// ending): the 1 Hz watchdog that says whether anything played does not see it. So it is counted, not raised.
 public struct RateDriftMonitor {
 
     /// What the caller should do after feeding a callback in.
@@ -34,6 +39,10 @@ public struct RateDriftMonitor {
         /// Sustained mismatch. Reports ONCE — this is a persistent condition, not a glitch, and the
         /// recording is already compromised by the time we can tell.
         case drift(effectiveRate: Double, ratio: Double)
+        /// This callback ends a pause: `seconds` of host time that no delivered frame accounts for. The window starts
+        /// again here. Reported on every pause, so the caller records it (`TapIOPauses`): a pause is audio not
+        /// captured, and whether anything could have been depends on whether something was playing meanwhile.
+        case paused(seconds: Double)
     }
 
     /// Minimum window before judging, so startup jitter and drift compensation settle out.
@@ -77,9 +86,11 @@ public struct RateDriftMonitor {
 
     /// The threshold's ceiling: half of what one pause can take from a window before the band reads the window as a
     /// drift ((1 - 0.95) × 5 s = 0.25 s, so 0.125 s). Every pause long enough to fire on its own starts the window
-    /// again, with room for a second one in the same window. With large IO buffers (over ~1,500 frames at 48 kHz)
-    /// the ceiling wins over `gapBufferMultiple`, and only drifts down to about a third of the declared rate are
-    /// still told from pauses; the pad-ratio backstop (`PadRatioMonitor`) sees the rest.
+    /// again, with room for a second one in the same window. Up to 750 frames a buffer at 48 kHz (8 × 15.6 ms) the
+    /// multiple decides, and every rate down to 1/9 of the declaration is a drift (512 frames). Over that the ceiling
+    /// wins: a buffer of B seconds at a fraction r of the rate leaves B × (1/r − 1) uncovered, so at 4096 frames only
+    /// rates down to 0.41 of the declaration are still told from pauses. A slower device reads as a stream of pauses,
+    /// each reported (`Verdict.paused`), and the pad-ratio backstop (`PadRatioMonitor`) judges its padding.
     public var maximumGapSeconds: Double { (1 - lowerRatio) * windowSeconds / 2 }
 
     /// How much uncovered host time ends the window as a pause, after a callback of `previousFrames`:
@@ -97,13 +108,16 @@ public struct RateDriftMonitor {
         // A pause (the IO stopped, then resumed): start the window again here, as a new generation does. The
         // audio before it was judged healthy or is a partial window; nothing is judged across the pause, and a
         // drift found later is bounded to the audio after it (`priorWindowSeconds` forgotten).
-        if let covered = coveredUntilNanos, hostNanos > covered,
-           Double(hostNanos - covered) / 1_000_000_000
-               > gapThresholdSeconds(previousFrames: lastFrames, declaredRate: declaredRate) {
-            firstHostNanos = nil
-            frames = 0
-            priorWindowSeconds = nil
-            coveredUntilNanos = nil
+        var pausedSeconds: Double?
+        if let covered = coveredUntilNanos, hostNanos > covered {
+            let uncovered = Double(hostNanos - covered) / 1_000_000_000
+            if uncovered > gapThresholdSeconds(previousFrames: lastFrames, declaredRate: declaredRate) {
+                pausedSeconds = uncovered
+                firstHostNanos = nil
+                frames = 0
+                priorWindowSeconds = nil
+                coveredUntilNanos = nil
+            }
         }
         let delivered = UInt64((Double(max(0, newFrames)) / declaredRate * 1_000_000_000).rounded())
         coveredUntilNanos = max(coveredUntilNanos ?? 0, hostNanos &+ delivered)
@@ -114,7 +128,7 @@ public struct RateDriftMonitor {
         frames += newFrames
         guard let anchor = firstHostNanos else {
             firstHostNanos = hostNanos
-            return .notYet
+            return pausedSeconds.map { .paused(seconds: $0) } ?? .notYet
         }
 
         // Host time before the window's start (a late "now" stamp followed by a device stamp) is no evidence:
@@ -151,5 +165,38 @@ public struct RateDriftMonitor {
         onsetWithinSeconds = nil
         coveredUntilNanos = nil
         lastFrames = 0
+    }
+}
+
+/// The tap's IO pauses in one session (`RateDriftMonitor.Verdict.paused`): every one counted for the record
+/// (`TrackAccounting.ioPauseCount` / `ioPauseSeconds`), and the ones nothing explains raised as `tapIOPause`.
+///
+/// A pause explained by the output going idle is nothing lost: the tap's IO stops while nothing plays (gotcha 78). One
+/// that the watchdog's idle readings do not cover (`OutputIdleLatch.Reading.idleSecondsAtMost`) by at least
+/// `unexplainedMinimumSeconds`, with no sleep meanwhile, is the IO stopping while something played: a HAL stall
+/// (gotcha 73) or a device that hung, and the other side lost for that long. Under a second it cannot be told from a
+/// short idle the 1 Hz readings missed, so it is counted, not raised. The coverage's `livenessGap` takes over at 3 s.
+/// Audio-queue confined: the tap append notes each pause with the readings it takes.
+public struct TapIOPauses: Equatable, Sendable {
+    /// How much of a pause nothing may explain before it is raised.
+    public static let unexplainedMinimumSeconds = 1.0
+    /// At most this many `tapIOPause` events a session (a stuttering device); every pause is still counted.
+    public static let maxEvents = 10
+
+    public private(set) var count = 0
+    public private(set) var seconds = 0.0
+    private var events = 0
+
+    public init() {}
+
+    /// Counts one pause of `seconds`; true when it is raised as `tapIOPause`.
+    public mutating func note(seconds pause: Double, during reading: OutputIdleLatch.Reading) -> Bool {
+        guard pause.isFinite, pause > 0 else { return false }
+        count += 1
+        seconds += pause
+        guard !reading.slept, pause - reading.idleSecondsAtMost >= Self.unexplainedMinimumSeconds,
+              events < Self.maxEvents else { return false }
+        events += 1
+        return true
     }
 }

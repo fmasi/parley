@@ -680,7 +680,7 @@ final class SystemTapSession {
 
         // Watchdog: delivered frames vs wall clock. A sustained shortfall means the declared format
         // no longer matches what the device is really producing.
-        checkRateDrift(frames: frames, declaredRate: format.sampleRate, hostNanos: {
+        let pausedSeconds = checkRateDrift(frames: frames, declaredRate: format.sampleRate, hostNanos: {
             let h = inInputTime.pointee.mHostTime
             return h != 0 ? AudioConvertHostTimeToNanos(h) : AudioConvertHostTimeToNanos(mach_absolute_time())
         }())
@@ -699,7 +699,8 @@ final class SystemTapSession {
         onSamples(samples, pts, TapCycleLead(
             startTicks: anchored ? cycleStartTicks : entryTicks,
             queueWaitTicks: anchored ? entryTicks &- cycleStartTicks : 0,
-            convertTicks: IOCycleStats.elapsed(from: convertStartTicks, to: convertEndTicks)))
+            convertTicks: IOCycleStats.elapsed(from: convertStartTicks, to: convertEndTicks),
+            pausedSeconds: pausedSeconds))
     }
 
     /// The IOProc saw more buffers than the tap's stream fills (once per build; on the audio queue, off the
@@ -968,8 +969,10 @@ final class SystemTapSession {
     /// Compare frames actually delivered against elapsed wall time. Runs on the audio queue, so it
     /// does only integer arithmetic. Reports once per session — this is a persistent condition, not
     /// a transient glitch, and the recording is already compromised by the time we can tell.
-    private func checkRateDrift(frames: Int, declaredRate: Double, hostNanos: UInt64) {
-        guard declaredRate > 0 else { return }
+    /// Returns the seconds of a pause this callback ends (`RateDriftMonitor.Verdict.paused`), 0 for none: the
+    /// append records it (`TapIOPauses`), with the watchdog's idle readings that say whether anything played.
+    private func checkRateDrift(frames: Int, declaredRate: Double, hostNanos: UInt64) -> Double {
+        guard declaredRate > 0 else { return 0 }
 
         // ONE lock acquisition for the WHOLE decision — the monitor's accumulate/judge/latch must
         // advance atomically, or a teardown landing mid-decision reopens the exact race this closes.
@@ -977,7 +980,8 @@ final class SystemTapSession {
             (driftMonitor.record(frames: frames, declaredRate: declaredRate, hostNanos: hostNanos), driftMonitor.onsetWithinSeconds)
         }
 
-        guard case .drift(let effectiveRate, let ratio) = verdict else { return }
+        if case .paused(let seconds) = verdict { return seconds }
+        guard case .drift(let effectiveRate, let ratio) = verdict else { return 0 }
 
         Logger.audio.error(
             """
@@ -1016,7 +1020,7 @@ final class SystemTapSession {
             Logger.audio.error(
                 "System tap: rate drift persists after \(ClockAnchorPolicy.maxDriftRemediations, privacy: .public) re-anchor attempts — not rebuilding again"
             )
-            return
+            return 0
         }
         Logger.audio.error(
             "System tap: re-anchoring the capture clock to a full-rate device and rebuilding (attempt \(attempt, privacy: .public))"
@@ -1029,6 +1033,7 @@ final class SystemTapSession {
         ])
         // Hops to configQueue internally — never blocks the audio queue we are on.
         rebuild(rung: .rebuildAggregate, token: 0, reason: "rate drift remediation")
+        return 0
     }
 
     /// An output device running at or above `minimum` Hz with no input streams, preferring the built-in one.
@@ -1185,7 +1190,7 @@ final class SystemTapSession {
 }
 
 /// What one tap callback measured before it handed its samples over (#247), in host-clock ticks
-/// (`mach_absolute_time`). Three integers, passed by value.
+/// (`mach_absolute_time`), and the pause it ends. Passed by value.
 struct TapCycleLead {
     /// Where the cycle's total is counted from: the HAL's cycle start (`inNow`), or the callback's
     /// first line when `inNow` carried no host time.
@@ -1194,6 +1199,8 @@ struct TapCycleLead {
     let queueWaitTicks: UInt64
     /// Buffer allocation, copy and conversion to 48 kHz mono Int16.
     let convertTicks: UInt64
+    /// The pause in the tap's IO this callback ends (`RateDriftMonitor.Verdict.paused`), in seconds; 0 for none.
+    let pausedSeconds: Double
 }
 
 enum SystemTapError: LocalizedError {

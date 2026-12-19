@@ -244,6 +244,8 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         let micDelivered, micPad, micZero, sysDelivered, sysPad: Int64
         let tapZeros: Int64?
         let tapUnprovenZeros: Int64?
+        /// The tap's IO pauses (`TapIOPauses`); nil on SCK, which measures none.
+        let tapPauses: TapIOPauses?
         /// Each track's callback timing (#247): plain copies of fixed-size value types, summarised off
         /// the audio queue at stop.
         let micIO, systemIO: IOCycleStats
@@ -257,6 +259,7 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
                               sysDelivered: t.sysDelivered, sysPad: t.sysPad,
                               tapZeros: tapActive ? tapGuard.exactZeroFrames : nil,
                               tapUnprovenZeros: tapActive ? tapGuard.unprovenZeroFrames : nil,
+                              tapPauses: tapActive ? h.tapIOPauses() : nil,
                               micIO: io.mic, systemIO: io.system)
     }
 
@@ -291,6 +294,8 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
             remote.exactZeroSeconds = Double(counts.tapZeros ?? 0) / rate
             // The tap's alone: the mic's zero count is the handler's, and has no grant to prove.
             remote.exactZeroUnprovenSeconds = Double(counts.tapUnprovenZeros ?? 0) / rate
+            remote.ioPauseCount = counts.tapPauses?.count
+            remote.ioPauseSeconds = counts.tapPauses?.seconds
         }
         local.heartbeatCallbacks = mic?.heartbeatCount() ?? 0
         remote.heartbeatCallbacks = tap?.heartbeatCount() ?? 0
