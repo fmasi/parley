@@ -253,16 +253,20 @@ public actor ModelManifestService {
         return entries
     }
 
-    /// Streaming SHA-256 of a file, in 1 MiB chunks. Avoids loading large weights into RAM.
+    /// Streaming SHA-256 of a file, in 1 MiB chunks. Avoids loading large weights into RAM: each read is autoreleased,
+    /// so it is made inside a pool of its own, or every chunk of the file would stay alive until the thread's pool
+    /// drains (a 256 MB file grew the footprint by its size).
     static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
         let chunkSize = 1 << 20  // 1 MiB
-        while true {
-            let data = handle.readData(ofLength: chunkSize)
-            if data.isEmpty { break }
-            hasher.update(data: data)
+        var reading = true
+        while reading {
+            autoreleasepool {
+                let data = handle.readData(ofLength: chunkSize)
+                if data.isEmpty { reading = false } else { hasher.update(data: data) }
+            }
         }
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()

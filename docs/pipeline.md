@@ -139,7 +139,7 @@ Notes:
 
 Notes:
 - `ensureLoaded()` is load-only; throws `FluidAudioEngineError.modelNotDownloaded` if cache is absent (never downloads at runtime).
-- Model unloads after 60-minute idle timeout to reclaim memory.
+- The models are released as soon as nothing needs them (`ModelResidency`): the ASR, diarization and VAD models go when the last chunk in flight is processed (between a call's chunks too) and when a whole-file run ends, the rename dialog's diarizer after each re-detect and on close, and every loaded model on a memory-pressure warning. A release asked for during a pass waits for it to end. The next chunk reloads them from the local cache, offline (about 0.2 s for ASR, 0.5 s for the diarizer on an M5 Pro). Measured in a release build on an M5 Pro after a pass over AMI ES2004a (2026-12-19): 450 MB held a minute after the pass, 42 MB once released; a reload failure is the chunk's `asr_failed` / `diarization_failed`, as any load failure. A load never runs while a model download is in progress (FluidAudio is online process-wide then): it waits for the download, at most 10 minutes, and past that fails as above; while a download runs, only memory pressure releases a loaded model.
 - ITN (`TextNormalizer`) converts spoken numbers to written form, e.g., "three hundred" → "300". Uses a native C library via `dlsym`; gracefully no-ops if unavailable.
 - Decimal-dot guard: does not split on `.` when next token starts with a digit (e.g., "1.5 million").
 

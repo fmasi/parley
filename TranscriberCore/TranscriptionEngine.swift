@@ -32,8 +32,14 @@ public protocol TranscriptionEngine: Sendable {
     /// Prepare the engine (download models, compile CoreML, etc.)
     /// Call during setup, not during transcription timing — and only on an explicit user action: it may download.
     func prepare() async throws
+
+    /// Let the loaded model go until the next `transcribe` reloads it from the local cache (FluidAudio offline, never a
+    /// download). A release asked for during a `transcribe` waits for it (`ModelResidency`). An engine that holds no
+    /// model of its own does nothing.
+    func releaseModels(_ reason: ModelReleaseReason) async
 }
 
 extension TranscriptionEngine {
     public func notReadyReason() async -> String { "its speech model is not downloaded" }
+    public func releaseModels(_ reason: ModelReleaseReason) async {}
 }
