@@ -39,7 +39,7 @@ import Testing
 
     /// One stereo archive per chunk (L = mic, R = system) and a transcript over them.
     static func makeRecording(_ chunks: [Chunk], offsets: [Double]? = nil, cancelled: Bool, segments: [[String: Any]]? = nil,
-                              in dir: URL) async throws -> (transcript: URL, archives: [URL]) {
+                              tracksIssues: Bool = true, in dir: URL) async throws -> (transcript: URL, archives: [URL]) {
         var archives: [URL] = []
         for (i, chunk) in chunks.enumerated() {
             let sys = dir.appendingPathComponent("call-\(i).wav"), mic = dir.appendingPathComponent("call-\(i)_mic.wav")
@@ -51,6 +51,8 @@ import Testing
                                        "chunk_durations": chunks.map { Double($0.mic.count) / 48_000 }]
         if let offsets { metadata["chunk_offsets"] = offsets }
         if cancelled { metadata["mic_echo_cancel"] = ["chunks": chunks.count, "chunks_failed": 0] }
+        // A tracked session's transcript holds the key even when clean (`TranscriptAssembler`).
+        if tracksIssues { metadata["processing_issues"] = [[String: Any]]() }
         let transcript = dir.appendingPathComponent("t.json")
         try JSONSerialization.data(withJSONObject: [
             "metadata": metadata,
@@ -190,6 +192,19 @@ import Testing
         #expect(record["redetect"] as? [String: Int] == ["files": 2, "files_failed": 2])
         #expect(record["chunks"] as? Int == 2, "the pipeline's own figures stay")
         #expect(CaptureQualityNotice.echoNotRemovedChunkCount(inTranscriptAt: t) > 0, "the record's readers see it")
+    }
+
+    /// A transcript that does not track issues (no `processing_issues`: the CLI's `run()`) is not made to look tracked
+    /// by a fallback: the re-detect's line beside `mic_echo_cancel` says it there.
+    @Test func aFallbackInATranscriptThatTracksNoIssuesStaysBesideTheEchoRecord() async throws {
+        let dir = try Self.scratch(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (t, _) = try await Self.makeRecording(Self.twoChunks(), cancelled: true, tracksIssues: false, in: dir)
+        let outcome = try await TranscriptRediarizer.rediarize(transcript: t, source: "local", speakerCount: 1, diarizer: RecordingDiarizer(),
+                                                               scratchDirectory: dir, echoCanceller: UnreadableOutputCanceller())
+        #expect(outcome.echoCancelFallbacks == 2)
+        let metadata = try Self.metadata(t)
+        #expect(metadata["processing_issues"] == nil, "absence is never read as clean, nor turned into tracked")
+        #expect((metadata["mic_echo_cancel"] as? [String: Any])?["redetect"] as? [String: Int] == ["files": 2, "files_failed": 2])
     }
 
     /// The echo of each archive cancelled again by a canceller that works: the mic, as given back to 16 kHz.

@@ -905,7 +905,9 @@ public enum TranscriptRediarizer {
 
     /// `metadata` with this re-detect's echo cancellation recorded: `mic_echo_cancel.redetect`, and an `echo_cancel_failed`
     /// issue (track `local`, no chunk: the unit is an audio file, not a pipeline chunk) when any file fell back. An earlier
-    /// re-detect's issue is replaced, never added to: it said what that decode did. The pipeline's own figures stay.
+    /// re-detect's issue is replaced, never added to: it said what that decode did. The pipeline's own figures stay. The
+    /// issue goes only into a transcript that tracks issues (`processing_issues` present, if empty): one without the key
+    /// (the CLI's `run()`) must not start reading as tracked, and `mic_echo_cancel.redetect` records the fallback there.
     static func recordingRedetectEchoCancel(_ tally: EchoCancelTally, in metadata: [String: Any]) -> [String: Any] {
         var out = metadata
         var record = out["mic_echo_cancel"] as? [String: Any] ?? [:]
@@ -923,7 +925,7 @@ public enum TranscriptRediarizer {
             issue["stage"] = redetectIssueStage
             issues.append(issue)
         }
-        if earlier != nil || !issues.isEmpty { out["processing_issues"] = issues }
+        if earlier != nil { out["processing_issues"] = issues }
         return out
     }
 
