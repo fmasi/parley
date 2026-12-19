@@ -176,6 +176,10 @@ import Testing
         return (verdicts, t)
     }
 
+    private func pausedSeconds(_ v: RateDriftMonitor.Verdict) -> Double? {
+        if case .paused(let seconds) = v { return seconds } else { return nil }
+    }
+
     private func drifted(_ verdicts: [RateDriftMonitor.Verdict]) -> Bool {
         verdicts.contains { if case .drift = $0 { return true } else { return false } }
     }
@@ -207,7 +211,8 @@ import Testing
         let first = deliver(&m, from: 0, seconds: 2, deliveredRate: 48000)
         let second = deliver(&m, from: first.end + 3, seconds: 4.9, deliveredRate: 48000)
         // 4.9 s after the pause: the restarted window has not filled yet, so nothing is judged.
-        #expect(second.verdicts.first == .paused(seconds: 3), "the callback that ends the pause reports it")
+        #expect(second.verdicts.first.flatMap(pausedSeconds).map { abs($0 - 3) < 0.001 } == true,
+                "the callback that ends the pause reports it")
         #expect(second.verdicts.dropFirst().allSatisfy { $0 == .notYet }, "the window restarts at the pause")
         let third = deliver(&m, from: second.end, seconds: 1, deliveredRate: 48000)
         #expect(third.verdicts.contains(.healthy))
@@ -326,6 +331,17 @@ import Testing
         }
         #expect(abs(seconds - pause) < 0.001)
         #expect(!after.verdicts.dropFirst().contains { if case .paused = $0 { return true } else { return false } })
+    }
+
+    /// A drift is reported once, but the pauses after it still are: once the session's remediations are spent nothing
+    /// resets the monitor, and a stall then must still reach the record.
+    @Test func pausesAfterAReportedDriftAreStillReported() {
+        var m = RateDriftMonitor()
+        let slow = deliver(&m, from: 0, seconds: 8, deliveredRate: 24000)
+        #expect(drifted(slow.verdicts))
+        let after = deliver(&m, from: slow.end + 2, seconds: 1, deliveredRate: 24000)
+        let paused = after.verdicts.first.flatMap(pausedSeconds)
+        #expect(paused.map { abs($0 - 2.011) < 0.01 } == true, "2 s plus the last slow buffer's uncovered 10.7 ms")
     }
 
     /// A gap under the threshold is part of the measurement (a slow device), never a pause.

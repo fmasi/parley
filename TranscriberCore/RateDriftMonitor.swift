@@ -103,7 +103,7 @@ public struct RateDriftMonitor {
     /// Feed one IOProc callback. `mutating` and single-pass by design: the caller advances the whole
     /// state machine under one lock so a teardown cannot land between accumulate and latch.
     public mutating func record(frames newFrames: Int, declaredRate: Double, hostNanos: UInt64) -> Verdict {
-        guard declaredRate > 0, !reported else { return .notYet }
+        guard declaredRate > 0 else { return .notYet }
 
         // A pause (the IO stopped, then resumed): start the window again here, as a new generation does. The
         // audio before it was judged healthy or is a partial window; nothing is judged across the pause, and a
@@ -122,6 +122,9 @@ public struct RateDriftMonitor {
         let delivered = UInt64((Double(max(0, newFrames)) / declaredRate * 1_000_000_000).rounded())
         coveredUntilNanos = max(coveredUntilNanos ?? 0, hostNanos &+ delivered)
         lastFrames = newFrames
+        // A drift is reported once; the pauses after it still are (`TapIOPauses`): nothing may reset the monitor
+        // again once the session's remediations are spent.
+        guard !reported else { return pausedSeconds.map { .paused(seconds: $0) } ?? .notYet }
 
         // Count the first callback's frames too: measuring elapsed from callback 0 while counting
         // frames from callback 1 would under-count the rate by one buffer.
