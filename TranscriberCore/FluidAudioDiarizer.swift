@@ -149,7 +149,14 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
     /// reloads from the local cache (about 135 ms, FluidAudio offline). An idle manager holds about 0.9 GB on the GPU
     /// (about half that on the Neural Engine). Asked for during a pass or an embedding, it happens when the last one in
     /// flight ends: a pass never loses its models and never loads a second stack beside one dropped under it.
+    ///
+    /// While a model download is in progress only memory pressure releases them: the reload would have to wait for the
+    /// download (`FluidAudioRuntime.prepareOfflineLoad`).
     public func releaseModels(_ reason: ModelReleaseReason) async {
+        guard reason == .memoryPressure || !downloads.isAllowing else {
+            Logger.transcription.info("Diarization models kept (\(reason.rawValue, privacy: .public)): a model download is in progress")
+            return
+        }
         guard residency.requestRelease(reason) else {
             Logger.transcription.info("Diarization models release (\(reason.rawValue, privacy: .public)) waits for the pass in flight")
             return
@@ -413,6 +420,13 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
     /// manager only after the new one had loaded.
     private var forcedSlots = ForcedManagerSlots()
 
+    /// The download gate a load waits on and a release defers to (`FluidAudioRuntime.prepareOfflineLoad`).
+    private(set) var downloads = FluidAudioRuntime.downloads
+    /// A test's gate.
+    func use(downloads gate: ModelDownloadGate) { downloads = gate }
+    /// Passes and embeddings in flight on the models (tests).
+    var passesInFlight: Int { residency.passes }
+
     /// The key of the unforced manager an embedding loaded for itself (`embed`). Held in the forced
     /// managers' slot, so it is evicted like one of them; never a speaker count.
     static let embeddingSlot = -1
@@ -445,7 +459,9 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
             throw FluidAudioEngineError.modelNotDownloaded
         }
 
-        FluidAudioRuntime.configure()  // offline: load only, never a re-download (#351)
+        // Offline: load only, never a re-download, and never while a model download has FluidAudio online (#351).
+        try await FluidAudioRuntime.prepareOfflineLoad(gate: downloads)
+        if let mgr = managers[key] { return mgr }  // loaded meanwhile
         let loadStart = ContinuousClock.now
         Logger.transcription.info("Loading FluidAudio diarization models from cache...")
 

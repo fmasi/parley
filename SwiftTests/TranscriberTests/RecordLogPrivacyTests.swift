@@ -77,6 +77,12 @@ import Testing
         Allowed(file: "VadSpeechMap.swift",
                 line: #"Logger.transcription.info("VAD model released (\(reason.rawValue, privacy: .public))")"#,
                 reason: "ModelReleaseReason: an app constant (\"the pipeline is idle\", \"memory pressure\"), never a name or a path (models at rest)"),
+        Allowed(file: "FluidAudioDiarizer.swift",
+                line: #"Logger.transcription.info("Diarization models kept (\(reason.rawValue, privacy: .public)): a model download is in progress")"#,
+                reason: "ModelReleaseReason: an app constant (\"the pipeline is idle\", \"memory pressure\"), never a name or a path (models at rest)"),
+        Allowed(file: "FluidAudioEngine.swift",
+                line: #"Logger.transcription.info("FluidAudio model kept (\(reason.rawValue, privacy: .public)): a model download is in progress")"#,
+                reason: "ModelReleaseReason: an app constant (\"the pipeline is idle\", \"memory pressure\"), never a name or a path (models at rest)"),
         // App sources (L review 95): enum values, no path, no free text.
         Allowed(file: "AppTerminationDelegate.swift",
                 line: #"Logger.state.info("Termination (\(String(describing: kind), privacy: .public)) with work in flight — stopping the helper first, bounded")"#,

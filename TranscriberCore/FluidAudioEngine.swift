@@ -32,13 +32,26 @@ public actor FluidAudioEngine: TranscriptionEngine, ModelReleasing {
 
     public nonisolated let name = "FluidAudio"
 
+    /// Loads the model (the cache, or a test's stand-in) and the gate it waits on; both fixed at init.
+    private let loader: @Sendable () async throws -> AsrManager
+    private let downloads: ModelDownloadGate
+
     /// Released on memory pressure with every other holder (`ResidentModels`).
     public init() {
+        self.init(downloads: FluidAudioRuntime.downloads, loader: { try await FluidAudioEngine.loadFromCache() })
+    }
+
+    /// A test's engine: its own download gate and loader (`ModelResidencyTests`).
+    init(downloads: ModelDownloadGate, loader: @escaping @Sendable () async throws -> AsrManager) {
+        self.downloads = downloads
+        self.loader = loader
         ResidentModels.register(self)
     }
 
     /// Whether the Parakeet model is loaded now (the tests' view).
     var isLoaded: Bool { manager != nil }
+    /// Transcriptions in flight (tests).
+    var passesInFlight: Int { residency.passes }
 
     public nonisolated func isReady() -> Bool {
         Self.isModelCached()
@@ -212,32 +225,44 @@ public actor FluidAudioEngine: TranscriptionEngine, ModelReleasing {
             Logger.transcription.debug("FluidAudio already loaded")
             return mgr
         }
+        // Offline, and never while a model download has FluidAudio online (#351).
+        try await FluidAudioRuntime.prepareOfflineLoad(gate: downloads)
+        if let mgr = manager { return mgr }  // another transcribe loaded it meanwhile
+        let mgr = try await loader()
+        manager = mgr
+        return mgr
+    }
 
-        guard Self.isModelCached() else {
+    /// The Parakeet model from the local cache, FluidAudio offline: a model that fails to load throws here; FluidAudio
+    /// never deletes and re-downloads it (#351).
+    static func loadFromCache() async throws -> AsrManager {
+        guard isModelCached() else {
             Logger.transcription.error("FluidAudio model not cached — download from Settings first")
             throw FluidAudioEngineError.modelNotDownloaded
         }
-
-        // Offline: a model that fails to load throws here; FluidAudio never deletes and re-downloads it (#351).
-        FluidAudioRuntime.configure()
         let loadStart = ContinuousClock.now
         Logger.transcription.info("Loading FluidAudio model (Parakeet) from cache...")
 
         let models = try await AsrModels.loadFromCache()
-        let mgr = AsrManager(config: Self.makeAsrConfig())
+        let mgr = AsrManager(config: makeAsrConfig())
         try await mgr.loadModels(models)
 
         let loadElapsed = ContinuousClock.now - loadStart
         Logger.transcription.info("FluidAudio model loaded in \(loadElapsed.components.seconds)s")
-
-        manager = mgr
         return mgr
     }
 
     /// Let the Parakeet model go (about 0.43 GB, most of it on the Neural Engine, outside this process's own
     /// footprint) until the next `transcribe` reloads it from the local cache: under half a second, FluidAudio
     /// offline. Asked for during a `transcribe`, it happens when the last one in flight ends.
+    ///
+    /// While a model download is in progress only memory pressure releases it: the reload would have to wait for the
+    /// download (`FluidAudioRuntime.prepareOfflineLoad`).
     public func releaseModels(_ reason: ModelReleaseReason) async {
+        guard reason == .memoryPressure || !downloads.isAllowing else {
+            Logger.transcription.info("FluidAudio model kept (\(reason.rawValue, privacy: .public)): a model download is in progress")
+            return
+        }
         guard residency.requestRelease(reason) else {
             Logger.transcription.info("FluidAudio model release (\(reason.rawValue, privacy: .public)) waits for the transcription in flight")
             return

@@ -73,8 +73,12 @@ public enum ResidentModels {
             list.removeAll { $0.holder == nil }
             list.append(Weak(holder))
         }
-        _ = memoryPressureWatch
+        if watchesMemoryPressure { _ = memoryPressureWatch }
     }
+
+    /// Off in the test process (`KeychainStore.isTestProcess`): a real pressure warning on a CI runner would drop the
+    /// models a test is looking at. The tests release through `releaseAll(.memoryPressure)` themselves.
+    static let watchesMemoryPressure = !KeychainStore.isTestProcess
 
     /// The holders alive now.
     static var holders: [any ModelReleasing] {

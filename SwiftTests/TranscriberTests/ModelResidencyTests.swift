@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import TranscriberCore
+import struct FluidAudio.VadResult
+import class FluidAudio.AsrManager
 
 /// Speech models at rest: when Parley no longer needs them they are let go (an idle diarizer manager holds about
 /// 0.9 GB on the GPU, the Parakeet model about 0.43 GB on the Neural Engine), and a release never takes the models out
@@ -200,6 +202,187 @@ final class ReleaseCountingModels: TranscriptionEngine, DiarizationProvider, @un
     }
 }
 
+/// A latch a test opens: everything waiting on it goes on.
+private actor Latch {
+    private var open = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private(set) var arrivals = 0
+    func wait() async {
+        arrivals += 1
+        guard !open else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    func release() {
+        open = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
+private actor LoadCounter {
+    private(set) var count = 0
+    func bump() { count += 1 }
+}
+
+/// A VAD model that holds its analysis until the test lets it go.
+private struct HeldVad: SpeechActivityDetecting {
+    let latch: Latch
+    func process(_ samples: [Float]) async throws -> [VadResult] {
+        await latch.wait()
+        return []
+    }
+}
+
+private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
+    for _ in 0..<200 {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return await condition()
+}
+
+/// The holders' wiring, with stand-ins for the models: runs everywhere, CI included (no model needed).
+@Suite(.serialized, .timeLimit(.minutes(1))) struct ModelHolderWiringTests {
+    private static let missing = URL(fileURLWithPath: "/nonexistent/parley-residency.wav")
+
+    /// The engine: a release asked for while a transcribe is in flight happens when it ends, not under it.
+    @Test func aReleaseDuringATranscribeWaitsForIt() async throws {
+        let latch = Latch()
+        let engine = FluidAudioEngine(downloads: ModelDownloadGate { _ in }, loader: {
+            await latch.wait()
+            return AsrManager(config: .default)  // not loaded: the transcribe throws, which ends the pass all the same
+        })
+        let pass = Task { try await engine.transcribe(audioPath: Self.missing, language: nil, audioSource: .system) }
+        #expect(await eventually { await latch.arrivals == 1 }, "the transcribe is loading")
+        await engine.releaseModels(.memoryPressure)
+        await latch.release()
+        _ = try? await pass.value
+        #expect(await engine.passesInFlight == 0)
+        #expect(await !engine.isLoaded, "released once the transcribe ended")
+    }
+
+    /// Without a release the model stays loaded after a pass (no timer), and a release with nothing in flight drops it.
+    @Test func theEngineKeepsItsModelUntilReleased() async throws {
+        let engine = FluidAudioEngine(downloads: ModelDownloadGate { _ in }, loader: { AsrManager(config: .default) })
+        _ = try? await engine.transcribe(audioPath: Self.missing, language: nil, audioSource: .system)
+        #expect(await engine.isLoaded)
+        await engine.releaseModels(.pipelineIdle)
+        #expect(await !engine.isLoaded)
+    }
+
+    /// The VAD: a release during an analysis waits for it; one after it is immediate.
+    @Test func aReleaseDuringAnAnalysisWaitsForIt() async throws {
+        let latch = Latch()
+        let vad = VadSpeechMap(downloads: ModelDownloadGate { _ in }, isCached: { true }, loader: { HeldVad(latch: latch) })
+        let pass = Task { try await vad.analyze(samples: [Float](repeating: 0.1, count: 16_000)) }
+        #expect(await eventually { await latch.arrivals == 1 }, "the analysis is on the model")
+        await vad.releaseModels(.memoryPressure)
+        #expect(await vad.isLoaded, "the analysis in flight keeps its model")
+        await latch.release()
+        _ = try await pass.value
+        #expect(await !vad.isLoaded, "released once the analysis ended")
+
+        _ = try await vad.analyze(samples: [Float](repeating: 0.1, count: 16_000))
+        #expect(await vad.isLoaded)
+        await vad.releaseModels(.pipelineIdle)
+        #expect(await !vad.isLoaded)
+    }
+
+    /// The same for an analysis of a file (the pipeline's call).
+    @Test func aReleaseDuringAFileAnalysisWaitsForIt() async throws {
+        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("residency-\(UUID().uuidString).wav")
+        try SyntheticWAV.write(to: wav, seconds: 1)
+        defer { try? FileManager.default.removeItem(at: wav) }
+        let latch = Latch()
+        let vad = VadSpeechMap(downloads: ModelDownloadGate { _ in }, isCached: { true }, loader: { HeldVad(latch: latch) })
+        let pass = Task { try await vad.analyze(audioPath: wav) }
+        #expect(await eventually { await latch.arrivals == 1 })
+        await vad.releaseModels(.pipelineIdle)
+        #expect(await vad.isLoaded)
+        await latch.release()
+        _ = try await pass.value
+        #expect(await !vad.isLoaded)
+    }
+
+    /// While a model download is open (FluidAudio online): an idle release keeps the model — its reload would meet
+    /// the download — memory pressure still releases it, and a reload waits for the download to end.
+    @Test func aDownloadInProgressKeepsTheModelsAndHoldsTheReload() async throws {
+        let gate = ModelDownloadGate { _ in }
+        let loads = LoadCounter()
+        let open = Latch()
+        await open.release()
+        let vad = VadSpeechMap(downloads: gate, isCached: { true }, loader: {
+            await loads.bump()
+            return HeldVad(latch: open)
+        })
+        _ = try await vad.analyze(samples: [0.1])
+        #expect(await vad.isLoaded)
+
+        let download = Latch()
+        let scope = Task { await gate.allowing { await download.wait() } }
+        #expect(await eventually { gate.isAllowing })
+        await vad.releaseModels(.pipelineIdle)
+        #expect(await vad.isLoaded, "kept: a reload now would load with FluidAudio online")
+        await vad.releaseModels(.memoryPressure)
+        #expect(await !vad.isLoaded, "memory pressure releases it all the same")
+
+        let reload = Task { try await vad.analyze(samples: [0.1]) }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await loads.count == 1, "no load while the download is open")
+        await download.release()
+        _ = await scope.value
+        _ = try await reload.value
+        #expect(await loads.count == 2, "loaded once the download ended")
+    }
+
+    @Test func aDownloadInProgressKeepsTheEnginesModelAndHoldsItsReload() async throws {
+        let gate = ModelDownloadGate { _ in }
+        let loads = LoadCounter()
+        let engine = FluidAudioEngine(downloads: gate, loader: {
+            await loads.bump()
+            return AsrManager(config: .default)
+        })
+        _ = try? await engine.transcribe(audioPath: Self.missing, language: nil, audioSource: .system)
+        #expect(await engine.isLoaded)
+
+        let download = Latch()
+        let scope = Task { await gate.allowing { await download.wait() } }
+        #expect(await eventually { gate.isAllowing })
+        await engine.releaseModels(.pipelineIdle)
+        #expect(await engine.isLoaded, "kept: a reload now would load with FluidAudio online")
+        await engine.releaseModels(.memoryPressure)
+        #expect(await !engine.isLoaded)
+
+        let reload = Task { try? await engine.transcribe(audioPath: Self.missing, language: nil, audioSource: .system) }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await loads.count == 1, "no load while the download is open")
+        await download.release()
+        _ = await scope.value
+        _ = await reload.value
+        #expect(await loads.count == 2)
+    }
+
+    /// The wait is bounded: past it the load is refused (the chunk's failure, its audio kept), never made online.
+    @Test func aLoadThatMeetsALongDownloadIsRefused() async throws {
+        let gate = ModelDownloadGate { _ in }
+        let download = Latch()
+        let scope = Task { await gate.allowing { await download.wait() } }
+        #expect(await eventually { gate.isAllowing })
+        await #expect(throws: FluidAudioRuntimeError.self) {
+            try await FluidAudioRuntime.prepareOfflineLoad(gate: gate, bound: .milliseconds(100), poll: .milliseconds(10))
+        }
+        await download.release()
+        _ = await scope.value
+        try await FluidAudioRuntime.prepareOfflineLoad(gate: gate, bound: .milliseconds(100), poll: .milliseconds(10))
+    }
+
+    /// The memory-pressure watch is off in the test process: a real pressure warning on CI must not drop the models
+    /// a test is looking at.
+    @Test func theMemoryPressureWatchIsOffInTests() {
+        #expect(!ResidentModels.watchesMemoryPressure)
+    }
+}
+
 /// The real holders, on the real models (downloaded on CI; a local run without them skips).
 @Suite(.serialized, .timeLimit(.minutes(5))) struct RealModelReleaseTests {
 
@@ -246,12 +429,30 @@ final class ReleaseCountingModels: TranscriptionEngine, DiarizationProvider, @un
         // An embedding holds the gate, so the pass below is in flight but not yet on the models.
         await diarizer.modelGate.begin(.embedding)
         let pass = Task { try await diarizer.diarize(audio: audio, numSpeakers: nil, progress: nil) }
-        try await Task.sleep(for: .milliseconds(300))
+        #expect(await eventually { await diarizer.passesInFlight == 1 }, "the pass is in flight, waiting at the gate")
         await diarizer.releaseModels(.memoryPressure)
         #expect(await diarizer.liveManagerCount == 1, "the pass in flight keeps its models")
         await diarizer.modelGate.end(.embedding)
         _ = try await pass.value
         #expect(await Self.liveManagers(diarizer, settleAt: 0) == 0, "released once the pass ended")
+    }
+
+    @Test func aDownloadInProgressKeepsTheDiarizersModels() async throws {
+        guard try await TestModels.ensureDiarization() else { return }
+        let audio = try AudioDecode.mono16kHzFloat(contentsOf: try SyntheticSpeech.speakerClips(1)[0])
+        let diarizer = FluidAudioDiarizer()
+        let gate = ModelDownloadGate { _ in }
+        await diarizer.use(downloads: gate)
+        _ = try await diarizer.diarize(audio: audio, numSpeakers: nil, progress: nil)
+        let download = Latch()
+        let scope = Task { await gate.allowing { await download.wait() } }
+        #expect(await eventually { gate.isAllowing })
+        await diarizer.releaseModels(.pipelineIdle)
+        #expect(await diarizer.liveManagerCount == 1, "kept while the download is open")
+        await diarizer.releaseModels(.memoryPressure)
+        #expect(await Self.liveManagers(diarizer, settleAt: 0) == 0)
+        await download.release()
+        _ = await scope.value
     }
 
     @Test func aReleasedVadHoldsNoModel() async throws {
@@ -265,9 +466,10 @@ final class ReleaseCountingModels: TranscriptionEngine, DiarizationProvider, @un
         #expect(try await vad.analyze(samples: audio)?.isEmpty == false, "reloaded from the cache")
     }
 
-    /// The Parakeet model, where it is downloaded (not on CI): released after a transcription, reloaded by the next.
-    @Test func aReleasedEngineHoldsNoModel() async throws {
-        guard FluidAudioEngine.isModelCached() else { return }
+    /// The Parakeet model, where it is downloaded (not on CI: skipped, and said so; the wiring is
+    /// `ModelHolderWiringTests`'): released after a transcription, reloaded by the next.
+    @Test(.enabled(if: FluidAudioEngine.isModelCached(), "Parakeet is not downloaded here"))
+    func aReleasedEngineHoldsNoModel() async throws {
         let clip = try SyntheticSpeech.speakerClips(1)[0]
         let engine = FluidAudioEngine()
         _ = try await engine.transcribe(audioPath: clip, language: nil, audioSource: .system)

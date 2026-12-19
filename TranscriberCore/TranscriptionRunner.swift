@@ -1253,16 +1253,6 @@ public final class TranscriptionRunner {
         chunkProcessor = nil
     }
 
-    /// Let the loaded models go — the engine's, the diarizer's and the runner's VAD — until the next job reloads them
-    /// from the local cache (FluidAudio offline). Each holder waits for its own passes in flight. Called when a run or a
-    /// finalize ends; the chunk processor releases them itself whenever its last chunk in flight ends.
-    public func releaseModels(_ reason: ModelReleaseReason) async {
-        let engine = transcriber, diarizer = diarizer, vad = vadSpeechMap
-        await engine?.releaseModels(reason)
-        await diarizer?.releaseModels(reason)
-        await vad.releaseModels(reason)
-    }
-
     public func disableDiarization() {
         self.diarizer = nil
         self.diarizerIsDefault = false
