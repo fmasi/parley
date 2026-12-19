@@ -65,6 +65,43 @@ import Testing
     }
 }
 
+/// Hashing a model's weights (hundreds of MB) must not hold every 1 MiB read until the thread's pool drains: the reads
+/// are autoreleased, so without a pool per read the whole file sits in memory while it is hashed.
+@Suite(.serialized) struct ModelManifestHashingMemoryTests {
+    private static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
+    @Test func hashingALargeFileHoldsOnlyAFewReads() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-large-\(UUID().uuidString)")
+        let megabytes = 256
+        let handle = try { () throws -> FileHandle in
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+            return try FileHandle(forWritingTo: file)
+        }()
+        let block = Data(repeating: 0x5A, count: 1 << 20)
+        for _ in 0..<megabytes { handle.write(block) }
+        try handle.close()
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        var peak = 0.0
+        let before = Self.footprintMB()
+        // The hash itself, on a thread whose pool does not drain between reads (as on a Settings Save's task).
+        let sha = try autoreleasepool { () throws -> String in
+            let sha = try ModelManifestService.sha256(of: file)
+            peak = Self.footprintMB()
+            return sha
+        }
+        #expect(sha.count == 64)
+        #expect(peak - before < 64, "grew \(Int(peak - before)) MB hashing \(megabytes) MB")
+    }
+}
+
 @Suite struct ModelManifestServiceWalkTests {
     @Test func walkProducesStableSortedEntries() throws {
         let root = FileManager.default.temporaryDirectory
