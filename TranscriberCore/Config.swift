@@ -249,6 +249,10 @@ public struct Config: Codable, Equatable, Sendable {
     public var summaryNamesRecordings: SummaryNamingMode
     /// The model-catalog revision whose "New models available" prompt was answered. Default 0.
     public var modelsPromptSeen: Int
+    /// The recordings folder the owner chose to keep although a cloud service syncs it (`RecordingsFolderSync`): the very
+    /// path. Empty (default) = none kept; the warning in Setup, Settings and the menu then shows for a synced folder. A
+    /// different folder is asked about again.
+    public var acceptedSyncedRecordingsFolder: String
 
     /// Returns `chunkDurationMinutes` clamped to a minimum of 10.
     public var validatedChunkDuration: Int {
@@ -309,7 +313,8 @@ public struct Config: Codable, Equatable, Sendable {
         summary: nil,
         summaryModel: nil,
         summaryNamesRecordings: .on,
-        modelsPromptSeen: 0
+        modelsPromptSeen: 0,
+        acceptedSyncedRecordingsFolder: ""
     )
 
     public init(
@@ -359,7 +364,8 @@ public struct Config: Codable, Equatable, Sendable {
         summary: SummaryConfig? = nil,
         summaryModel: SummaryModelChoice? = nil,
         summaryNamesRecordings: SummaryNamingMode = .on,
-        modelsPromptSeen: Int = 0
+        modelsPromptSeen: Int = 0,
+        acceptedSyncedRecordingsFolder: String = ""
     ) {
         self.recordingDirectory = recordingDirectory
         self.silenceTimeoutMinutes = silenceTimeoutMinutes
@@ -408,6 +414,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.summaryModel = summaryModel
         self.summaryNamesRecordings = summaryNamesRecordings
         self.modelsPromptSeen = modelsPromptSeen
+        self.acceptedSyncedRecordingsFolder = acceptedSyncedRecordingsFolder
     }
 
     enum CodingKeys: String, CodingKey {
@@ -458,6 +465,7 @@ public struct Config: Codable, Equatable, Sendable {
         case summaryModel = "summary_model"
         case summaryNamesRecordings = "summary_names_recordings"
         case modelsPromptSeen = "models_prompt_seen"
+        case acceptedSyncedRecordingsFolder = "accepted_synced_recordings_folder"
     }
 
     public init(from decoder: Decoder) throws {
@@ -514,6 +522,7 @@ public struct Config: Codable, Equatable, Sendable {
         summaryModel = try c.decodeIfPresent(SummaryModelChoice.self, forKey: .summaryModel)
         summaryNamesRecordings = try c.decodeIfPresent(SummaryNamingMode.self, forKey: .summaryNamesRecordings) ?? .on
         modelsPromptSeen = try c.decodeIfPresent(Int.self, forKey: .modelsPromptSeen) ?? 0
+        acceptedSyncedRecordingsFolder = (try? c.decodeIfPresent(String.self, forKey: .acceptedSyncedRecordingsFolder)) ?? ""
     }
 }
 

@@ -22,6 +22,8 @@ struct SettingsView: View {
     /// transcription.
     let appState: AppState
     @State private var config: Config
+    /// What `RecordingsFolderSync` found for the folder as chosen now (saved or not): nil when not synced.
+    @State private var syncFinding: RecordingsFolderSync.Finding?
     @State private var saveStatus: String?
     @State private var isPreflighting = false
     @State private var statusClearTask: Task<Void, Never>?
@@ -296,11 +298,26 @@ struct SettingsView: View {
                         .truncationMode(.middle)
                 }
             }
+            if let warning = syncWarning {
+                SyncedFolderBanner(
+                    warning: warning,
+                    onChoose: {
+                        if let path = chooseFolderPath(message: "Choose where to save recordings — a folder that no cloud service syncs") {
+                            config.recordingDirectory = path
+                        }
+                    },
+                    onKeep: config.acceptedSyncedRecordingsFolder == config.recordingDirectory
+                        ? nil : { config.acceptedSyncedRecordingsFolder = config.recordingDirectory })
+            }
             Picker("Transcript Format", selection: $config.outputFormat) {
                 Text("Plain Text (.txt)").tag("txt")
                 Text("Subtitles (.srt)").tag("srt")
                 Text("JSON (.json)").tag("json")
             }
+        }
+        // The folder as chosen now, saved or not: a folder a cloud service syncs uploads the meetings off the Mac.
+        .task(id: config.recordingDirectory) {
+            syncFinding = await RecordingsFolderSync.check(folderAt: config.recordingDirectory)
         }
 
         Section("About") {
@@ -722,6 +739,10 @@ struct SettingsView: View {
         apiKeyLoaded && (!apiKeyLoadFailed || !summaryApiKey.isEmpty)
     }
 
+    private var syncWarning: RecordingsFolderSync.Warning? {
+        syncFinding.map(RecordingsFolderSync.warning(for:))
+    }
+
     private func save() {
         // Decided once, up front, from the form state as it stands right now — NOT re-read inside
         // commitSave(), which can run a moment later (after the async preflight resolves) by which
@@ -793,6 +814,7 @@ struct SettingsView: View {
         config.meetingSensingIgnoredApps = configManager.config.meetingSensingIgnoredApps
         let sourceChanged = configManager.config.systemAudioSource != config.systemAudioSource
         configManager.update { $0 = config }
+        Task { await RecordingsFolderSyncCheck.refresh(appState: appState, configManager: configManager) }
         permissionManager.systemAudioSource = config.systemAudioSource
         if sourceChanged {
             // A new capture method can need a permission the old one didn't (the tap needs System

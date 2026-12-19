@@ -100,6 +100,44 @@ final class ReusingEmbeddingDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, 
         #expect(try recording.ref() == ref, "the recording keeps its reference")
     }
 
+    /// Cancels the task it runs in while the fresh prints are made — the last work before the transcript's write.
+    final class CancellingEmbedder: DiarizationProvider, SpeakerEmbedding, @unchecked Sendable {
+        let base = EmbeddingDiarizer()
+        func diarize(audioPath: URL, numSpeakers: Int?) async throws -> DiarizationResult { try await base.diarize(audioPath: audioPath, numSpeakers: numSpeakers) }
+        func diarize(audio: [Float], numSpeakers: Int?, progress: (@Sendable (Int, Int) -> Void)?) async throws -> DiarizationResult {
+            try await base.diarize(audio: audio, numSpeakers: numSpeakers, progress: progress)
+        }
+        func embeddingIdentity() async throws -> VoiceprintModelIdentity { try await base.embeddingIdentity() }
+        func embed(audio: [Float], spans: [Range<TimeInterval>]) async throws -> [[Float]] {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await base.embed(audio: audio, spans: spans)
+        }
+    }
+
+    /// A recording starting under a Re-detect cancels it as late as the last checkpoint before the write: the transcript's
+    /// bytes, the backup and the stored prints are all as they were (the dialog's "stopped" notice is true).
+    @Test func aCancelAtTheLastCheckpointLeavesTheTranscriptAndThePrintsAlone() async throws {
+        let ref = UUID(), recording = try Recording(ref: ref), (store, _, _) = Self.store()
+        try await store.storePending([Self.old("Local Speaker 1", "local")], of: ref)
+        let before = try Data(contentsOf: recording.transcript)
+        let printsBefore = try await store.prints(of: ref).unnamed
+        let embedder = CancellingEmbedder()
+        let task = Task {
+            try await TranscriptRediarizer.rediarize(
+                transcript: recording.transcript, source: "local", speakerCount: 1, diarizer: embedder, echoCanceller: nil,
+                speakerPrints: TranscriptRediarizer.SpeakerPrints(embedder: embedder, store: store))
+        }
+        do {
+            _ = try await task.value
+            Issue.record("expected a CancellationError")
+        } catch is CancellationError {
+            // expected
+        }
+        #expect(try Data(contentsOf: recording.transcript) == before)
+        #expect(!FileManager.default.fileExists(atPath: TranscriptRediarizer.backupURL(for: recording.transcript).path))
+        #expect(try await store.prints(of: ref).unnamed == printsBefore)
+    }
+
     @Test func theFarEndIsReadWhereTheTimelinePutsIt() async throws {
         let ref = UUID(), recording = try Recording(ref: ref), (store, _, _) = Self.store()
         try await redetect(recording, "remote", store: store)

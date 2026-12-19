@@ -26,6 +26,7 @@ final class SetupWindowController {
         let view = SetupView(permissionManager: permissionManager, configManager: configManager) {
             closeWindow()
             onReady()
+            RecordingsFolderSyncCheck.refreshAfterConfigChange()   // Setup may have chosen or kept a folder
         }
 
         // Left at the AppKit default (true): the hosting view fills the
