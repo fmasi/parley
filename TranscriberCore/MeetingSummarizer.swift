@@ -19,10 +19,14 @@ public enum MeetingSummarizer {
     /// Summarize a transcript JSON file and write a `-summary.md` alongside it.
     /// `endpoint` is the configured summary endpoint, used only to stamp the transcript's
     /// disclosure block (#138) — its host is recorded, never the full URL or any token.
+    /// `keepingPrevious` (the Meetings window's Regenerate): a summary already there is copied aside
+    /// (`SummaryBackup.keepAside`) once the new one is ready and before it is written over; if it cannot
+    /// be, nothing is written over it.
     public static func summarize(
         transcriptPath: URL,
         provider: any SummaryProvider,
-        endpoint: String
+        endpoint: String,
+        keepingPrevious: Bool = false
     ) async throws {
         let (segments, metadata) = try parseTranscript(at: transcriptPath)
 
@@ -51,6 +55,7 @@ public enum MeetingSummarizer {
         let baseName = transcriptPath.deletingPathExtension().lastPathComponent
         let summaryPath = transcriptPath.deletingLastPathComponent()
             .appendingPathComponent(baseName + "-summary.md")
+        if keepingPrevious { try SummaryBackup.keepAside(summaryPath) }
         try stamped.write(to: summaryPath, atomically: true, encoding: .utf8)
 
         // #138: the summary exists — the final state of the disclosure stamped above.
@@ -80,7 +85,8 @@ public enum MeetingSummarizer {
     public static func summarizeIfConfigured(
         transcriptPath: URL,
         config: Config,
-        keychain: KeychainStoring = KeychainStore.shared
+        keychain: KeychainStoring = KeychainStore.shared,
+        keepingPreviousSummary: Bool = false
     ) async -> SummaryOutcome {
         // `SummaryRoute` decides (zero-setup summaries §3); with no `summary_model` key it is the old test.
         let summary: SummaryConfig
@@ -97,7 +103,8 @@ public enum MeetingSummarizer {
         // #48: the API key no longer lives on `SummaryConfig` — it's fetched from the Keychain at
         // the point of use instead of round-tripping through config.json.
         let apiKey = SummaryAPIKeyStore.load(keychain: keychain)
-        return await runSummary(transcriptPath: transcriptPath, provider: Self.createProvider(from: summary, apiKey: apiKey), endpoint: summary.endpoint)
+        return await runSummary(transcriptPath: transcriptPath, provider: Self.createProvider(from: summary, apiKey: apiKey),
+                                endpoint: summary.endpoint, keepingPrevious: keepingPreviousSummary)
     }
 
     /// Run a summary with an explicit provider, translating success/failure into a `SummaryOutcome`.
@@ -105,10 +112,11 @@ public enum MeetingSummarizer {
     static func runSummary(
         transcriptPath: URL,
         provider: any SummaryProvider,
-        endpoint: String
+        endpoint: String,
+        keepingPrevious: Bool = false
     ) async -> SummaryOutcome {
         do {
-            try await summarize(transcriptPath: transcriptPath, provider: provider, endpoint: endpoint)
+            try await summarize(transcriptPath: transcriptPath, provider: provider, endpoint: endpoint, keepingPrevious: keepingPrevious)
             return .succeeded
         } catch SummaryError.invalidEndpoint {
             // The endpoint URL can carry a token in some proxies (e.g. Cloudflare AI Gateway), so its

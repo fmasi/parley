@@ -39,7 +39,10 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
             reconcile: { coordinator.request($0) },
             settled: { await coordinator.settled() },
             isIndexing: { coordinator.isRunning },
-            passesEnded: { coordinator.passesEnded() }))
+            passesEnded: { coordinator.passesEnded() },
+            summaryConfig: { ConfigManager.shared.config },
+            summarize: { transcript in await Self.summarize(transcript) },
+            isSessionInFlight: { [weak recording] transcript in recording?.isSessionInFlight(transcript: transcript) ?? true }))
         player.onEnded = { [weak model] in model?.playbackEnded() }
         player.onFailed = { [weak model] in model?.playbackFailed() }
         self.model = model
@@ -72,6 +75,28 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         NSApp.activate()
         window = newWindow
         Task { await model.open(root: root) }
+    }
+
+    /// Summarize / Regenerate (owner feedback, 0.13.0-beta.1): the automatic summary's path (`MenuView.autoSummarize`),
+    /// from a click — `summarizeIfConfigured` through `SummaryRoute`, its disclosure stamp written before anything is
+    /// sent — keeping the summary it replaces. Counted as post-recording work (a Quit waits for it) and the transcript
+    /// held in use (a session rename waits). Off the main actor. The index is told the day changed, as after an
+    /// auto-summary, even if the window closed meanwhile.
+    nonisolated static func summarize(_ transcript: URL) async -> SummaryOutcome {
+        let config = await MainActor.run {
+            PostRecordingWork.begin()
+            return ConfigManager.shared.config
+        }
+        TranscriptsInUse.shared.begin(transcript)
+        let outcome = await Task.detached(priority: .userInitiated) {
+            await MeetingSummarizer.summarizeIfConfigured(transcriptPath: transcript, config: config, keepingPreviousSummary: true)
+        }.value
+        TranscriptsInUse.shared.end(transcript)
+        await MainActor.run {
+            LibraryIndexService.built?.fileChanged(transcript)
+            PostRecordingWork.end()
+        }
+        return outcome
     }
 
     /// A capture is about to start (`RecordingCoordinator.onCaptureWillStart`), before the phase says so: playback stops

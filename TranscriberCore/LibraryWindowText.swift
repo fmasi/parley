@@ -121,6 +121,31 @@ public enum LibraryWindowText {
     // MARK: - The detail
 
     public static let noSummary = "No summary for this meeting."
+
+    /// A name as the window shows it: runs of whitespace made one space (a file named before names were collapsed keeps
+    /// "Ana  Ben"; the window shows "Ana Ben").
+    public static func shownTitle(_ title: String) -> String { collapsingWhitespace(title) }
+
+    // MARK: - Summarize / Regenerate (owner feedback, 0.13.0-beta.1)
+
+    public static let summarize = "Summarize"
+    public static let regenerate = "Regenerate Summary…"
+    public static let summarizing = "Summarizing…"
+    public static let summaryOff = "Summaries are off. Turn them on in Settings → Summary."
+    public static let summaryNotSetUp = "No summary model is set up. Choose one in Settings → Summary."
+    public static let summaryOnDeviceNotYet =
+        "Apple Intelligence summaries aren’t in this version yet. To summarize now, choose your own endpoint in Settings → Summary."
+    public static let summaryOffWhileBusy = "Summarizing waits until Parley has finished recording or transcribing."
+    public static let summaryAnotherRunning = "Another meeting’s summary is being written. One at a time."
+    public static let summaryInFlight = "This recording is still being finished or summarized. Try again in a moment."
+    public static func summaryFailed(_ reason: String) -> String { "Summary failed: \(reason)" }
+    /// Where the transcript goes, by host only, said before anything is sent.
+    public static func summarySendsTo(_ host: String) -> String { "Sends this meeting’s transcript to \(host), your summary endpoint." }
+    public static let summarySendsToEndpoint = "Sends this meeting’s transcript to your summary endpoint."
+    public static func summaryOnThisMac(_ host: String) -> String { "Written by your model on this Mac (\(host))." }
+    public static let regenerateTitle = "Regenerate this summary?"
+    public static let regenerateMessage = "The current summary is kept beside the transcript, in a file named “…\(SummaryBackup.marker)<date>.md”."
+    public static let regenerateAction = "Regenerate"
     public static let summaryTab = "Summary"
     public static let transcriptTab = "Transcript"
     public static let changedSinceRead = "This recording changed since Parley last read it. Updating…"

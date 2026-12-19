@@ -20,6 +20,10 @@ import Testing
         let settles = Counter()
         let indexing = IndexingFlag()
         let passes = PassFeed()
+        /// Summarize (owner feedback, 0.13.0-beta.1): the config the window reads, and the summaries it asked for.
+        var config: Config?
+        let summaries = SummaryCalls()
+        var inFlight: Set<URL> = []
         lazy var model: LibraryModel = LibraryModel(sources: LibraryModel.Sources(
             library: library, details: details, player: player,
             reconcile: { [unowned self] scope in reconciles.append(scope) },
@@ -28,7 +32,10 @@ import Testing
             passesEnded: { [passes] in passes.stream() },
             sleep: { [sleeper] duration in
                 if let sleeper { try await sleeper.sleep(duration) }
-            }), locale: Locale(identifier: "en_GB"), timeZone: TimeZone(identifier: "UTC")!)
+            },
+            summaryConfig: { [unowned self] in config },
+            summarize: { [summaries] transcript in await summaries.run(transcript) },
+            isSessionInFlight: { [unowned self] transcript in inFlight.contains(transcript) }), locale: Locale(identifier: "en_GB"), timeZone: TimeZone(identifier: "UTC")!)
 
         init(manualSleep: Bool = false) {
             sleeper = manualSleep ? ManualSleeper() : nil
@@ -633,6 +640,114 @@ import Testing
         #expect(h.model.detail == .none)
     }
 
+    // MARK: - Summarize / Regenerate (owner feedback, 0.13.0-beta.1)
+
+    private static func localConfig() -> Config {
+        var config = Config.default
+        config.summary = SummaryConfig(enabled: true, endpoint: "http://localhost:1234", model: "m")
+        return config
+    }
+
+    /// A meeting on screen with no summary, the window open over `root`.
+    private func showing(_ h: Harness, _ raw: String = "2026-12-16/140000-weekly") async throws -> MeetingKey {
+        let key = try F.key(raw)
+        let record = try F.record(key.rawValue, [F.line("Ana", "hello", at: 0)])
+        h.library.meetings = [MeetingListing(record, hasSummary: false)]
+        h.library.currentStatus = Self.status(meetings: 1)
+        h.details.loads[key] = .loaded(MeetingDetailContent(record: record, source: SourceStamp(size: 1, modifiedNanoseconds: 1), summary: nil,
+                                                            summarySource: nil, timeline: LibraryPlaybackTimeline(metadata: nil)))
+        h.library.details[key] = MeetingDetail(record, hasSummary: false, source: SourceStamp(size: 1, modifiedNanoseconds: 1), indexedAt: nil)
+        await h.model.open(root: Self.root)
+        await h.model.followTask?.value
+        await h.model.select(key)
+        return key
+    }
+
+    @Test func summarizeRunsOnTheTranscriptThenTheIndexAndThePaneReadItAgain() async throws {
+        let h = Harness()
+        h.config = Self.localConfig()
+        let key = try await showing(h)
+        h.reconciles = []
+        let reads = h.details.loadedKeys.count
+        await h.model.summarize(key)
+        #expect(h.summaries.transcripts == [key.transcript(in: Self.root)])
+        #expect(h.model.summaryRun == nil, "done: nothing running, nothing failed")
+        #expect(h.reconciles.contains(.days(["2026-12-16"])), "the index reads the new summary")
+        #expect(h.details.loadedKeys.count > reads, "the pane shows it")
+    }
+
+    @Test func oneSummaryAtATimeAndTheRunningOneSaysSo() async throws {
+        let h = Harness()
+        h.config = Self.localConfig()
+        let key = try await showing(h)
+        let other = try F.key("2026-12-16/150000-planning")
+        let gate = AsyncGate()
+        h.summaries.gate = gate
+        let first = Task { await h.model.summarize(key) }
+        await eventually { h.summaries.transcripts.count == 1 }
+        #expect(h.model.summaryRun == MeetingSummaryRun(key: key, state: .running))
+        #expect(h.model.summaryOffer(for: key, hasSummary: false).isRunning)
+        #expect(h.model.summaryOffer(for: other, hasSummary: false).note == LibraryWindowText.summaryAnotherRunning)
+        await h.model.summarize(other)
+        await h.model.summarize(key)
+        #expect(h.summaries.transcripts.count == 1, "refused while one runs")
+        await gate.open()
+        await first.value
+        #expect(h.model.summaryRun == nil)
+    }
+
+    @Test func aFailureIsShownWithTheProvidersReason() async throws {
+        let h = Harness()
+        h.config = Self.localConfig()
+        let key = try await showing(h)
+        h.summaries.outcome = .failed("Couldn't reach the summary endpoint — is your model server running?")
+        await h.model.summarize(key)
+        #expect(h.model.summaryRun == MeetingSummaryRun(key: key, state: .failed("Couldn't reach the summary endpoint — is your model server running?")))
+        #expect(h.model.summaryOffer(for: key, hasSummary: false).failure
+            == LibraryWindowText.summaryFailed("Couldn't reach the summary endpoint — is your model server running?"))
+        h.summaries.outcome = .cancelled
+        await h.model.summarize(key)
+        #expect(h.model.summaryRun == nil, "a cancel is no failure")
+    }
+
+    @Test func aRouteThatChangedBeforeTheRunIsSaidNotSkippedSilently() async throws {
+        let h = Harness()
+        h.config = Self.localConfig()
+        let key = try await showing(h)
+        h.summaries.outcome = .skipped
+        await h.model.summarize(key)
+        #expect(h.model.summaryRun?.key == key)
+        guard case .failed(let why)? = h.model.summaryRun?.state else {
+            Issue.record("expected the reason")
+            return
+        }
+        #expect(!why.isEmpty)
+    }
+
+    @Test func nothingIsSentWhileParleyIsBusyWithoutARouteOrWhileTheRecordingIsInFlight() async throws {
+        let h = Harness()
+        let key = try await showing(h)
+        await h.model.summarize(key)
+        #expect(h.summaries.transcripts.isEmpty, "no route")
+        #expect(h.model.summaryOffer(for: key, hasSummary: false).note == LibraryWindowText.summaryNotSetUp)
+
+        h.config = Self.localConfig()
+        h.model.setActivity(.recording(since: Date()))
+        #expect(h.model.summaryOffer(for: key, hasSummary: false).note == LibraryWindowText.summaryOffWhileBusy)
+        await h.model.summarize(key)
+        h.model.setActivity(.transcribing(progress: ""))
+        await h.model.summarize(key)
+        h.model.setActivity(.idle, startInFlight: true)
+        await h.model.summarize(key)
+        #expect(h.summaries.transcripts.isEmpty, "only while idle, like Play")
+
+        h.model.setActivity(.idle)
+        h.inFlight = [key.transcript(in: Self.root)]
+        #expect(h.model.summaryOffer(for: key, hasSummary: false).note == LibraryWindowText.summaryInFlight)
+        await h.model.summarize(key)
+        #expect(h.summaries.transcripts.isEmpty, "its auto-summary or a rename still holds it")
+    }
+
     @Test func closingStopsPlaybackAndFollowing() async {
         let h = Harness()
         h.library.currentStatus = Self.status(meetings: 0)
@@ -795,6 +910,23 @@ actor AsyncGate {
         isOpen = true
         waiters.forEach { $0.resume() }
         waiters = []
+    }
+}
+
+/// The summaries the window asked for, each answered with `outcome` (after `gate`, when set).
+final class SummaryCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _transcripts: [URL] = []
+    private var _outcome: SummaryOutcome = .succeeded
+    private var _gate: AsyncGate?
+    var transcripts: [URL] { lock.withLock { _transcripts } }
+    var outcome: SummaryOutcome { get { lock.withLock { _outcome } } set { lock.withLock { _outcome = newValue } } }
+    var gate: AsyncGate? { get { lock.withLock { _gate } } set { lock.withLock { _gate = newValue } } }
+
+    func run(_ transcript: URL) async -> SummaryOutcome {
+        lock.withLock { _transcripts.append(transcript) }
+        await gate?.wait()
+        return outcome
     }
 }
 

@@ -25,7 +25,8 @@ public enum LibraryDetailState: Equatable {
 ///   queue (`LibraryReader`, `MeetingDetailReader`), bounded where it touches the folder.
 /// - While Parley records or transcribes (`setActivity`), the index does not update: the window still shows the last
 ///   index and says it is paused; playback stops and stays off.
-/// - Read-only: the model asks the index to look at a folder again (`Sources.reconcile`) and never writes anything.
+/// - Read-only, but for one click: the model asks the index to look at a folder again (`Sources.reconcile`) and writes
+///   nothing itself; Summarize / Regenerate (`summarize`) asks `Sources.summarize`, the automatic summary's path.
 @MainActor @Observable public final class LibraryModel {
     /// Rows read from the index at a time.
     nonisolated public static let pageSize = 100
@@ -54,11 +55,22 @@ public enum LibraryDetailState: Equatable {
         /// a rename, FSEvents, a mount. Followed while the window is open.
         public let passesEnded: @Sendable () -> AsyncStream<Void>
         public let sleep: @Sendable (Duration) async throws -> Void
+        /// The configuration a Summarize is decided on (`MeetingSummaryAction.availability`); nil: none can run.
+        public let summaryConfig: @MainActor () -> Config?
+        /// Writes a summary of the transcript by the automatic summary's path, keeping the one it replaces
+        /// (`MeetingSummarizer.summarizeIfConfigured(…keepingPreviousSummary: true)`), off the main actor.
+        public let summarize: @Sendable (URL) async -> SummaryOutcome
+        /// Whether the transcript's recording is still in flight (`RecordingCoordinator.isSessionInFlight`: its
+        /// auto-summary, a rename, its finish).
+        public let isSessionInFlight: @MainActor (URL) -> Bool
 
         public init(library: any LibraryWindowReading, details: any MeetingDetailReading, player: any LibraryAudioPlaying,
                     reconcile: @escaping @MainActor (LibraryReconcile.Scope) -> Void, settled: @escaping @Sendable () async -> Void,
                     isIndexing: @escaping @Sendable () -> Bool, passesEnded: @escaping @Sendable () -> AsyncStream<Void>,
-                    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+                    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                    summaryConfig: @escaping @MainActor () -> Config? = { nil },
+                    summarize: @escaping @Sendable (URL) async -> SummaryOutcome = { _ in .skipped },
+                    isSessionInFlight: @escaping @MainActor (URL) -> Bool = { _ in false }) {
             self.library = library
             self.details = details
             self.player = player
@@ -67,6 +79,9 @@ public enum LibraryDetailState: Equatable {
             self.isIndexing = isIndexing
             self.passesEnded = passesEnded
             self.sleep = sleep
+            self.summaryConfig = summaryConfig
+            self.summarize = summarize
+            self.isSessionInFlight = isSessionInFlight
         }
     }
 
@@ -92,6 +107,8 @@ public enum LibraryDetailState: Equatable {
     public private(set) var detail: LibraryDetailState = .none
     public private(set) var isPlaying = false
     public private(set) var playbackMessage: String?
+    /// The Summarize or Regenerate running or last failed: one at a time.
+    public private(set) var summaryRun: MeetingSummaryRun?
 
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var loadingMore = false
@@ -366,6 +383,47 @@ public enum LibraryDetailState: Equatable {
         case .changing:
             detail = .message(key, LibraryWindowText.detailChanging)
         }
+    }
+
+    // MARK: - Summarize / Regenerate (owner feedback, 0.13.0-beta.1)
+
+    /// What the Summarize / Regenerate button offers for `key` now (`MeetingSummaryAction.offer`).
+    public func summaryOffer(for key: MeetingKey, hasSummary: Bool) -> MeetingSummaryAction.Offer {
+        let inFlight = root.map { sources.isSessionInFlight(key.transcript(in: $0)) } ?? false
+        return MeetingSummaryAction.offer(for: key, hasSummary: hasSummary,
+                                          availability: MeetingSummaryAction.availability(config: sources.summaryConfig()),
+                                          pause: pause, run: summaryRun, inFlight: inFlight)
+    }
+
+    /// Summarizes `key`'s transcript (the button; Regenerate once confirmed): decided again at the click, refused with
+    /// nothing sent when the offer is off. One at a time; "Summarizing…" while it runs; a failure is kept with the
+    /// provider's reason. Done or not, the index is asked to read the day again (the summary, the disclosure stamp) and
+    /// the meeting on screen is read again.
+    public func summarize(_ key: MeetingKey) async {
+        guard let root else { return }
+        let hasSummary: Bool
+        if case .loaded(let shown, _) = detail, shown.key == key { hasSummary = shown.summary != nil } else { hasSummary = false }
+        guard summaryOffer(for: key, hasSummary: hasSummary).isEnabled else { return }
+        summaryRun = MeetingSummaryRun(key: key, state: .running)
+        let outcome = await sources.summarize(key.transcript(in: root))
+        switch outcome {
+        case .succeeded, .cancelled:
+            summaryRun = nil
+        case .failed(let why):
+            summaryRun = MeetingSummaryRun(key: key, state: .failed(why))
+        case .skipped:
+            // The route changed between the click and the run: said, never a silent no-op.
+            let why: String
+            if case .unavailable(let reason) = MeetingSummaryAction.availability(config: sources.summaryConfig()) {
+                why = reason
+            } else {
+                why = LibraryWindowText.summaryNotSetUp
+            }
+            summaryRun = MeetingSummaryRun(key: key, state: .failed(why))
+        }
+        sources.reconcile(.days([key.day]))
+        if isOpen { follow() }
+        if selection?.key == key { await loadDetail() }
     }
 
     // MARK: - Parley's activity and playback

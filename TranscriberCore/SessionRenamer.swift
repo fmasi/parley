@@ -45,10 +45,13 @@ public enum SessionRenamer {
     }
 
     /// The id a session `oldId` gets under `name`: its timestamp, then the name sanitized and fitted exactly as a new
-    /// recording's is (`RecordingCoordinator.startNaming`). Line breaks become spaces and the ends are trimmed; an empty
-    /// name gives the bare timestamp, as a recording started without one.
+    /// recording's is (`RecordingCoordinator.startNaming`). Line breaks become spaces, runs of whitespace one space and the
+    /// ends are trimmed; an empty name gives the bare timestamp, as a recording started without one. A name left exactly as
+    /// the session has it is no rename: a file named before whitespace was collapsed ("Ana  Ben") keeps its id when
+    /// the dialog is saved with the name untouched.
     public static func newSessionId(oldId: String, name: String) -> String {
         let stamp = String(oldId.prefix(timestampLength))
+        if oldId.count > timestampLength + 1, name == String(oldId.dropFirst(timestampLength + 1)) { return oldId }
         let oneLine = name.components(separatedBy: .newlines).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let sanitized = fittedFilename(sanitizeFilename(oneLine), maxBytes: maxSessionIdBytes - stamp.utf8.count - 1)

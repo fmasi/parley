@@ -7,6 +7,7 @@ struct MeetingDetailView: View {
     let model: LibraryModel
     let onRename: (URL) -> Void
     let onReveal: (URL) -> Void
+    let onOpenSettings: () -> Void
 
     var body: some View {
         switch model.detail {
@@ -17,7 +18,8 @@ struct MeetingDetailView: View {
         case .message(_, let message):
             centered(message)
         case .loaded(let shown, let content):
-            LoadedMeeting(model: model, shown: shown, content: content, onRename: onRename, onReveal: onReveal)
+            LoadedMeeting(model: model, shown: shown, content: content, onRename: onRename, onReveal: onReveal,
+                          onOpenSettings: onOpenSettings)
                 // A search hit on the meeting already shown opens it again, on that line.
                 .id("\(shown.key.rawValue)#\(model.selection?.line ?? -1)")
         }
@@ -39,16 +41,19 @@ private struct LoadedMeeting: View {
     let content: MeetingDetailContent
     let onRename: (URL) -> Void
     let onReveal: (URL) -> Void
+    let onOpenSettings: () -> Void
 
     @State private var tab: MeetingDetailTab
+    @State private var confirmingRegenerate = false
 
     init(model: LibraryModel, shown: MeetingDetailPresentation, content: MeetingDetailContent,
-         onRename: @escaping (URL) -> Void, onReveal: @escaping (URL) -> Void) {
+         onRename: @escaping (URL) -> Void, onReveal: @escaping (URL) -> Void, onOpenSettings: @escaping () -> Void) {
         self.model = model
         self.shown = shown
         self.content = content
         self.onRename = onRename
         self.onReveal = onReveal
+        self.onOpenSettings = onOpenSettings
         // A search hit opens on the line it found.
         _tab = State(initialValue: model.selection?.line != nil ? .transcript : shown.initialTab)
     }
@@ -139,19 +144,64 @@ private struct LoadedMeeting: View {
     // MARK: - Summary
 
     @ViewBuilder private var summary: some View {
+        let offer = model.summaryOffer(for: shown.key, hasSummary: shown.summary != nil)
         if let summary = shown.summary {
             ScrollView {
-                Text(markdown(summary))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
+                VStack(alignment: .leading, spacing: 12) {
+                    summaryControls(offer, alignment: .leading)
+                    Divider()
+                    Text(markdown(summary))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(20)
             }
         } else {
-            Text(shown.summaryPlaceholder)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 12) {
+                Text(shown.summaryPlaceholder)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                summaryControls(offer, alignment: .center)
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// Summarize (no summary) or Regenerate Summary… (asks first: the old one is kept as a backup), with what it would do or
+    /// why it is off underneath, and the last failure. Everything it decides is `MeetingSummaryAction`'s.
+    private func summaryControls(_ offer: MeetingSummaryAction.Offer, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 6) {
+            HStack(spacing: 8) {
+                if offer.isRunning { ProgressView().controlSize(.small) }
+                Button(offer.title) {
+                    if offer.confirmation != nil { confirmingRegenerate = true } else { runSummary() }
+                }
+                .disabled(!offer.isEnabled)
+                if offer.opensSettings {
+                    Button(LibraryWindowText.openSettings, action: onOpenSettings)
+                }
+            }
+            if let note = offer.note {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+                    .multilineTextAlignment(alignment == .center ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let failure = offer.failure {
+                warning(failure)
+            }
+        }
+        .confirmationDialog(offer.confirmation?.title ?? "", isPresented: $confirmingRegenerate, titleVisibility: .visible) {
+            Button(offer.confirmation?.action ?? LibraryWindowText.regenerateAction) { runSummary() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(offer.confirmation?.message ?? "")
+        }
+    }
+
+    private func runSummary() {
+        let key = shown.key
+        Task { await model.summarize(key) }
     }
 
     private func markdown(_ text: String) -> AttributedString {
