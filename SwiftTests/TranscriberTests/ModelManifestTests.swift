@@ -89,16 +89,20 @@ import Testing
         try handle.close()
         defer { try? FileManager.default.removeItem(at: file) }
 
-        var peak = 0.0
+        // The hash, inside one outer pool that does not drain between reads (as on a Settings Save's task), measured
+        // against a baseline taken just before it. Holding every read costs the whole file (256 MB measured); the bound
+        // is half of it, so other work in the process (the suite runs serially) has room. Measured once: a second run
+        // would reuse the pages the first one freed and hide the growth.
         let before = Self.footprintMB()
-        // The hash itself, on a thread whose pool does not drain between reads (as on a Settings Save's task).
+        var peak = before
         let sha = try autoreleasepool { () throws -> String in
             let sha = try ModelManifestService.sha256(of: file)
             peak = Self.footprintMB()
             return sha
         }
         #expect(sha.count == 64)
-        #expect(peak - before < 64, "grew \(Int(peak - before)) MB hashing \(megabytes) MB")
+        let growth = peak - before
+        #expect(growth < Double(megabytes) / 2, "grew \(Int(growth)) MB hashing \(megabytes) MB")
     }
 }
 
