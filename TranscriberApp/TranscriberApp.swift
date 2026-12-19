@@ -37,6 +37,10 @@ final class LaunchGate {
     /// answered with the "Setup required" lockout (#174, #220).
     private static let onboardingCompletedKey = "onboardingCompleted"
 
+    /// Whether Setup has been completed (the launch notification about a synced folder waits for it: Setup shows the
+    /// same warning itself).
+    static var isOnboarded: Bool { UserDefaults.standard.bool(forKey: onboardingCompletedKey) }
+
     static func markOnboarded() {
         UserDefaults.standard.set(true, forKey: onboardingCompletedKey)
     }
@@ -219,6 +223,11 @@ struct TranscriberApp: App {
         let renamingCoordinator = coordinator
         RenameWindowController.shared.isSessionInFlight = { renamingCoordinator.isSessionInFlight(transcript: $0) }
         RenameWindowController.shared.isIdle = { state.isIdle }
+        // Re-detect decodes GBs of audio: never beside a live capture (`RedetectAvailability`).
+        RenameWindowController.shared.redetectBlockedReason = {
+            RedetectAvailability.blockedReason(isRecording: state.isRecording, isTranscribing: state.isTranscribing,
+                                               startInFlight: renamingCoordinator.isStartInFlight)
+        }
         RenameWindowController.shared.onSessionRenamed = { renamingCoordinator.transcriptRenamed(from: $0, to: $1) }
         // A name chosen during the recording that its finish could not apply (#358): the dialog starts from it.
         RenameWindowController.shared.unappliedSessionName = { renamingCoordinator.unappliedSessionName(forTranscript: $0) }
@@ -265,6 +274,17 @@ struct TranscriberApp: App {
         let launchConfig = ConfigManager.shared.config
         Task.detached(priority: .utility) {
             await VoiceprintStore.dropExpiredAtLaunch(config: launchConfig)
+        }
+
+        // Decoded audio a crashed or killed run left in the temp folder (up to ~0.7 GB per two-hour call): exact scratch
+        // names only, older than this process, nothing while another Parley runs. Off the main actor, after the CLI check.
+        Task.detached(priority: .background) { TemporaryAudioSweep.runAtLaunch() }
+        // A recordings folder a cloud service syncs uploads the meetings off the Mac: said in the menu, and once as a
+        // notification (`RecordingsFolderSync`). Never moves anything.
+        let syncCheckConfig = ConfigManager.shared
+        RecordingsFolderSyncCheck.attach(state)
+        Task { @MainActor in
+            await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: LaunchGate.isOnboarded)
         }
 
         Task.detached(priority: .background) {

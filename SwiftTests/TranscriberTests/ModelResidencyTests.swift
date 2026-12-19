@@ -412,7 +412,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
         #expect(await Self.liveManagers(diarizer, settleAt: 1) == 1)
 
         // On the type itself, as the rename dialog asks: a sync method there would lose to the protocol's async no-op
-        // default (gotcha 116).
+        // default (gotcha 118).
         await diarizer.releaseModels(.dialogClosed)
         #expect(await Self.liveManagers(diarizer, settleAt: 0) == 0)
     }
@@ -478,7 +478,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
         await asked.releaseModels(.pipelineIdle)
         #expect(await !engine.isLoaded)
         #expect(try await !engine.transcribe(audioPath: clip, language: nil, audioSource: .system).isEmpty)
-        await engine.releaseModels(.memoryPressure)  // on the type itself (gotcha 116)
+        await engine.releaseModels(.memoryPressure)  // on the type itself (gotcha 118)
         #expect(await !engine.isLoaded)
     }
 }

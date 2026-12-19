@@ -323,6 +323,15 @@ struct MenuView: View {
                 }
             }
         }
+        if let warning = appState.recordingsFolderSyncWarning {
+            SyncedFolderBanner(
+                warning: warning,
+                onChoose: {
+                    dismissPanel()
+                    RecordingsFolderSyncCheck.chooseAnother(appState: appState, configManager: ConfigManager.shared)
+                },
+                onKeep: { RecordingsFolderSyncCheck.keep(appState: appState, configManager: ConfigManager.shared) })
+        }
         if let critical = appState.criticalError {
             AlertBanner(severity: .critical, message: critical) {
                 appState.criticalError = nil

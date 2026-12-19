@@ -13,6 +13,9 @@ struct SetupView: View {
 
     @State private var selectedEngine: EngineID
     @State private var recordingDirectory: String
+    /// `RecordingsFolderSync`: what the chosen folder is judged to be (nil: not synced), and the folder kept on purpose.
+    @State private var syncFinding: RecordingsFolderSync.Finding?
+    @State private var acceptedSyncedFolder: String
     @State private var downloadState: DownloadState = .idle
     @State private var downloadTask: Task<Void, Never>?
     @State private var folderCheckDenied = false
@@ -52,6 +55,7 @@ struct SetupView: View {
         self.onReady = onReady
         self._selectedEngine = State(initialValue: configManager.config.engine)
         self._recordingDirectory = State(initialValue: configManager.config.recordingDirectory)
+        self._acceptedSyncedFolder = State(initialValue: configManager.config.acceptedSyncedRecordingsFolder)
     }
 
     var body: some View {
@@ -111,6 +115,20 @@ struct SetupView: View {
                                 directory: $recordingDirectory,
                                 denied: folderCheckDenied
                             )
+                            // A folder a cloud service syncs uploads the meetings off the Mac: said here, at the choice.
+                            if let syncFinding, RecordingsFolderSync.shouldWarn(syncFinding, folder: recordingDirectory, acceptedFolder: acceptedSyncedFolder) {
+                                SyncedFolderBanner(
+                                    warning: RecordingsFolderSync.warning(for: syncFinding),
+                                    onChoose: {
+                                        if let path = chooseFolderPath(message: "Choose where to save recordings — a folder that no cloud service syncs") {
+                                            recordingDirectory = path
+                                        }
+                                    },
+                                    onKeep: { acceptedSyncedFolder = recordingDirectory })
+                            }
+                        }
+                        .task(id: recordingDirectory) {
+                            syncFinding = await RecordingsFolderSync.check(folderAt: recordingDirectory)
                         }
                         .id("recordingsCard")
 
@@ -227,7 +245,10 @@ struct SetupView: View {
 
             Button(checkingFolder ? "Checking…" : "Continue") {
                 // Persist the chosen directory before verifying access.
-                configManager.update { $0.recordingDirectory = recordingDirectory }
+                configManager.update {
+                    $0.recordingDirectory = recordingDirectory
+                    $0.acceptedSyncedRecordingsFolder = acceptedSyncedFolder
+                }
                 checkingFolder = true
                 folderCheckDenied = false
                 enginePreflightError = nil
