@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The app's gate on the library index (#152): open only while Parley is idle. It starts CLOSED — until the app says it
 /// is idle, it is not, and the index never scans on a guess. The app flips it through
@@ -51,6 +52,17 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// The last pass did not finish (a folder did not answer, the index could not be written, a recording stopped it):
     /// the next one lists everything.
     private var widen = false
+    /// The folder's watcher is starting and asks for the full reconcile once its stream is live (`watcherLive`): until
+    /// then no pass starts, and what is asked for meanwhile waits for that one pass. A pass before the stream is live
+    /// would be followed by the watcher's anyway (it lists what changed before it went live), so the return to idle
+    /// would read the whole library twice.
+    private var waitingForWatcher = false
+    /// Which hold is current: a bound that fires for an older one does nothing.
+    private var holdGeneration: UInt64 = 0
+    /// How long a hold waits for the watcher, and how the wait sleeps (awake time; a test's stand-in).
+    private let holdBound: Duration
+    private let sleep: @Sendable (Duration) async -> Void
+    static let defaultHoldBound: Duration = .seconds(10)
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var listeners: [UInt64: AsyncStream<Void>.Continuation] = [:]
     private var nextListener: UInt64 = 0
@@ -60,10 +72,19 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// `root`: the recordings folder (`recording_directory`) as it is now; nil when there is none to read. The app's
     /// configuration lives on the main actor and a pass does not: the coordinator is handed the folder as a value, here
     /// and by `setRoot` whenever it changes, and never asks for it.
-    public init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?) {
+    public convenience init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?) {
+        self.init(indexer: indexer, gate: gate, root: root, holdBound: Self.defaultHoldBound,
+                  sleep: { try? await SuspendingClock().sleep(for: $0) })
+    }
+
+    /// `holdBound` / `sleep`: how long `holdForWatcher` waits for the watcher, on what clock (tests).
+    init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?, holdBound: Duration,
+         sleep: @escaping @Sendable (Duration) async -> Void) {
         self.indexer = indexer
         self.gate = gate
         self.root = root
+        self.holdBound = holdBound
+        self.sleep = sleep
         resolveRealPath(of: root)
     }
 
@@ -134,11 +155,52 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Parley became idle, or stopped being idle. The return to idle runs one full reconcile.
+    /// Parley became idle, or stopped being idle. The return to idle runs one full reconcile (held for the watcher's,
+    /// when it is starting: `holdForWatcher`).
     public func setIdle(_ idle: Bool) {
         guard gate.set(idle: idle), idle else { return }
         request(.all)
     }
+
+    /// The folder's watcher is (re)starting and will ask for the full reconcile once its stream is live
+    /// (`watcherLive`): no pass starts before that one, and everything asked for meanwhile — the return to idle's
+    /// reconcile, another folder's, a file written — is part of it.
+    ///
+    /// Bounded: the watcher starts on its own queue, behind a `realpath` that a share that does not answer can hold for
+    /// good (and behind it every later start, another folder's too). After `holdBound` of awake time with no word from
+    /// it, the hold ends as if the stream were live: the index never waits on the watcher for longer.
+    ///
+    /// Two holds in quick succession (another folder chosen twice, a mount during a start) can still give two full
+    /// passes: the first stream's word ends the hold before the second stream is live. Harmless, and rare.
+    public func holdForWatcher() {
+        let generation = lock.withLock { () -> UInt64 in
+            waitingForWatcher = true
+            holdGeneration += 1
+            return holdGeneration
+        }
+        let bound = holdBound, sleep = sleep
+        Task.detached(priority: .utility) { [weak self] in
+            await sleep(bound)
+            guard let self else { return }
+            let expired = self.lock.withLock { self.waitingForWatcher && self.holdGeneration == generation }
+            guard expired else { return }
+            Logger.library.notice("Library index: the folder watcher did not start in time; reconciling without waiting for it")
+            self.watcherLive()
+        }
+    }
+
+    /// The folder's watcher is live (or could not start): one full reconcile, everything asked for while it was
+    /// starting included. Its stream reports only what happens from now on.
+    public func watcherLive() {
+        lock.withLock {
+            waitingForWatcher = false
+            pending = .all
+        }
+        advance()
+    }
+
+    /// Whether passes wait for the watcher now (tests).
+    var isHeldForWatcher: Bool { lock.withLock { waitingForWatcher } }
 
     /// Whether a pass is running now. The Meetings window reads the build's progress only while one is (#152 review).
     public var isRunning: Bool { lock.withLock { running } }
@@ -168,7 +230,7 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
                 announce = Array(listeners.values)
             }
             guard !running else { return nil }
-            if var scope = pending, gate.mayIndex {
+            if var scope = pending, gate.mayIndex, !waitingForWatcher {
                 pending = nil
                 // No recordings folder: nothing to reconcile, and nothing to keep asking about.
                 if let root {

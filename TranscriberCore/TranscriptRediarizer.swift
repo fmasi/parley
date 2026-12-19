@@ -1364,7 +1364,8 @@ public enum TranscriptRediarizer {
                     // A cancel stops the split at its next buffer (`splitChannel`), the canceller at its next block, the
                     // append at its next block: a re-detect a recording's start cancels never runs a 2-hour file out.
                     let split = try await AudioSourceResolver.splitChannel(
-                        stereoAac: chunk, outputDirectory: scratchDirectory, channel: channel)
+                        stereoAac: chunk, outputDirectory: scratchDirectory, channel: channel,
+                        workName: TemporaryAudioSweep.scratchStem())
                     defer { try? FileManager.default.removeItem(at: split) }
                     if wantsLocal, let echoCanceller {
                         // The archive's other side is the far-end reference, as the WAV was in the pipeline. The
@@ -1372,7 +1373,8 @@ public enum TranscriptRediarizer {
                         // streamed in here: the same samples the canceller gives on the decoded channels, without
                         // holding the mic, the reference and the cleaned mic whole.
                         let reference = try await AudioSourceResolver.splitChannel(
-                            stereoAac: chunk, outputDirectory: scratchDirectory, channel: .remote)
+                            stereoAac: chunk, outputDirectory: scratchDirectory, channel: .remote,
+                            workName: TemporaryAudioSweep.scratchStem())
                         defer { try? FileManager.default.removeItem(at: reference) }
                         // Named as the pipeline names a chunk's cleaned mic (`ChunkProcessor`), so whatever sweeps one finds both.
                         let cleaned = scratchDirectory.appendingPathComponent("parley-mic-aec-\(UUID().uuidString).wav")
@@ -1438,7 +1440,7 @@ public enum TranscriptRediarizer {
 /// resampling state across blocks, so the samples are the ones a single pass over the whole file gives — bit for
 /// bit (`AudioDecodeStreamingTests` pins it against the whole-file decode this type used to run, over WAV at 16,
 /// 24, 44.1 and 48 kHz, stereo, a split archive channel and the AMI fixture; an AAC file read directly only to within
-/// its decoder's own run-to-run noise, gotcha 117 — re-detect never reads one: an archive is split to a WAV first).
+/// its decoder's own run-to-run noise, gotcha 120 — re-detect never reads one: an archive is split to a WAV first).
 /// Nothing the size of the file at
 /// its own rate is held: that decode read a whole file at 48 kHz, then copied it into one buffer to resample it, and
 /// a chunked recording is merged into ONE archive (`merge_chunked_audio`), so re-detect on a 2-hour call held

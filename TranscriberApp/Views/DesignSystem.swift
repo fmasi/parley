@@ -99,31 +99,42 @@ struct IconTile: View {
 // MARK: - StatusDot
 
 /// An 8pt state dot. Pulses softly while `pulsing` is true (recording).
+///
+/// The pulse is a 1 Hz tick (`PulseSchedule`), each tick fading the dot down or back up: a `repeatForever` animation
+/// redrew the dot (and the menu bar panel's display list) every frame for as long as Parley recorded. Now it draws only
+/// during each half-second fade, and not at all while the panel is closed (a TimelineView off screen is not updated).
 struct StatusDot: View {
     let color: Color
     var pulsing: Bool = false
 
-    @State private var dimmed = false
-
     var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
-            // Decorative: the adjacent status text carries the state for
-            // VoiceOver, so the dot must not surface as an unlabelled element.
-            .accessibilityHidden(true)
-            // Opacity tracks `dimmed` alone. Folding `pulsing` into the
-            // expression made a stopping dot snap back to full brightness:
-            // `pulsing` went false before SwiftUI could animate the change.
-            .opacity(dimmed ? 0.35 : 1.0)
-            .animation(
-                pulsing
-                    ? .easeInOut(duration: 1.0).repeatForever(autoreverses: true)
-                    : .easeInOut(duration: 0.2),
-                value: dimmed
-            )
-            .onAppear { dimmed = pulsing }
-            .onChange(of: pulsing) { _, now in dimmed = now }
+        TimelineView(PulseSchedule(pulsing: pulsing)) { context in
+            // Opacity tracks `dimmed` alone, and the animation is keyed on it, so a stopping dot fades back up
+            // instead of snapping to full brightness.
+            let dimmed = pulsing && Int(context.date.timeIntervalSinceReferenceDate.rounded(.down)) % 2 == 1
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+                // Decorative: the adjacent status text carries the state for
+                // VoiceOver, so the dot must not surface as an unlabelled element.
+                .accessibilityHidden(true)
+                .opacity(dimmed ? 0.35 : 1.0)
+                .animation(.easeInOut(duration: pulsing ? 0.5 : 0.2), value: dimmed)
+        }
+    }
+}
+
+/// Once a second, on whole seconds, while pulsing; one entry (no updates) otherwise.
+private struct PulseSchedule: TimelineSchedule {
+    let pulsing: Bool
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        guard pulsing else { return AnyIterator([startDate].makeIterator()) }
+        var next = startDate.timeIntervalSinceReferenceDate.rounded(.down)
+        return AnyIterator {
+            defer { next += 1 }
+            return Date(timeIntervalSinceReferenceDate: next)
+        }
     }
 }
 
@@ -178,6 +189,47 @@ struct AlertBanner: View {
             }
             .buttonStyle(.plain)
             .help("Dismiss")
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.quinary)
+        )
+    }
+}
+
+/// The recordings folder is synced by a cloud service (`RecordingsFolderSync`): what is wrong, and the two answers — choose
+/// another folder, or keep this one on purpose. In Setup, Settings and the menu. `onKeep` nil: the owner already kept this
+/// folder (Settings still says so, quietly).
+struct SyncedFolderBanner: View {
+    let warning: RecordingsFolderSync.Warning
+    let onChoose: () -> Void
+    let onKeep: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.icloud.fill")
+                    .foregroundStyle(.orange)
+                    .font(.footnote)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(warning.title).font(.footnote.weight(.semibold))
+                    Text(warning.message)
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                Button(warning.chooseButton, action: onChoose)
+                if let onKeep {
+                    Button(warning.keepButton, action: onKeep)
+                } else {
+                    Text("You chose to keep this folder.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .controlSize(.small)
+            .padding(.leading, 22)
         }
         .padding(10)
         .background(

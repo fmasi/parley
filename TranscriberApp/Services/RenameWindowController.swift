@@ -22,6 +22,10 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// Whether Parley is idle (not recording, not finishing a recording), set by the app: a past recording opens only
     /// then (#29 review). Unset (the CLI's `rename-gui`): idle.
     var isIdle: (() -> Bool)?
+    /// Why a Re-detect can't run now (`RedetectAvailability`), nil when it can: read live by the dialog, so a recording
+    /// that starts while it is open disables Re-detect and stops one running. Unset (the CLI's `rename-gui`, a process
+    /// of its own that cannot see the app's recording): never blocked.
+    var redetectBlockedReason: (() -> String?)?
     /// A session was renamed (#357): the app's "last transcript" follows it (`RecordingCoordinator.transcriptRenamed`).
     var onSessionRenamed: ((_ old: URL, _ new: URL) -> Void)?
     /// A name chosen while the recording ran that its finish could not apply (#358,
@@ -201,6 +205,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
             initialChannelNames: channelNames,
             initialEcho: echo,
             audio: audio,
+            redetectBlockedReason: { [weak self] in self?.redetectBlockedReason?() },
             onSave: { [weak self] mapping, sessionName, path in
                 // The session's files first (#357): a refusal leaves everything as it was, the panel open.
                 var path = path

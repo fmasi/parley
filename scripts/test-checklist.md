@@ -1452,7 +1452,7 @@ speakers, not headphones) so the mic hears the far side.
 - [ ] **P-02 MacBook Air M1.** The same on the Air: note the peak and the seconds per chunk in the PR.
 - [ ] **P-03 Diarizer on the Neural Engine.** Set `"diarization_compute_units": "neural_engine"` in config.json and repeat P-01 (and P-02 on the Air). PASS: the same speakers as with `"all"`; note the peak and the seconds per chunk for both, so the default can be chosen per Mac.
 
-## Streamed re-detect decode and VAD (gotcha 116) — added 2026-12-19
+## Streamed re-detect decode and VAD (gotcha 119) — added 2026-12-19
 
 Re-detect used to decode a whole archive at 48 kHz (a merged 2-hour call: 3.7 GB peak, 4.17 GB with mic echo
 cancellation); it now streams it into the channel's buffer. Measured on the M5 Pro on a synthetic 2-hour archive,
@@ -2139,3 +2139,98 @@ later PRs, so nothing is named or shown yet. What to check by hand:
       `PARLEY_SPEAKER_CALIBRATION_PARTS=cost` and again with `PARLEY_SPEAKER_COST_UNITS=neural_engine`.
       Record the times and the peak next to the M5 Pro's in the report (0.85 s on a loaded diarizer;
       1.5 s and a 692 MB peak on the GPU from nothing loaded, 1.7 s and 114 MB on the Neural Engine).
+
+## Safety gates: re-detect, temp scratch, synced folder (perf/safety-gates) — added 2026-12-19
+
+Re-detect and an import decode GBs of audio and must never compete with a live capture on an 8 GB Mac; a killed
+run must not leave its decoded audio behind; a recordings folder that iCloud or another service syncs uploads the
+meetings off the Mac. Gotchas 116 and 117. The "synced folder" items need a Mac with iCloud Drive's
+"Desktop & Documents Folders" on (System Settings → Apple Account → iCloud → Drive), or a Dropbox / Google Drive
+folder under `~/Library/CloudStorage`.
+
+- [ ] **SG-01 Re-detect is disabled while recording.** With a finished recording (a few minutes is enough),
+      open Rename Speakers for it from the menu, leave the dialog open, and start a recording from the menu.
+      PASS: within a second the dialog's Re-detect buttons are greyed out, a line above them says
+      "Not while recording — a re-detect needs a lot of memory and could disturb the recording.", the tooltip
+      says the same, and the recording starts and runs normally. Stop the recording: after the finish the
+      line says "Wait until the recording has been transcribed." and goes away once the menu says Ready.
+- [ ] **SG-02 A running Re-detect is stopped by a recording.** Open a long recording (30 min or more) and press
+      Re-detect on a channel. While it shows "Splitting audio…" or "Detecting speakers…", start a recording.
+      PASS: the recording starts at once (no delay compared with SG-01), the Re-detect spinner stops, the
+      dialog says "Re-detect was stopped because a recording started. Run it again once the recording is done.",
+      the transcript is unchanged (modification date of the `.json`), and the log has "Re-detect stopped: a
+      recording started". After the recording, Re-detect works again.
+- [ ] **SG-03 An import is refused while recording.** Start a recording. PASS: "Transcribe a File…" in the
+      menu is greyed out with "Not while recording", and dropping a file on the menu panel does nothing.
+      Then (the rule that stays, #389): start "Transcribe a File…" on a long file from idle and press Record
+      while it prepares its audio. PASS: the recording starts at once and Parley says the file was not
+      transcribed and can be imported again.
+- [ ] **SG-04 A synced folder warns in Setup.** On a Mac where the default `~/Documents/Recordings` is synced:
+      reset onboarding (`defaults delete eu.fmasi.parley onboardingCompleted`, quit, relaunch) so Setup shows.
+      PASS: under Recording Folder a box says "The recordings folder is synced to iCloud" with "Choose
+      Another Folder…" and "Keep This Folder"; choosing a folder in your home folder (not Desktop or
+      Documents) makes the box go away; no recording was moved.
+- [ ] **SG-05 A synced folder warns in Settings and the menu, and Keep is remembered.** Set the folder back to
+      one under Documents in Settings → General → Recordings. PASS: the same box appears there at once. Save,
+      open the menu: the box is at the top of the menu. Press "Keep This Folder" in the menu: it goes away,
+      `accepted_synced_recordings_folder` in config.json holds that path, and it does not come back at the
+      next launch. Choose a different synced folder: it warns again.
+- [ ] **SG-06 A synced folder warns at launch.** With the folder under Documents and nothing kept
+      (`cfg accepted_synced_recordings_folder '""'` after quitting), launch Parley. PASS: a notification
+      "The recordings folder is synced to iCloud" arrives once, and the menu has the box. Repeat with a folder
+      under `~/Library/CloudStorage/<provider>/`: the title says "synced by a cloud service". A folder outside
+      all of these (for example `~/Recordings`) shows nothing in any of the places.
+- [ ] **SG-07 The temp sweep after a killed import.** Quit Parley. In `$TMPDIR` (`echo $TMPDIR`) make three
+      stand-ins older than the next launch: `head -c 50000000 /dev/zero > $TMPDIR/fluidaudio-streaming-$(uuidgen).raw`,
+      `head -c 20000000 /dev/zero > $TMPDIR/test_split_mic.wav`, and one that must stay: `head -c 1000 /dev/zero > $TMPDIR/keepme.wav`
+      (also `touch -t 202601010000` them so they are surely older). Better, for the real thing: start "Transcribe a
+      File…" on a 2-hour file and `kill -9` Parley during "Transcribing…", then look in `$TMPDIR` for a
+      `fluidaudio-streaming-*.raw`. Launch Parley. PASS: the two scratch files (and the real `.raw` if you killed
+      an import) are gone within a few seconds, `keepme.wav` is still there, the log has "Temp sweep: removed N
+      decoded-audio scratch item(s)", and nothing in the recordings folder changed (the import's own work files
+      are removed by the import sweep, "An import left unfinished by the last run").
+- [ ] **SG-08 The sweep waits for a run that makes scratch.** Start `/Applications/Parley.app/Contents/MacOS/Parley transcribe <a long file>`
+      in Terminal, then launch the app. PASS: the log has "Temp sweep: another run is using scratch" and no
+      "Temp sweep: removed" line, and the CLI's `fluidaudio-streaming-*.raw` is still in `$TMPDIR`. Run it
+      again after the CLI ends: the sweep runs. The same holds for a dev build or `just ci` running its
+      tests while you relaunch the app with `python3 scripts/dev.py` (a long-lived `Parley mcp` does not hold
+      it: with only that running the sweep still runs).
+- [ ] **SG-09 A recording that starts at the very end of a Re-detect.** Hard to hit by hand; if the dialog
+      shows "Re-detect was stopped because a recording started", the transcript's `.json` modification date
+      must be unchanged. If the Re-detect finished first, the dialog shows its normal result and no "stopped" line.
+
+## Models at rest: the idle footprint — added 2026-12-19
+
+On this Mac, then on the M1 Air (the target). A release build (`python3 scripts/dev.py`). Use a 30-minute
+recording with speech on both sides (a public podcast or YouTube talk on the remote side, never a real third
+party). Keep `log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | grep -E "released|waits for|Memory pressure|Library reconcile"`
+running, and read Parley's footprint with `footprint -p $(pgrep -x Parley) | head -3` (the "phys_footprint" line;
+Activity Monitor's Memory column is the same number). Note each number in the PR.
+
+- [ ] **MR-01 After a recording, GPU (the default).** `diarization_compute_units` absent or `"gpu"`. Note the
+      footprint before Record (idle, freshly launched). Record 30 min, Stop, wait for the transcript. PASS: the log
+      has "FluidAudio model released (the pipeline is idle)", "VAD model released" and "Diarization models released"
+      right after the last chunk; the footprint 1 min, 10 min and 61 min after the transcript is written is within
+      about 150 MB of the idle number, and the same at 10 and 61 min (before this change it stayed up by the models
+      for 60 min, the diarizer's for good). The transcript reads as it does on main (same speakers, no
+      `asr_failed` / `diarization_failed`).
+- [ ] **MR-02 The same on the Neural Engine.** `cfg diarization_compute_units '"neural_engine"'`, relaunch, repeat
+      MR-01. PASS as MR-01. Note the three numbers beside MR-01's.
+- [ ] **MR-03 Between chunks.** During MR-01, at about minute 18 (after the first chunk's transcription, before the
+      second's rotation), note the footprint. PASS: "released (the pipeline is idle)" lines after the first chunk,
+      the footprint back near the idle number until the next rotation, and the second chunk transcribes normally
+      (its reload took under a second in the log's timestamps).
+- [ ] **MR-04 Rename dialog.** Open Rename Speakers… on the MR-01 recording, Re-detect "Other side" at its count.
+      PASS: after the rows reload the log says "Diarization models released (the re-detect ended)"; a second Re-detect
+      works; closing the dialog logs "(the rename dialog closed)" (or nothing more when the models were already
+      released) and the footprint goes back to the idle number plus at most the kept speaker analysis until then.
+- [ ] **MR-05 The recording dot.** While recording, open the menu bar panel and the Meetings window. PASS: the red dot
+      fades down and back up about once a second in both (soft, not a blink), and fades back to full when the
+      recording stops. With the panel closed during a recording, `top -pid $(pgrep -x Parley) -stats cpu -l 5` shows
+      Parley's CPU no higher than before the change (note both).
+- [ ] **MR-06 Memory pressure.** With the rename dialog open after a Re-detect (models held), run
+      `sudo memory_pressure -S -l warn` in a terminal. PASS: the log says "Memory pressure: releasing the loaded
+      speech models" and the models are released; the dialog's next Re-detect works.
+- [ ] **MR-07 The library on the return to idle.** With the Meetings window closed, Record 1 min, Stop.
+      PASS: the log stream above shows ONE "Library reconcile: … read" line after the transcript is written, not
+      two back to back (before this change); the new recording is in the Meetings window when you open it.

@@ -320,22 +320,25 @@ import Testing
     /// Looks, once the canceller has read its inputs, at what the re-detect left on disk then.
     final class LookingCanceller: MicEchoCancelling, @unchecked Sendable {
         private let lock = NSLock()
-        private var _seen: [(farEndLeft: Bool, output: String)] = []
-        var seen: [(farEndLeft: Bool, output: String)] { lock.withLock { _seen } }
+        private var _seen: [(farEndLeft: Bool, output: String, inputs: [String])] = []
+        var seen: [(farEndLeft: Bool, output: String, inputs: [String])] { lock.withLock { _seen } }
         func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord { throw CancellationError() }
         func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL, stop: MicEchoCancelStop,
                         inputsRead: () -> Void) throws -> MicEchoCancelRecord {
             let mic = try AudioDecode.mono16kHzFloat(contentsOf: micURL)
             inputsRead()
-            lock.withLock { _seen.append((FileManager.default.fileExists(atPath: systemURL.path), outputURL.lastPathComponent)) }
+            lock.withLock {
+                _seen.append((FileManager.default.fileExists(atPath: systemURL.path), outputURL.lastPathComponent,
+                              [micURL.lastPathComponent, systemURL.lastPathComponent]))
+            }
             try LocalVQEMicEchoCanceller.writeWAV(mic, to: outputURL, sampleRate: 16_000)
             return MicEchoCancelRecord(engine: "looking", modelSHA256: "", framesReverted: 0, seconds: Double(mic.count) / 16_000)
         }
     }
 
     /// The far end's split goes as soon as the canceller has read it (at 2 hours it is 0.7 GB the canceller's own
-    /// working files would sit beside), and the cleaned mic is named as the pipeline names one, `parley-mic-aec-<UUID>`,
-    /// so whatever sweeps the temporary folder of a pipeline's leftovers finds a re-detect's too.
+    /// working files would sit beside), and the cleaned mic is named as the pipeline names one, `parley-mic-aec-<UUID>`:
+    /// every working file a re-detect makes is one the launch sweep knows (`TemporaryAudioSweep`), should a crash leave it.
     @Test func theFarEndsSplitGoesOnceTheCancellerHasReadIt() async throws {
         let dir = try Self.scratch(); defer { try? FileManager.default.removeItem(at: dir) }
         let (t, _) = try await Self.makeRecording(Self.twoChunks(), cancelled: true, in: dir)
@@ -345,9 +348,12 @@ import Testing
         let seen = canceller.seen
         #expect(seen.count == 2)
         #expect(seen.allSatisfy { !$0.farEndLeft }, "the far end's split was still on disk")
-        for (_, output) in seen {
+        for (_, output, inputs) in seen {
             let stem = output.dropFirst("parley-mic-aec-".count).dropLast(".wav".count)
             #expect(output.hasPrefix("parley-mic-aec-") && output.hasSuffix(".wav") && UUID(uuidString: String(stem)) != nil, "\(output)")
+            for name in [output] + inputs {
+                #expect(TemporaryAudioSweep.isOwned(name: name, isDirectory: false), "the sweep does not know \(name)")
+            }
         }
     }
 

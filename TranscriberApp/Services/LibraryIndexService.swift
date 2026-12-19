@@ -39,7 +39,7 @@ final class LibraryIndexService {
         let indexer = LibraryIndexer(index: LibraryIndexConnection(url: url, mode: .writer), gate: gate)
         let coordinator = LibraryIndexCoordinator(indexer: indexer, gate: gate, root: nil)
         self.coordinator = coordinator
-        watcher = LibraryFolderWatcher(onChange: { coordinator.request($0) })
+        watcher = LibraryFolderWatcher(onChange: { coordinator.request($0) }, onLive: { coordinator.watcherLive() })
         keeper = LibraryIndexKeeper(coordinator: coordinator, watcher: watcher, indexFolder: folder)
         reader = LibraryReader(url: url)
         // Every speaker rename, re-detect, session rename, storage-limit mark and audio-path reconcile, for the app's life.

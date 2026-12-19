@@ -97,7 +97,7 @@ enum WholeFileDecode {
     }
 
     /// Every PCM source. Not an AAC file read directly: Apple's AAC decode itself is not repeatable to the last bit
-    /// (gotcha 117), so two decodes of one `.m4a` cannot be pinned against each other; see the next test.
+    /// (gotcha 120), so two decodes of one `.m4a` cannot be pinned against each other; see the next test.
     @Test(arguments: Source.allCases.filter { $0 != .stereoArchive })
     func theStreamedDecodeIsTheWholeFileDecodeBitForBit(_ source: Source) async throws {
         let dir = try Self.scratch(); defer { try? FileManager.default.removeItem(at: dir) }
@@ -112,7 +112,7 @@ enum WholeFileDecode {
     }
 
     /// An AAC archive read directly: as many samples, each within the decoder's own run-to-run noise. Two decodes of
-    /// one 2-hour archive differed by at most 2.4e-7 (gotcha 117); the streaming going wrong — the resampler started
+    /// one 2-hour archive differed by at most 2.4e-7 (gotcha 120); the streaming going wrong — the resampler started
     /// again at each block, a block lost or read twice — is off by 1e-3 or more at the first block's end.
     @Test func anAACFileDecodesAsBeforeWithinItsDecodersOwnNoise() async throws {
         let dir = try Self.scratch(); defer { try? FileManager.default.removeItem(at: dir) }

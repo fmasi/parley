@@ -19,13 +19,16 @@ final class LibraryFolderWatcher: LibraryFolderWatching, @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "eu.fmasi.parley.library-watch", qos: .utility)
     private let onChange: @Sendable (LibraryReconcile.Scope) -> Void
+    /// The stream is live, or could not start: the full reconcile the keeper left to the watcher.
+    private let onLive: @Sendable () -> Void
     // Confined to `queue`.
     private var stream: FSEventStreamRef?
     /// The root as the app knows it and as it is on disk: FSEvents reports the real path.
     private var roots: [String] = []
 
-    init(onChange: @escaping @Sendable (LibraryReconcile.Scope) -> Void) {
+    init(onChange: @escaping @Sendable (LibraryReconcile.Scope) -> Void, onLive: @escaping @Sendable () -> Void) {
         self.onChange = onChange
+        self.onLive = onLive
     }
 
     func watch(_ root: URL?) {
@@ -54,6 +57,7 @@ final class LibraryFolderWatcher: LibraryFolderWatching, @unchecked Sendable {
         guard let created = FSEventStreamCreate(kCFAllocatorDefault, Self.callback, &context, [watched] as CFArray,
                                                 FSEventStreamEventId(kFSEventStreamEventIdSinceNow), Self.latencySeconds, flags) else {
             Self.log.error("Library watcher: FSEvents refused a stream on the recordings folder; changes made outside Parley wait for the next launch, mount or wake")
+            onLive()  // the reconcile the return to idle left to the watcher runs all the same
             return
         }
         FSEventStreamSetDispatchQueue(created, queue)
@@ -61,13 +65,15 @@ final class LibraryFolderWatcher: LibraryFolderWatching, @unchecked Sendable {
             FSEventStreamInvalidate(created)
             FSEventStreamRelease(created)
             Self.log.error("Library watcher: the FSEvents stream did not start; changes made outside Parley wait for the next launch, mount or wake")
+            onLive()
             return
         }
         stream = created
         Self.log.info("Library watcher: watching the recordings folder \(path, privacy: .sensitive)")
         // The stream reports only what happens from now: whatever changed between the last listing and now (a pass may have
-        // listed a day folder just before the stream went live) is found by one full reconcile (#152 PR 5 review).
-        onChange(.all)
+        // listed a day folder just before the stream went live) is found by one full reconcile (#152 PR 5 review) — the
+        // return to idle's: the coordinator holds its passes until now, so the library is read once, not twice.
+        onLive()
     }
 
     private func stop() {

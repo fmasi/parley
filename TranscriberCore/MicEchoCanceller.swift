@@ -253,6 +253,7 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
     /// done with it: what is on disk at once is what bounds a long re-detect's scratch space.
     public func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL, stop: MicEchoCancelStop,
                            inputsRead: () -> Void) throws -> MicEchoCancelRecord {
+        ScratchLease.hold()   // its three scratch WAVs (and `outputURL`) may be in the temp folder
         try stop.check()
         let rate = LocalVQEEchoCanceller.sampleRate
         let block = Self.blockSeconds * rate

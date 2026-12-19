@@ -33,7 +33,7 @@ public final class AppState {
                 Logger.state.info("State: \(String(describing: oldValue), privacy: .public) -> \(String(describing: self.phase), privacy: .public)")
             }
             // Alarms scoped to the recording go with it; machine-level and unacknowledged ones stay.
-            if !isRecording { alarms.recordingEnded() }
+            if !isRecording { changeAlarms { $0.recordingEnded() } }
         }
     }
     public var lastTranscriptPath: String?
@@ -49,8 +49,28 @@ public final class AppState {
     /// Sticky alarms (§6). Helper-owned kinds mirror the helper's snapshot; app-owned kinds are
     /// raised here. Nothing benign can overwrite them; `interruptionWarning` stays the transient slot.
     /// A single past-tense banner is exactly how #220 went unnoticed for 51 minutes.
-    public private(set) var alarms = CaptureAlarmRegistry()
+    ///
+    /// Observed by what it shows only (`CaptureAlarmRegistry.shown`): the 5 s status poll applies a snapshot and clears
+    /// `helperUnresponsive` every time, and a write that changed nothing a reader sees would re-evaluate the menu bar
+    /// scene and every view that reads the alarms. The registry's bookkeeping (sequence, episodes) still changes.
+    public var alarms: CaptureAlarmRegistry {
+        access(keyPath: \.alarms)
+        return alarmRegistry
+    }
+    @ObservationIgnored private var alarmRegistry = CaptureAlarmRegistry()
     public var activeAlarms: [AlarmKind: ActiveAlarm] { alarms.alarms }
+
+    /// Every change to the alarms goes through here: observers hear of it only when what the registry shows changed.
+    private func changeAlarms<Result>(_ change: (inout CaptureAlarmRegistry) -> Result) -> Result {
+        var registry = alarmRegistry
+        let result = change(&registry)
+        if registry.shown != alarmRegistry.shown {
+            withMutation(keyPath: \.alarms) { alarmRegistry = registry }
+        } else {
+            alarmRegistry = registry
+        }
+        return result
+    }
 
     public var errorMessage: String? {
         didSet {
@@ -85,34 +105,34 @@ public final class AppState {
     /// nothing, the unknown-kind alarm included.
     @discardableResult
     public func applyHelperSnapshot(_ snapshot: CaptureStatusSnapshot) -> Bool {
-        guard alarms.apply(snapshot) else { return false }
+        guard changeAlarms({ $0.apply(snapshot) }) else { return false }
         if snapshot.unknownAlarmKinds.isEmpty {
-            _ = alarms.clear(.unknownHelperAlarm)
+            _ = changeAlarms { $0.clear(.unknownHelperAlarm) }
         } else {
-            alarms.raise(.unknownHelperAlarm, message: "The capture helper reported a problem this version of Parley can’t show (\(snapshot.unknownAlarmKinds.joined(separator: ", "))). Update Parley.", now: Date())
+            changeAlarms { $0.raise(.unknownHelperAlarm, message: "The capture helper reported a problem this version of Parley can’t show (\(snapshot.unknownAlarmKinds.joined(separator: ", "))). Update Parley.", now: Date()) }
         }
         return true
     }
     @discardableResult
-    public func raiseAppAlarm(_ kind: AlarmKind, message: String, now: Date = Date()) -> Bool { alarms.raise(kind, message: message, now: now) }
+    public func raiseAppAlarm(_ kind: AlarmKind, message: String, now: Date = Date()) -> Bool { changeAlarms { $0.raise(kind, message: message, now: now) } }
     /// A pass's row, part by part (L review 271): see `CaptureAlarmRegistry.raise(_:parts:now:)`.
     @discardableResult
-    public func raiseAppAlarm(_ kind: AlarmKind, parts: [String], now: Date = Date()) -> Bool { alarms.raise(kind, parts: parts, now: now) }
+    public func raiseAppAlarm(_ kind: AlarmKind, parts: [String], now: Date = Date()) -> Bool { changeAlarms { $0.raise(kind, parts: parts, now: now) } }
     /// A per-session row's message revised (L review 255): see `CaptureAlarmRegistry.revise`.
     @discardableResult
     public func reviseAppAlarm(_ kind: AlarmKind, replacing old: String, with new: String, now: Date = Date()) -> Bool {
-        alarms.revise(kind, replacing: old, with: new, now: now)
+        changeAlarms { $0.revise(kind, replacing: old, with: new, now: now) }
     }
-    public func clearAppAlarm(_ kind: AlarmKind) { _ = alarms.clear(kind) }
+    public func clearAppAlarm(_ kind: AlarmKind) { _ = changeAlarms { $0.clear(kind) } }
     /// Only past events (`isAcknowledgeable`) can be dismissed; a live condition clears only when it ends. Through
     /// the registry's `acknowledge` (L review 91): a helper-owned one stays dismissed across that helper's next
     /// snapshots of the same episode.
-    public func acknowledge(_ kind: AlarmKind) { alarms.acknowledge(kind) }
-    public func markNotified(_ kind: AlarmKind, now: Date = Date()) { alarms.markNotified(kind, now: now) }
+    public func acknowledge(_ kind: AlarmKind) { changeAlarms { $0.acknowledge(kind) } }
+    public func markNotified(_ kind: AlarmKind, now: Date = Date()) { changeAlarms { $0.markNotified(kind, now: now) } }
     /// The helper's evidence (§6.2): each clears only the stale kinds it disproves on that track.
-    public func noteFirstFrames(track: CaptureTrack, helperSessionId: String) { alarms.noteFirstFrames(track: track, helperSessionId: helperSessionId) }
-    public func noteRealAudio(track: CaptureTrack, helperSessionId: String) { alarms.noteRealAudio(track: track, helperSessionId: helperSessionId) }
-    public func noteWriteSucceeded(helperSessionId: String) { alarms.noteWriteSucceeded(helperSessionId: helperSessionId) }
+    public func noteFirstFrames(track: CaptureTrack, helperSessionId: String) { changeAlarms { $0.noteFirstFrames(track: track, helperSessionId: helperSessionId) } }
+    public func noteRealAudio(track: CaptureTrack, helperSessionId: String) { changeAlarms { $0.noteRealAudio(track: track, helperSessionId: helperSessionId) } }
+    public func noteWriteSucceeded(helperSessionId: String) { changeAlarms { $0.noteWriteSucceeded(helperSessionId: helperSessionId) } }
 
     /// The other side is not being captured, for whatever reason the helper reported.
     public var remoteAudioNotCaptured: Bool { alarms.alarms.keys.contains { $0.track == .system } }
@@ -123,7 +143,12 @@ public final class AppState {
     /// the user dismissed one (PR #222 review).
     public var hasMenuAlerts: Bool {
         criticalError != nil || interruptionWarning != nil || truncatedErrorMessage != nil || !alarms.isEmpty
+            || recordingsFolderSyncWarning != nil
     }
+
+    /// The recordings folder is one a cloud service syncs, so the meetings in it leave the Mac (`RecordingsFolderSync`):
+    /// set at launch and after a folder change, cleared when the folder is changed or kept on purpose. Shown in the menu.
+    public var recordingsFolderSyncWarning: RecordingsFolderSync.Warning?
 
     public var isIdle: Bool {
         if case .idle = phase { return true }

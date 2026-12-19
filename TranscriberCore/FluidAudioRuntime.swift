@@ -37,6 +37,40 @@ public enum FluidAudioRuntime {
         configure()
         return try await downloads.allowing(body)
     }
+
+    /// How long a model load waits for a download in progress, on awake time.
+    static let loadWaitBound: Duration = .seconds(600)
+
+    /// Before a model is loaded: offline, never inside a download scope. While a scope is open FluidAudio is online
+    /// process-wide, so a load at that moment could re-fetch a model it finds stale (#351). The models are released
+    /// whenever the pipeline goes idle (`ModelResidency`), so loads are frequent: one that meets a download (Settings
+    /// Save, a re-download's swap) waits for it to end, at most `bound`, and past it throws
+    /// `FluidAudioRuntimeError.downloadInProgress` — the chunk's `asr_failed` / `diarization_failed`, its audio kept —
+    /// rather than load with FluidAudio online.
+    static func prepareOfflineLoad(gate: ModelDownloadGate = downloads, bound: Duration = loadWaitBound,
+                                   poll: Duration = .milliseconds(250)) async throws {
+        if gate.isAllowing {
+            Logger.transcription.notice("Model load waits for the model download in progress (FluidAudio stays offline for loads)")
+            let clock = SuspendingClock()
+            let deadline = clock.now.advanced(by: bound)
+            while gate.isAllowing {
+                guard clock.now < deadline else {
+                    Logger.transcription.error("Model load refused: a model download is still in progress")
+                    throw FluidAudioRuntimeError.downloadInProgress
+                }
+                try await clock.sleep(for: poll)
+            }
+        }
+        if gate === downloads { configure() }
+    }
+}
+
+public enum FluidAudioRuntimeError: LocalizedError {
+    case downloadInProgress
+
+    public var errorDescription: String? {
+        "A speech model could not be loaded while a model download was in progress. Try again once the download in Settings has finished."
+    }
 }
 
 /// Counts the downloads in progress and keeps a process-wide offline switch in step: offline while
