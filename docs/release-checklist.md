@@ -87,6 +87,14 @@ no throwaway GitHub release needed.
   `generate_appcast` can keep producing delta patches. If it's empty on a fresh machine, releases
   still work (Sparkle serves the full zip); repopulate it by re-downloading prior releases' zips
   from their GitHub release pages to resume deltas.
+- The feed is **not signed** (no `SURequireSignedFeed`), and `release.sh` relies on that:
+  `fix_appcast_urls.py` rewrites `appcast.xml` after `generate_appcast` wrote it. The archives are
+  EdDSA-signed either way (`SUPublicEDKey`). Sparkle 2.11 recommends signed feeds for package (`.pkg`)
+  updates and JavaScript in release notes; Parley ships a zipped `.app` and neither, so it is not
+  required. If the feed is ever signed, the URL fix has to run BEFORE the signature (`sign_update` on
+  the final XML), or every client rejects the feed. Checked on Sparkle 2.11.0 (2026-12-19): with an
+  unsigned feed its `generate_appcast` writes the same appcast as 2.10.1's, signature included, and
+  `verify-ed-signature` accepts its signatures.
 - `CFBundleShortVersionString` comes from the tag (minus `v`); `CFBundleVersion` is the HEAD
   commit's committer timestamp (`git show -s --format=%ct HEAD`) — monotonic across branches, so a
   0.8.x hotfix never gets a lower build number than a 0.9.x release (#110).
