@@ -31,7 +31,7 @@ enum RecordingsFolderSyncCheck {
         }
         let warning = RecordingsFolderSync.warning(for: finding)
         appState.recordingsFolderSyncWarning = warning
-        Logger.files.notice("The recordings folder is synced by a cloud service (\(String(describing: finding.provider), privacy: .public)) — warning shown")
+        Logger.files.notice("The recordings folder is synced by \(finding.provider == .iCloudDrive ? "iCloud" : "another cloud service", privacy: .public) — warning shown")
         if announce {
             MenuView.postNotification(title: warning.title, body: "Open Parley’s menu to choose another folder.",
                                       interruptionLevel: .active, identifier: "recordings-folder-synced")
