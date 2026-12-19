@@ -173,9 +173,18 @@ import Testing
 /// The throttle that carries the policy out: slots per kind of work, the deferred set, and what it tells observers.
 @Suite struct ProcessingThrottleTests {
 
+    /// Bounded: a condition that never holds ends the test (`#require` throws), so a waiter the throttle never admits
+    /// fails it instead of hanging the suite.
     private func waitUntil(_ condition: @Sendable () -> Bool) async throws {
-        for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
-        #expect(condition(), "the condition never held")
+        for _ in 0..<5_000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(condition(), "the condition never held")
+    }
+
+    /// The slot a waiting acquire got, once the throttle has admitted it; bounded like `waitUntil`.
+    private func admitted(_ task: Task<ProcessingThrottle.Slot, Never>, by throttle: ProcessingThrottle,
+                          _ work: ProcessingWork = .recordingChunk) async throws -> ProcessingThrottle.Slot {
+        try await waitUntil { throttle.snapshot.waiting[work, default: 0] == 0 }
+        return await task.value
     }
 
     @Test func aCoolMacAdmitsEveryChunkAtOnce() async {
@@ -195,7 +204,7 @@ import Testing
         try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
         #expect(!admitted.value)
         first.release()
-        let slot = await second.value
+        let slot = try await self.admitted(second, by: throttle)
         #expect(admitted.value)
         #expect(throttle.snapshot.waiting[.recordingChunk, default: 0] == 0)
         slot.release()
@@ -208,7 +217,7 @@ import Testing
         let second = Task { await throttle.acquire(.recordingChunk) }
         try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
         throttle.update(.normal)
-        let slot = await second.value
+        let slot = try await admitted(second, by: throttle)
         #expect(throttle.snapshot.running[.recordingChunk] == 2)
         first.release(); slot.release()
     }
@@ -225,7 +234,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(20))
         #expect(throttle.snapshot.waiting[.recordingChunk] == 1, "one still runs: the limit is one")
         second.release()
-        let slot = await third.value
+        let slot = try await admitted(third, by: throttle)
         slot.release()
         #expect(throttle.snapshot.running[.recordingChunk, default: 0] == 0)
     }
@@ -241,15 +250,22 @@ import Testing
     }
 
     @Test func aSlotIsReleasedOnce() async throws {
-        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
-        let first = await throttle.acquire(.recordingChunk)
-        first.release(); first.release()
-        #expect(throttle.snapshot.running[.recordingChunk, default: 0] == 0)
+        // Two chunks side by side on a cool Mac. The first is released twice, then dropped (its deinit releases
+        // again): the second still holds its slot, so once the Mac is hot a third waits for it.
+        let throttle = ProcessingThrottle(conditions: .normal)
+        var first: ProcessingThrottle.Slot? = await throttle.acquire(.recordingChunk)
         let second = await throttle.acquire(.recordingChunk)
-        let third = Task { await throttle.acquire(.recordingChunk) }
+        first?.release(); first?.release()
+        first = nil
+        #expect(throttle.snapshot.running[.recordingChunk, default: 0] == 1)
+        throttle.update(DeviceConditions(thermal: .serious))
+        let admitted = ThrottleTestFlag()
+        let third = Task { let slot = await throttle.acquire(.recordingChunk); admitted.set(); return slot }
         try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
+        #expect(!admitted.value)
         second.release()
-        (await third.value).release()
+        try await self.admitted(third, by: throttle).release()
+        #expect(throttle.snapshot.running[.recordingChunk, default: 0] == 0)
     }
 
     @Test func thePlanReadsTheCurrentConditions() {
@@ -286,7 +302,7 @@ import Testing
         let second = Task { await throttle.acquire(.recordingChunk) }
         try await waitUntil { heard.value.contains(1) }
         first.release()
-        (await second.value).release()
+        try await admitted(second, by: throttle).release()
         try await waitUntil { heard.value.last == 0 }
     }
 

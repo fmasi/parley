@@ -27,9 +27,16 @@ struct ThermalChunkProcessingTests {
                                     startTime: Date(timeIntervalSince1970: Double(index) * 600))
     }
 
+    /// Bounded `gates.arrival`: a chunk the throttle never admits fails the test instead of hanging the suite.
+    private func arrived(_ name: String, at gates: Gates) async throws {
+        let reached = ThermalArrivalFlag()
+        Task { await gates.arrival(name); reached.set() }
+        try await waitUntil { reached.value }
+    }
+
     private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
-        for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
-        #expect(condition(), "the condition never held")
+        for _ in 0..<5_000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(condition(), "the condition never held")
     }
 
     /// Hot: the second chunk waits for the first, is announced as waiting, counts in the Stop's bound while it waits, and
@@ -49,7 +56,7 @@ struct ThermalChunkProcessingTests {
         #expect(processor.unfinishedCount == 2)
         #expect(processor.oldestUnfinishedStart == Date(timeIntervalSince1970: 0))
 
-        await gates.arrival("meeting-0")
+        try await arrived("meeting-0", at: gates)
         try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
         #expect(throttle.snapshot.running[.recordingChunk] == 1, "one chunk at a time")
         #expect(ProcessingNotice.menuLine(throttle.snapshot) != nil, "a waiting chunk is said in the menu")
@@ -57,7 +64,7 @@ struct ThermalChunkProcessingTests {
         #expect(processor.unfinishedCount == 2)
 
         await gates.open("meeting-0")
-        await gates.arrival("meeting-1")
+        try await arrived("meeting-1", at: gates)
         await gates.open("meeting-1")
         await processor.awaitAllProcessed()
         let chunks = await processor.getSessionState().chunks
@@ -78,8 +85,8 @@ struct ThermalChunkProcessingTests {
         let processor = processor(dir: dir, engine: GatedEngine(gates: gates), throttle: throttle)
         processor.processChunk(chunk(0, in: dir))
         processor.processChunk(chunk(1, in: dir))
-        await gates.arrival("meeting-0")
-        await gates.arrival("meeting-1")   // would never arrive if chunk 1 waited for chunk 0
+        try await arrived("meeting-0", at: gates)
+        try await arrived("meeting-1", at: gates)   // would never arrive if chunk 1 waited for chunk 0
         #expect(throttle.snapshot.running[.recordingChunk] == 2)
         await gates.open("meeting-0")
         await gates.open("meeting-1")
@@ -97,10 +104,10 @@ struct ThermalChunkProcessingTests {
         let processor = processor(dir: dir, engine: GatedEngine(gates: gates), throttle: throttle)
         processor.processChunk(chunk(0, in: dir))
         processor.processChunk(chunk(1, in: dir))
-        await gates.arrival("meeting-0")
+        try await arrived("meeting-0", at: gates)
         try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
         throttle.update(.normal)
-        await gates.arrival("meeting-1")   // chunk 0 still in recognition
+        try await arrived("meeting-1", at: gates)   // chunk 0 still in recognition
         await gates.open("meeting-0")
         await gates.open("meeting-1")
         await processor.awaitAllProcessed()
@@ -117,12 +124,20 @@ struct ThermalChunkProcessingTests {
         let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
         let processor = processor(dir: dir, engine: GatedEngine(gates: gates), throttle: throttle)
         processor.processChunk(chunk(0, in: dir))
-        await gates.arrival("meeting-0")
+        try await arrived("meeting-0", at: gates)
         let last = Task { @MainActor in await processor.processLastChunk(chunk(1, in: dir)) }
         try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
         await gates.open("meeting-0")
         await gates.open("meeting-1")
+        try await waitUntil { throttle.snapshot.waiting[.recordingChunk, default: 0] == 0 }
         await last.value
         #expect(await processor.getSessionState().chunks.map(\.index).contains(1))
     }
+}
+
+private final class ThermalArrivalFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+    var value: Bool { lock.withLock { raised } }
+    func set() { lock.withLock { raised = true } }
 }
