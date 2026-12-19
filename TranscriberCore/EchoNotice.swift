@@ -245,6 +245,15 @@ public enum EchoNotice {
         return parts.joined(separator: " · ")
     }
 
+    /// Under a channel's re-detect row, after a re-detect of an echo-cancelled mic whose echo cancellation failed on some
+    /// of its audio (#342): there the raw mic was diarized, the other side's voice in it. nil when it ran on all of it.
+    public static func redetectEchoCancelFallback(_ outcome: TranscriptRediarizer.Outcome) -> String? {
+        let n = outcome.echoCancelFallbacks
+        guard n > 0 else { return nil }
+        return "Echo cancellation failed on \(n == 1 ? "1 audio file, so its" : "\(n) audio files, so their") raw microphone "
+            + "audio was used: the other side's voice may show up on this side. Re-detect to try again."
+    }
+
     /// The completion notification's title, after "Transcription Complete — ", when the recording
     /// has an echo voice and nothing that is a problem.
     public static let completionTitle = "echo marked"

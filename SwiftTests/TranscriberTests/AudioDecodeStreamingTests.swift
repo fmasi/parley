@@ -166,12 +166,20 @@ enum WholeFileDecode {
         #expect(samples.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) } == base)
     }
 
-    /// On its own, `mono16kHzFloat` sizes its result from the file's stated length once: no doubling grow at the end.
-    @Test func aWholeDecodeIsSizedOnce() async throws {
+    /// A WAV cut short after it was opened reads short of the length it stated: refused, nothing appended —
+    /// re-detect would otherwise land every later chunk early on the timeline. (`AVAudioFile` says so itself here,
+    /// `eofErr`; a PCM read that ends early without a word is refused by the length check, `aKnownLengthReadShortIsRefused`.)
+    @Test func aPCMFileCutShortUnderTheReaderIsRefused() async throws {
         let dir = try Self.scratch(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = try await Self.make(.wav44_1kInt16, in: dir)
-        let samples = try AudioDecode.mono16kHzFloat(contentsOf: url)
-        #expect(samples.capacity < samples.count + samples.count / 8, "capacity \(samples.capacity) for \(samples.count)")
+        let url = try await Self.make(.wav48kInt16, in: dir)
+        let reader = try Mono16kReader(url: url)
+        let size = try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(size / 2))
+        try handle.close()
+        var samples: [Float] = [4, 2]
+        #expect(throws: (any Error).self) { try AudioDecode.append(from: reader, to: &samples) }
+        #expect(samples == [4, 2])
     }
 
     @Test func anEmptyFileAppendsNothing() throws {
@@ -229,5 +237,54 @@ struct AudioDecodeAppendBlocksTests {
         }
         #expect(samples == [9, 8])
         #expect(samples.capacity == capacity, "the buffer keeps its size: it is the channel's")
+    }
+
+    /// A cancel of the calling task stops the append at its next block (a recording's start cancels a re-detect: a
+    /// 2-hour file must not be read out first), with nothing of it left in the buffer and never as another error.
+    @Test func aCancelOfTheTaskStopsItAtTheNextBlock() async throws {
+        let (calls, samples, cancelled) = await Task { () -> (Int, [Float], Bool) in
+            var calls = 0
+            var samples: [Float] = [7]
+            do {
+                try AudioDecode.append(blocks: {
+                    calls += 1
+                    if calls == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                    return calls <= 50 ? [1, 2] : []
+                }, to: &samples)
+                return (calls, samples, false)
+            } catch is CancellationError {
+                return (calls, samples, true)
+            } catch {
+                return (calls, samples, false)
+            }
+        }.value
+        #expect(cancelled, "a cancel is a CancellationError")
+        #expect(calls == 2, "no block is read after the cancel")
+        #expect(samples == [7])
+    }
+
+    /// A file whose length is known (PCM) and reads short of it is refused, nothing appended: the chunks after it
+    /// would land early on the timeline. A resampler's rounding is allowed; an estimated length (AAC) is not held to.
+    @Test func aKnownLengthReadShortIsRefused() throws {
+        func run(_ count: Int, expected: Int, estimate: Bool) throws -> [Float] {
+            var given = false
+            var samples: [Float] = [3]
+            try AudioDecode.append(blocks: {
+                defer { given = true }
+                return given ? [] : [Float](repeating: 1, count: count)
+            }, to: &samples, expected: expected, lengthIsEstimate: estimate)
+            return samples
+        }
+        var samples: [Float] = [3]
+        do {
+            samples = try run(10_000, expected: 16_000, estimate: false)
+            Issue.record("a short read was kept")
+        } catch AudioDecode.DecodeError.shortRead(let read, let expected) {
+            #expect(read == 10_000 && expected == 16_000)
+        }
+        #expect(samples == [3])
+        let tolerance = LocalVQEMicEchoCanceller.lengthToleranceFrames
+        #expect(try run(16_000 - tolerance, expected: 16_000, estimate: false).count == 1 + 16_000 - tolerance)
+        #expect(try run(10_000, expected: 16_000, estimate: true).count == 10_001)
     }
 }

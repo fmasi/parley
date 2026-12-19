@@ -247,6 +247,10 @@ public enum TranscriptRediarizer {
         /// Speaker memory (#68): how many fresh voice prints the re-detected channel gave; nil when
         /// speaker memory was not asked for, or off.
         public var printsMade: Int?
+        /// The mic channel of an echo-cancelled recording (#342): the audio files whose echo cancellation failed this
+        /// time, so their raw mic was diarized. Recorded in the transcript (`echo_cancel_failed`, and
+        /// `mic_echo_cancel.redetect`) and said in the dialog; no voice print is made from such a decode. 0 otherwise.
+        public var echoCancelFallbacks = 0
     }
 
     /// What a re-detect does for speaker memory (#68): the channel's old prints are dropped from the
@@ -309,6 +313,9 @@ public enum TranscriptRediarizer {
         /// negative, or beyond its audio plus its gaps) — the timing WAS recorded, but looks
         /// inconsistent.
         case chunkTimingImplausible
+        /// The disk the working files go on (the temporary folder's) has less free space than one audio file's
+        /// decode needs at once (`scratchBytesNeeded`): refused before it is written, never a full disk part-way.
+        case notEnoughScratchSpace(neededBytes: Int, freeBytes: Int)
 
         public var errorDescription: String? {
             switch self {
@@ -318,6 +325,9 @@ public enum TranscriptRediarizer {
                 return "The length of chunk \(chunk) of \(total) is unknown — re-detect cannot rebuild the timeline without it."
             case .chunkTimingImplausible:
                 return "The recording's chunk timing looks corrupted, so re-detect can't place the audio safely."
+            case .notEnoughScratchSpace(let needed, let free):
+                return "Re-detect needs about \(Self.size(needed)) of free disk space for its working files, and only "
+                    + "\(Self.size(free)) is free. Free up some space and try again."
             case .timelineUnknown:
                 return "This recording has capture gaps and its chunk timing was not recorded — re-detect cannot rebuild the timeline."
             case .unreadableTranscript: return "Could not read the transcript."
@@ -325,6 +335,13 @@ public enum TranscriptRediarizer {
             case .invalidSpeakerCount(let n): return "\(n) is not a valid number of speakers."
             case .producedNoLabels(let c): return "Re-detection found no speech on the \(c) channel; the transcript is unchanged."
             }
+        }
+
+        /// "2.3 GB", "640 MB": decimal units, as Finder shows free space.
+        static func size(_ bytes: Int) -> String {
+            bytes >= 1_000_000_000
+                ? String(format: "%.1f GB", Double(bytes) / 1e9)
+                : "\(max(0, bytes) / 1_000_000) MB"
         }
     }
 
@@ -376,6 +393,7 @@ public enum TranscriptRediarizer {
         diarizer: any DiarizationProvider,
         speakerAnalysis: SpeakerAnalysisCache? = nil,
         scratchDirectory: URL = FileManager.default.temporaryDirectory,
+        freeScratchBytes: @escaping @Sendable (URL) -> Int? = { DiskSpaceCheck.freeBytes(at: $0) },
         echoCanceller: (any MicEchoCancelling)? = LocalVQEMicEchoCanceller.bundled(),
         echoTemporalThreshold: Double? = nil,
         echoTextThreshold: Double? = nil,
@@ -385,7 +403,7 @@ public enum TranscriptRediarizer {
     ) async throws -> Outcome {
         try await rediarize(transcript: url, source: source, speakerCount: speakerCount, diarizer: diarizer,
                             speakerAnalysis: speakerAnalysis, speakerPrints: speakerPrints,
-                            scratchDirectory: scratchDirectory, echoCanceller: echoCanceller,
+                            scratchDirectory: scratchDirectory, freeScratchBytes: freeScratchBytes, echoCanceller: echoCanceller,
                             echoTemporalThreshold: echoTemporalThreshold, echoTextThreshold: echoTextThreshold,
                             echoLocalLeadMarginSeconds: echoLocalLeadMarginSeconds,
                             onProgress: onProgress, rawLabeling: label)
@@ -406,6 +424,7 @@ public enum TranscriptRediarizer {
         speakerAnalysis: SpeakerAnalysisCache? = nil,
         speakerPrints: SpeakerPrints? = nil,
         scratchDirectory: URL = FileManager.default.temporaryDirectory,
+        freeScratchBytes: @escaping @Sendable (URL) -> Int? = { DiskSpaceCheck.freeBytes(at: $0) },
         echoCanceller: (any MicEchoCancelling)? = nil,
         echoTemporalThreshold: Double? = nil,
         echoTextThreshold: Double? = nil,
@@ -449,12 +468,11 @@ public enum TranscriptRediarizer {
         //
         // `.legacyDualStream` is a single file with nothing to concatenate, so there is no
         // decode-reuse to be had there: our own `AudioDecode` pass would just add a full extra
-        // in-memory copy (~3x the file's decoded size, once for the native-rate read and again
-        // for the resample) on top of what the diarizer already holds internally. Handing it the
-        // path instead lets it stream the file with FluidAudio's own decoder, matching the
-        // pre-#204 memory profile for this case — and, as a side effect, keeps the `AudioDecode`
-        // reimplementation (see its doc comment) out of the picture entirely for single-file
-        // recordings, which is most of them.
+        // in-memory copy of the channel at 16 kHz on top of what the diarizer already holds
+        // internally. Handing it the path instead lets it decode the file with FluidAudio's own
+        // decoder, matching the pre-#204 memory profile for this case — and, as a side effect, keeps
+        // the `AudioDecode` reimplementation (see its doc comment) out of the picture entirely for
+        // two-file recordings.
         let wasCancelled = source == "local" && micWasEchoCancelled(metadata)
         if wasCancelled && echoCanceller == nil {
             Logger.transcription.error("Re-detect: this transcript's mic was echo-cancelled, but this build has no canceller — diarizing the raw mic")
@@ -481,7 +499,8 @@ public enum TranscriptRediarizer {
         // Chunks whose echo cancellation failed this time and fell back to the raw mic (#341 review):
         // the analysis of such a decode is not the one a working canceller gives, so it is used for
         // this re-detect and not kept — a transient failure must not stick for the dialog's lifetime.
-        var echoCancelFallbacks = 0
+        // Nor silent: the transcript, the outcome and the dialog say so, and no voice print is made from it.
+        var echoCancel = EchoCancelTally()
         if let analysis {
             // The files first, as a decode would (#29): the key saw them, but say what a re-detect says.
             try audioPrecheck(layout: layout, source: source, fileExists: { FileManager.default.fileExists(atPath: $0) })
@@ -494,7 +513,8 @@ public enum TranscriptRediarizer {
             decoded = try await decodeChannelAudio(
                 layout: layout, source: source, chunkDurations: chunkDurations, chunkOffsets: chunkOffsets,
                 hasCaptureGaps: hasCaptureGaps, gapSeconds: gapSeconds, scratchDirectory: scratchDirectory,
-                echoCanceller: wasCancelled ? echoCanceller : nil, echoCancelFallbacks: &echoCancelFallbacks,
+                freeScratchBytes: freeScratchBytes,
+                echoCanceller: wasCancelled ? echoCanceller : nil, echoCancel: &echoCancel,
                 onProgress: onProgress)
         }
 
@@ -520,11 +540,11 @@ public enum TranscriptRediarizer {
                         })
                     // Kept only for a re-detect still wanted: never on FluidAudio's own cancellation order.
                     try Task.checkCancellation()
-                    if echoCancelFallbacks == 0 {
+                    if echoCancel.fellBack == 0 {
                         await reuse.cache.store(prepared, for: reuse.key)
                     } else {
                         Logger.transcription.info(
-                            "Re-detect: speaker analysis not kept — echo cancellation fell back to the raw mic on \(echoCancelFallbacks, privacy: .public) chunk(s)")
+                            "Re-detect: speaker analysis not kept — echo cancellation fell back to the raw mic on \(echoCancel.fellBack, privacy: .public) chunk(s)")
                     }
                     analysis = prepared
                 }
@@ -759,6 +779,9 @@ public enum TranscriptRediarizer {
                 !(stale.contains($0["code"] as? String ?? "") && $0["track"] as? String == source)
             } + (echo?.result.issues ?? []).map { $0.metadataDictionary(chunk: nil) }
         }
+        // The echo cancellation this re-detect ran again (#342) is recorded beside the pipeline's own, so a fallback
+        // to the raw mic is never silent. Only after a decode: a kept analysis came from one with no fallback.
+        if echoCancel.attempted > 0 { metadata = Self.recordingRedetectEchoCancel(echoCancel, in: metadata) }
         json["metadata"] = metadata
 
         // Speaker memory (#68): this channel's rows are new, so its prints are too — made now, from the
@@ -771,7 +794,12 @@ public enum TranscriptRediarizer {
         var newRef: UUID?
         if let speakerPrints {
             let extraction: SpeakerPrintExtractor.Extraction?
-            if case .samples(let samples)? = decoded {
+            if echoCancel.fellBack > 0 {
+                // Part of this mic was diarized raw, the other side's voice in it: no voice of this side is learned from it.
+                Logger.transcription.info(
+                    "Re-detect: no voice prints made — echo cancellation fell back to the raw mic on \(echoCancel.fellBack, privacy: .public) audio file(s)")
+                extraction = nil
+            } else if case .samples(let samples)? = decoded {
                 extraction = await SpeakerPrintExtractor.extract(json: json, track: source, mode: .on, embedder: speakerPrints.embedder, timeline: samples)
             } else if let samples = analysis?.samples {
                 extraction = await SpeakerPrintExtractor.extract(json: json, track: source, mode: .on, embedder: speakerPrints.embedder, timeline: samples)
@@ -839,6 +867,7 @@ public enum TranscriptRediarizer {
         var outcome = Outcome(speakerCount: found, segmentsRelabeled: visible.count,
                               echoClusters: echo?.echoLabels.count ?? 0, echoFlagged: echo?.result.flaggedCount ?? 0,
                               labelOverlap: overlap)
+        outcome.echoCancelFallbacks = echoCancel.fellBack
         if let speakerPrints {
             outcome.printsMade = freshPrints.count
             // The transcript is written: the fresh prints are filed under its labels, unless the old
@@ -852,8 +881,76 @@ public enum TranscriptRediarizer {
             }
         }
         Logger.transcription.info(
-            "Re-diarized \(source, privacy: .public) at \(speakerCount, privacy: .public) speakers: \(found, privacy: .public) label(s) across \(outcome.segmentsRelabeled, privacy: .public) segments, \(outcome.echoClusters, privacy: .public) echo cluster(s), \(outcome.echoFlagged, privacy: .public) segment(s) flagged as echo")
+            "Re-diarized \(source, privacy: .public) at \(speakerCount, privacy: .public) speakers: \(found, privacy: .public) label(s) across \(outcome.segmentsRelabeled, privacy: .public) segments, \(outcome.echoClusters, privacy: .public) echo cluster(s), \(outcome.echoFlagged, privacy: .public) segment(s) flagged as echo, echo cancellation fell back on \(outcome.echoCancelFallbacks, privacy: .public) of \(echoCancel.attempted, privacy: .public) audio file(s)")
         return outcome
+    }
+
+    // MARK: - Echo cancellation run again (#342)
+
+    /// What a decode's echo cancellation did, audio file by audio file.
+    struct EchoCancelTally: Equatable {
+        /// The audio files the canceller ran on.
+        var attempted = 0
+        /// Those whose cancellation failed: their raw mic was diarized.
+        var fellBack = 0
+        /// Why the first of them failed (`ChunkProcessor.echoCancelFailureDetail`: an error's case, never a name or path).
+        var firstFailure: String?
+    }
+
+    /// Key inside `metadata.mic_echo_cancel`: what the latest re-detect of the mic channel did when it cancelled the echo
+    /// again — `files` (the audio files it ran on) and `files_failed` (those whose raw mic it diarized instead).
+    static let redetectEchoCancelKey = "redetect"
+    /// The `stage` of a processing issue a re-detect wrote, which tells it from the pipeline's issues of the same code.
+    static let redetectIssueStage = "redetect"
+
+    /// `metadata` with this re-detect's echo cancellation recorded: `mic_echo_cancel.redetect`, and an `echo_cancel_failed`
+    /// issue (track `local`, no chunk: the unit is an audio file, not a pipeline chunk) when any file fell back. An earlier
+    /// re-detect's issue is replaced, never added to: it said what that decode did. The pipeline's own figures stay.
+    static func recordingRedetectEchoCancel(_ tally: EchoCancelTally, in metadata: [String: Any]) -> [String: Any] {
+        var out = metadata
+        var record = out["mic_echo_cancel"] as? [String: Any] ?? [:]
+        record[redetectEchoCancelKey] = ["files": tally.attempted, "files_failed": tally.fellBack]
+        out["mic_echo_cancel"] = record
+        let earlier = out["processing_issues"] as? [[String: Any]]
+        var issues = (earlier ?? []).filter {
+            !($0["code"] as? String == ChunkIssue.Code.echoCancelFailed.rawValue && $0["stage"] as? String == redetectIssueStage)
+        }
+        if tally.fellBack > 0 {
+            var issue = ChunkIssue(
+                code: .echoCancelFailed, track: "local", count: tally.fellBack,
+                detail: "re-detect diarized the raw mic of \(tally.fellBack) of \(tally.attempted) audio file(s): \(tally.firstFailure ?? "no reason given")"
+            ).metadataDictionary(chunk: nil)
+            issue["stage"] = redetectIssueStage
+            issues.append(issue)
+        }
+        if earlier != nil || !issues.isEmpty { out["processing_issues"] = issues }
+        return out
+    }
+
+    /// The scratch disk one audio file's decode holds at once, in bytes, with `DiskSpaceCheck.headroomBytes` on top: the
+    /// side it splits (16-bit at the archive's rate); with echo cancellation the far end's split too, and the canceller's
+    /// 16 kHz float copies — at most both splits and two copies (the end of its first pass; it deletes what it is done
+    /// with as it goes, and re-detect the far end's split then), or one split and three copies after.
+    static func scratchBytesNeeded(seconds: Double, archiveRate: Double = 48_000, cancelling: Bool) -> Int {
+        let split = max(0, seconds) * archiveRate * 2
+        let copy = max(0, seconds) * AudioDecode.targetSampleRate * 4
+        let peak = cancelling ? max(2 * split + 2 * copy, split + 3 * copy) : split
+        return Int(peak.rounded(.up)) + DiskSpaceCheck.headroomBytes
+    }
+
+    /// The echo of `mic` cancelled into `output` off the cooperative pool. A cancel of the calling task reaches the
+    /// canceller between its blocks (`CancellationError`); the far end's split goes as soon as the canceller is done
+    /// reading it.
+    private static func cancelEcho(_ canceller: any MicEchoCancelling, mic: URL, reference: URL, output: URL) async throws {
+        let stop = MicEchoCancelStop()
+        _ = try await withTaskCancellationHandler {
+            try await ChunkProcessor.offThePool(qos: .userInitiated) {
+                try canceller.cancelEcho(micURL: mic, systemURL: reference, outputURL: output, stop: stop,
+                                         inputsRead: { try? FileManager.default.removeItem(at: reference) })
+            }
+        } onCancel: {
+            stop.stop()
+        }
     }
 
     // MARK: - Labelling and the echo check (#243)
@@ -1165,8 +1262,9 @@ public enum TranscriptRediarizer {
         hasCaptureGaps: Bool,
         gapSeconds: [Double],
         scratchDirectory: URL,
+        freeScratchBytes: @Sendable (URL) -> Int?,
         echoCanceller: (any MicEchoCancelling)? = nil,
-        echoCancelFallbacks: inout Int,
+        echoCancel: inout EchoCancelTally,
         onProgress: (@Sendable (Progress) -> Void)?
     ) async throws -> DecodedChannelAudio {
         let wantsLocal = source == "local"
@@ -1252,7 +1350,17 @@ public enum TranscriptRediarizer {
                 case .useDirectly:
                     try AudioDecode.appendMono16kHzFloat(contentsOf: chunk, to: &combined)
                 case .needsSplit:
+                    let cancelling = wantsLocal && echoCanceller != nil
+                    // Before anything is written: a disk that fills part-way would fail the split, or worse, the
+                    // canceller, whose failure falls back to the raw mic. Unknown free space or length never refuses.
+                    if let seconds = fileLengths[index] ?? (cachedDurations.indices.contains(index) && plausible(cachedDurations[index]) ? cachedDurations[index] : nil),
+                       let free = freeScratchBytes(scratchDirectory) {
+                        let needed = scratchBytesNeeded(seconds: seconds, cancelling: cancelling)
+                        if free < needed { throw RediarizeError.notEnoughScratchSpace(neededBytes: needed, freeBytes: free) }
+                    }
                     let channel: AudioSourceResolver.Channel = wantsLocal ? .local : .remote
+                    // A cancel stops the split at its next buffer (`splitChannel`), the canceller at its next block, the
+                    // append at its next block: a re-detect a recording's start cancels never runs a 2-hour file out.
                     let split = try await AudioSourceResolver.splitChannel(
                         stereoAac: chunk, outputDirectory: scratchDirectory, channel: channel)
                     defer { try? FileManager.default.removeItem(at: split) }
@@ -1264,18 +1372,28 @@ public enum TranscriptRediarizer {
                         let reference = try await AudioSourceResolver.splitChannel(
                             stereoAac: chunk, outputDirectory: scratchDirectory, channel: .remote)
                         defer { try? FileManager.default.removeItem(at: reference) }
-                        let cleaned = scratchDirectory.appendingPathComponent("parley-redetect-aec-\(UUID().uuidString).wav")
+                        // Named as the pipeline names a chunk's cleaned mic (`ChunkProcessor`), so whatever sweeps one finds both.
+                        let cleaned = scratchDirectory.appendingPathComponent("parley-mic-aec-\(UUID().uuidString).wav")
                         defer { try? FileManager.default.removeItem(at: cleaned) }
+                        echoCancel.attempted += 1
                         do {
-                            _ = try await ChunkProcessor.offThePool(qos: .userInitiated) {
-                                try echoCanceller.cancelEcho(micURL: split, systemURL: reference, outputURL: cleaned)
-                            }
+                            try await cancelEcho(echoCanceller, mic: split, reference: reference, output: cleaned)
+                            try? FileManager.default.removeItem(at: reference)
                             // All or nothing: a cleaned mic that cannot be read in full appends nothing.
                             try AudioDecode.appendMono16kHzFloat(contentsOf: cleaned, to: &combined)
+                        } catch let cancelled as CancellationError {
+                            // A cancel is the re-detect's end, never a fallback.
+                            throw cancelled
                         } catch {
-                            // As in the pipeline: a canceller that cannot run leaves the raw mic, never a failed re-detect.
-                            Logger.transcription.error("Re-detect: mic echo cancellation failed for chunk \(position + 1, privacy: .public), diarizing its raw mic: \(ChunkProcessor.echoCancelFailureDetail(error), privacy: .private)")
-                            echoCancelFallbacks += 1
+                            try Task.checkCancellation()
+                            // As in the pipeline: a canceller that cannot run leaves the raw mic, never a failed re-detect —
+                            // but recorded, counted in the outcome and said in the dialog (`EchoCancelTally`).
+                            let detail = ChunkProcessor.echoCancelFailureDetail(error)
+                            Logger.transcription.error("Re-detect: mic echo cancellation failed for chunk \(position + 1, privacy: .public), diarizing its raw mic: \(detail, privacy: .private)")
+                            echoCancel.fellBack += 1
+                            if echoCancel.firstFailure == nil { echoCancel.firstFailure = detail }
+                            try? FileManager.default.removeItem(at: reference)
+                            try? FileManager.default.removeItem(at: cleaned)
                             try AudioDecode.appendMono16kHzFloat(contentsOf: split, to: &combined)
                         }
                     } else {
@@ -1331,6 +1449,8 @@ enum AudioDecode {
         case formatCreationFailed
         case converterCreationFailed
         case conversionFailed(Error?)
+        /// A file of known length (PCM) read short of it: 16 kHz samples read and stated.
+        case shortRead(read: Int, expected: Int)
     }
 
     /// A one-shot latch for an `AVAudioConverterInputBlock`'s "have I already handed out the
@@ -1352,36 +1472,40 @@ enum AudioDecode {
     /// Samples read per block: about 4 s at 16 kHz.
     static let blockFrames = 1 << 16
 
-    static func mono16kHzFloat(contentsOf url: URL) throws -> [Float] {
-        let reader = try Mono16kReader(url: url)
-        var samples: [Float] = []
-        // Sized once from the file's stated length (a resampler's rounding to spare): growing into it would
-        // double the buffer near the end, briefly holding three times the result.
-        samples.reserveCapacity(reader.expectedFrames + 4096)
-        try append(blocks: { try reader.read(maxFrames: blockFrames) }, to: &samples)
-        return samples
-    }
-
-    /// Appends the file as 16 kHz mono to `samples`, a block at a time: what `mono16kHzFloat` returns, written
-    /// straight into the caller's buffer (re-detect's channel, sized for the whole recording). All or nothing:
-    /// a read that fails part-way leaves `samples` as it was. Returns the count appended.
+    /// Appends the file as 16 kHz mono to `samples`, a block at a time, straight into the caller's buffer (re-detect's
+    /// channel, sized for the whole recording). All or nothing: a read that fails part-way, a PCM file that reads short
+    /// of its stated length, or a cancel of the calling task leaves `samples` as it was. Returns the count appended.
     @discardableResult
     static func appendMono16kHzFloat(contentsOf url: URL, to samples: inout [Float]) throws -> Int {
-        let reader = try Mono16kReader(url: url)
-        return try append(blocks: { try reader.read(maxFrames: blockFrames) }, to: &samples)
+        try append(from: Mono16kReader(url: url), to: &samples)
     }
 
-    /// Appends each block `next` returns until an empty one. All or nothing: when `next` throws, what this call
-    /// appended is removed (the buffer keeps its capacity) and the error is thrown — a chunk half-appended would
-    /// shift every later chunk on re-detect's timeline.
+    /// What `appendMono16kHzFloat` appends, from a reader already open: the file's stated length held to.
     @discardableResult
-    static func append(blocks next: () throws -> [Float], to samples: inout [Float]) throws -> Int {
+    static func append(from reader: Mono16kReader, to samples: inout [Float]) throws -> Int {
+        try append(blocks: { try reader.read(maxFrames: blockFrames) }, to: &samples,
+                   expected: reader.expectedFrames, lengthIsEstimate: reader.lengthIsEstimate)
+    }
+
+    /// Appends each block `next` returns until an empty one, the calling task's cancellation looked at before each.
+    /// All or nothing: when `next` throws, the task is cancelled (`CancellationError`) or — the length known
+    /// (`lengthIsEstimate` false) — fewer than `expected` samples came, less a resampler's rounding
+    /// (`LocalVQEMicEchoCanceller.lengthToleranceFrames`), what this call appended is removed (the buffer keeps its
+    /// capacity) and it throws: a chunk half-appended, or short, would shift every later chunk on re-detect's timeline.
+    @discardableResult
+    static func append(blocks next: () throws -> [Float], to samples: inout [Float],
+                       expected: Int? = nil, lengthIsEstimate: Bool = true) throws -> Int {
         let start = samples.count
         do {
             while true {
+                try Task.checkCancellation()
                 let block = try next()
                 if block.isEmpty { break }
                 samples.append(contentsOf: block)
+            }
+            let read = samples.count - start
+            if let expected, !lengthIsEstimate, read < expected - LocalVQEMicEchoCanceller.lengthToleranceFrames {
+                throw DecodeError.shortRead(read: read, expected: expected)
             }
         } catch {
             samples.removeSubrange(start...)

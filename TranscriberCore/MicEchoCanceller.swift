@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 
 /// What mic echo cancellation did for one chunk, as the chunk's record keeps it (#342).
 public struct MicEchoCancelRecord: Codable, Equatable, Sendable {
@@ -150,6 +151,39 @@ public enum MicEchoCancelSetup: Sendable {
 /// reference. The copy is what ASR and diarization read; the raw mic stays the recording.
 public protocol MicEchoCancelling: Sendable {
     func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord
+    /// The same, for a caller that may stop it (re-detect): `stop` is looked at between blocks, and once it is set the
+    /// cancellation throws `CancellationError` — it runs on a queue of its own, where the caller's task cancellation
+    /// cannot be read. `inputsRead` is called once neither file is read any more (both closed), so a caller can delete them then.
+    func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL, stop: MicEchoCancelStop,
+                    inputsRead: () -> Void) throws -> MicEchoCancelRecord
+}
+
+extension MicEchoCancelling {
+    /// For a canceller that cannot stop part-way: `stop` is looked at before and after it runs, and `inputsRead` is
+    /// never called (the caller deletes its inputs once it returns).
+    public func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL, stop: MicEchoCancelStop,
+                           inputsRead: () -> Void) throws -> MicEchoCancelRecord {
+        try stop.check()
+        let record = try cancelEcho(micURL: micURL, systemURL: systemURL, outputURL: outputURL)
+        try stop.check()
+        return record
+    }
+}
+
+/// A stop switch for a cancellation running off the cooperative pool: the caller sets it when its task is
+/// cancelled (`withTaskCancellationHandler`), the canceller reads it between blocks.
+public final class MicEchoCancelStop: @unchecked Sendable {
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
+
+    public init() {}
+
+    public func stop() { stopped.withLock { $0 = true } }
+    public var isStopped: Bool { stopped.withLock { $0 } }
+
+    /// Throws `CancellationError` once stopped.
+    public func check() throws {
+        if isStopped { throw CancellationError() }
+    }
 }
 
 /// LocalVQE v1.4-AEC plus the near-end guard. Reads both WAVs at 16 kHz mono (the rate ASR uses),
@@ -211,9 +245,19 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
     /// and the 100 ms levels are held, however long the chunk. The output is the one a whole-clip cancellation of
     /// the decoded files gives (`MicEchoCancellationTests`, against the in-memory oracle in the tests).
     public func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL) throws -> MicEchoCancelRecord {
+        try cancelEcho(micURL: micURL, systemURL: systemURL, outputURL: outputURL, stop: MicEchoCancelStop(), inputsRead: {})
+    }
+
+    /// `stop` is looked at before every block of each pass; `inputsRead` is called once pass 1 is done with both files
+    /// and has closed them (re-detect deletes the reference it split then). The far end's 16 kHz scratch copy goes as soon as pass 2 is
+    /// done with it: what is on disk at once is what bounds a long re-detect's scratch space.
+    public func cancelEcho(micURL: URL, systemURL: URL, outputURL: URL, stop: MicEchoCancelStop,
+                           inputsRead: () -> Void) throws -> MicEchoCancelRecord {
+        try stop.check()
         let rate = LocalVQEEchoCanceller.sampleRate
         let block = Self.blockSeconds * rate
-        let micReader = try Mono16kReader(url: micURL), refReader = try Mono16kReader(url: systemURL)
+        // Held only through pass 1: once both are read, their files may go (`inputsRead`), and an open file keeps its space.
+        var inputs: (mic: Mono16kReader, ref: Mono16kReader)? = (try Mono16kReader(url: micURL), try Mono16kReader(url: systemURL))
         let scratch = outputURL.deletingLastPathComponent()
         let mic16URL = scratch.appendingPathComponent("parley-aec-mic16-\(UUID().uuidString).wav")
         let ref16URL = scratch.appendingPathComponent("parley-aec-ref16-\(UUID().uuidString).wav")
@@ -225,9 +269,12 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
         let estimate = LocalVQEEchoCanceller.DelayEstimate(canceller)
         var micCount = 0
         do {
+            guard let readers = inputs else { preconditionFailure("the inputs are open until pass 1 ends") }
+            let micReader = readers.mic, refReader = readers.ref
             let mic16 = try MonoWavWriter(url: mic16URL, sampleRate: rate)
             let ref16 = try MonoWavWriter(url: ref16URL, sampleRate: rate)
             while true {
+                try stop.check()
                 let micBlock = try micReader.read(maxFrames: block)
                 if micBlock.isEmpty { break }
                 // The reference is cut to the mic, and silence past its own end.
@@ -245,12 +292,14 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
                 try mic16.write(micBlock)
                 try ref16.write(refBlock)
             }
+            guard micCount > 0 else { throw Failure.emptyMicrophone }
+            // The whole mic, or nothing: a read that ended early (a truncated file, a header that claims
+            // more than the file holds) would hand ASR a shorter mic and lose the chunk's end without a
+            // word. The caller then falls back to the raw mic and records `echo_cancel_failed`.
+            try Self.checkComplete(read: micCount, expected: micReader.expectedFrames, lengthIsEstimate: micReader.lengthIsEstimate)
         }
-        guard micCount > 0 else { throw Failure.emptyMicrophone }
-        // The whole mic, or nothing: a read that ended early (a truncated file, a header that claims
-        // more than the file holds) would hand ASR a shorter mic and lose the chunk's end without a
-        // word. The caller then falls back to the raw mic and records `echo_cancel_failed`.
-        try Self.checkComplete(read: micCount, expected: micReader.expectedFrames, lengthIsEstimate: micReader.lengthIsEstimate)
+        inputs = nil
+        inputsRead()
 
         let stream = try LocalVQEEchoCanceller.Stream(canceller, delay: estimate)
         let frame = NearEndGuard.frameLength(sampleRate: rate, parameters: guardParameters)
@@ -260,6 +309,7 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
             let clean = try MonoWavWriter(url: cleanURL, sampleRate: rate)
             var position = 0
             while position < micCount {
+                try stop.check()
                 let micBlock = try micIn.read(maxFrames: block)
                 if micBlock.isEmpty { break }
                 let refBlock = try refIn.read(maxFrames: micBlock.count)
@@ -281,6 +331,8 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
             try clean.write(tail)
             tail.withUnsafeBufferPointer { cleanLevels.add($0) }
         }
+        // Pass 3 reads the mic and the cleaned mic only.
+        try? FileManager.default.removeItem(at: ref16URL)
 
         let frames = (micCount + frame - 1) / frame
         let micDB = micLevels.levels(frames: frames), cleanDB = cleanLevels.levels(frames: frames)
@@ -293,6 +345,7 @@ public struct LocalVQEMicEchoCanceller: MicEchoCancelling {
         let out = try MonoWavWriter(url: outputURL, sampleRate: rate)
         var position = 0
         while position < micCount {
+            try stop.check()
             var cleaned = try cleanBack.read(maxFrames: block)
             if cleaned.isEmpty { break }
             let raw = try micBack.read(maxFrames: cleaned.count)

@@ -233,6 +233,12 @@ struct RenameDialog: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let fallback = EchoNotice.redetectEchoCancelFallback(outcome) {
+                            Text(fallback)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if let names = carryOver[channel].flatMap(SpeakerNameCarryOver.outcome) {
                             Text(names)
                                 .font(.caption)
