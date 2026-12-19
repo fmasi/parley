@@ -642,7 +642,7 @@ final class SystemTapSession {
         guard srcABL.count > 0 else { return }
         // More buffers than the tap's stream fills: the aggregate's inputs changed under the capture, and the first
         // buffer may be a microphone. Nothing is read (the heartbeat is stamped, so the write-progress alarm says the
-        // other side arrives but is not recorded); the first such cycle of a generation reports it and asks for a
+        // other side arrives but is not recorded); the first such cycle of a build reports it and asks for a
         // rebuild, whose build checks the layout again. Integer compares only, until that one-off report.
         guard TapInputLayout.holdsOnlyTheTap(bufferCount: srcABL.count, tapBuffers: expectedBuffers) else {
             if !faultReported { reportLayoutFault(buffers: srcABL.count, expected: expectedBuffers) }
