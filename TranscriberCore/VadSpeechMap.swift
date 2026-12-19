@@ -110,7 +110,8 @@ public actor VadSpeechMap {
     /// Each window's speech probability, in order: the stream `readBlock` returns (until an empty block) cut into
     /// windows as `VadManager.process(_ samples:)` cuts it — `windowSize` samples from sample 0, the last one
     /// partial (the model pads it) — each handed to `step` with the state the window before it left. Only one
-    /// window and one block are held.
+    /// window and one block are held. A cancel of the calling task stops it before the next window
+    /// (`CancellationError`): an hour's chunk is some 14,000 of them.
     static func probabilities<State>(
         readBlock: () throws -> [Float],
         initial: State,
@@ -121,6 +122,7 @@ public actor VadSpeechMap {
         var window: [Float] = []
         window.reserveCapacity(windowSize)
         func run() async throws {
+            try Task.checkCancellation()
             let result = try await step(window, state)
             probabilities.append(result.probability)
             state = result.state

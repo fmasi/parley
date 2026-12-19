@@ -120,6 +120,28 @@ struct VadSpeechMapStreamingTests {
         #expect(probabilities == windows.map { Float($0.count) })
     }
 
+    /// A cancel of the calling task stops the analysis before the next window, as a `CancellationError`.
+    @Test func aCancelStopsItBeforeTheNextWindow() async throws {
+        let (calls, cancelled) = await Task { () -> (Int, Bool) in
+            let (read, _) = Self.blocks([40_000])
+            var calls = 0
+            do {
+                _ = try await VadSpeechMap.probabilities(readBlock: read, initial: 0) { _, s in
+                    calls += 1
+                    if calls == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                    return (0.5, s + 1)
+                }
+                return (calls, false)
+            } catch is CancellationError {
+                return (calls, true)
+            } catch {
+                return (calls, false)
+            }
+        }.value
+        #expect(cancelled)
+        #expect(calls == 2, "no window runs after the cancel")
+    }
+
     @Test func noSamplesIsNoWindows() async throws {
         var calls = 0
         let probabilities = try await VadSpeechMap.probabilities(readBlock: { [] }, initial: 0) { _, s in calls += 1; return (1, s) }
@@ -142,11 +164,12 @@ struct VadSpeechMapStreamingTests {
         .deletingLastPathComponent().appendingPathComponent("fixtures/diarization/ES2004a.Mix-Headset.wav")
 
     /// With the real Silero model: the streamed probabilities are `process(samples)`'s, bit for bit, over the AMI
-    /// fixture (17 min, 4,099 windows and a partial one of 171 samples). Skipped where the VAD model is not
-    /// downloaded, as `DiarizationRegressionTests` is; required with `PARLEY_REQUIRE_AMI_FIXTURE=1`.
+    /// fixture (17 min, 4,099 windows and a partial one of 171 samples). The model is fetched where the tests may
+    /// (`TestModels.ensureVAD`, as the diarization tests fetch theirs); skipped only locally without it, and with
+    /// `PARLEY_REQUIRE_AMI_FIXTURE=1` a missing fixture or model fails.
     @Test func theStreamedProbabilitiesAreProcesssBitForBit() async throws {
         let required = ProcessInfo.processInfo.environment["PARLEY_REQUIRE_AMI_FIXTURE"] == "1"
-        guard FileManager.default.fileExists(atPath: Self.ami.path), VadSpeechMap.isModelCached() else {
+        guard FileManager.default.fileExists(atPath: Self.ami.path), try await TestModels.ensureVAD() else {
             #expect(!required, "PARLEY_REQUIRE_AMI_FIXTURE=1 but the AMI fixture or the VAD model is missing")
             return
         }

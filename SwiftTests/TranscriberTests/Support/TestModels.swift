@@ -51,4 +51,20 @@ enum TestModels {
         }
         return false
     }
+
+    /// The Silero VAD model, as `ensureDiarization` makes the diarization models available: downloaded when allowed,
+    /// `false` only off-CI, and on CI a missing model records a failure, never a silent skip.
+    static func ensureVAD() async throws -> Bool {
+        if VadSpeechMap.isModelCached() { return true }
+        if mayDownload {
+            try await VadSpeechMap.preDownloadModel()
+            if VadSpeechMap.isModelCached() { return true }
+        }
+        if onCI {
+            Issue.record(Comment(rawValue:
+                "The VAD model is absent on CI (PARLEY_FETCH_MODELS=\(mayDownload ? "1, and the download left it absent" : "unset")); "
+                + "the streamed VAD's bit-for-bit test would otherwise pass while asserting nothing."))
+        }
+        return false
+    }
 }
