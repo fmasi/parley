@@ -45,14 +45,40 @@ import Testing
         }
     }
 
+    /// The bound on a hold for the watcher, run out when the test says so.
+    private final class HoldBound: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sleepers: [CheckedContinuation<Void, Never>] = []
+        func sleep(_: Duration) async {
+            await withCheckedContinuation { continuation in lock.withLock { sleepers.append(continuation) } }
+        }
+        var waiting: Int { lock.withLock { sleepers.count } }
+        /// The oldest hold's bound runs out alone.
+        func runOutOldest() {
+            let first = lock.withLock { sleepers.isEmpty ? nil : sleepers.removeFirst() }
+            first?.resume()
+        }
+        func runOut() {
+            let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in defer { sleepers = [] }; return sleepers }
+            all.forEach { $0.resume() }
+        }
+    }
+
     private struct Harness {
         let indexer = FakeIndexer()
         let watcher = FakeWatcher()
         let coordinator: LibraryIndexCoordinator
         let keeper: LibraryIndexKeeper
 
-        @MainActor init() {
-            let coordinator = LibraryIndexCoordinator(indexer: indexer, gate: LibraryIndexGate(), root: nil)
+        @MainActor init(bound: HoldBound? = nil) {
+            let indexer = self.indexer
+            let coordinator: LibraryIndexCoordinator
+            if let bound {
+                coordinator = LibraryIndexCoordinator(indexer: indexer, gate: LibraryIndexGate(), root: nil,
+                                                      holdBound: .seconds(10), sleep: { await bound.sleep($0) })
+            } else {
+                coordinator = LibraryIndexCoordinator(indexer: indexer, gate: LibraryIndexGate(), root: nil)
+            }
             self.coordinator = coordinator
             watcher.onLive = { coordinator.watcherLive() }
             keeper = LibraryIndexKeeper(coordinator: coordinator, watcher: watcher, indexFolder: LibraryIndexKeeperTests.indexFolder)
@@ -65,8 +91,8 @@ import Testing
         }
 
         /// The app at launch, idle, over the recordings folder.
-        @MainActor static func idle() async -> Harness {
-            let h = Harness()
+        @MainActor static func idle(bound: HoldBound? = nil) async -> Harness {
+            let h = Harness(bound: bound)
             h.keeper.setRoot(LibraryIndexKeeperTests.root)
             h.keeper.setActivity(.idle, startInFlight: false)
             await h.settled()
@@ -191,8 +217,9 @@ import Testing
         #expect(h.indexer.passes == [.all, .all], "one full pass, everything asked for meanwhile in it")
     }
 
-    /// A capture that starts before the watcher went live: the hold goes with the gate, and the stale stream's word
-    /// starts nothing while Parley records; the next return to idle reads the library once.
+    /// A capture that starts before the watcher went live: the closed gate keeps the stale stream's word from starting
+    /// anything while Parley records (the hold stays, and ends with the next stream's word); the next return to idle
+    /// reads the library once.
     @Test func aCaptureBeforeTheWatcherIsLiveRunsNothing() async {
         let h = await Harness.idle()
         h.keeper.setActivity(.recording(since: Date(timeIntervalSince1970: 0)), startInFlight: false)
@@ -203,6 +230,47 @@ import Testing
         h.keeper.setActivity(.idle, startInFlight: false)
         await h.settled()
         #expect(h.indexer.passes == [.all, .all])
+    }
+
+    /// A watcher that never says it is live — its start stuck behind a share that does not answer — does not hold the
+    /// index: past the bound the pass runs as if the stream were live, over the folder chosen meanwhile too.
+    @Test func aWatcherThatNeverReportsDoesNotHoldTheIndex() async {
+        let bound = HoldBound()
+        let h = await Harness.idle(bound: bound)
+        bound.runOut()  // the launch's hold, already ended by its stream
+        h.keeper.setActivity(.recording(since: Date(timeIntervalSince1970: 0)), startInFlight: false)
+        h.keeper.setActivity(.idle, startInFlight: false)
+        await h.coordinator.settled()
+        #expect(h.indexer.passes == [.all], "held for the watcher")
+        let other = URL(fileURLWithPath: "/Volumes/Archive/Recordings", isDirectory: true)
+        h.keeper.setRoot(other)
+        await h.coordinator.settled()
+        #expect(h.indexer.passes == [.all], "still held: the stuck start holds the new folder's too")
+
+        for _ in 0..<200 where bound.waiting < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        bound.runOut()
+        for _ in 0..<200 where h.indexer.passes.count < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        await h.coordinator.settled()
+        #expect(h.indexer.passes == [.all, .all], "one full pass once the bound ran out")
+        #expect(h.indexer.roots.last == other)
+        #expect(!h.coordinator.isHeldForWatcher)
+    }
+
+    /// An earlier hold's bound does not end a later one: the return to idle waits for its own watcher.
+    @Test func anEarlierHoldsBoundDoesNotEndALaterOne() async {
+        let bound = HoldBound()
+        let h = await Harness.idle(bound: bound)  // the launch's hold, ended by its stream; its bound still running
+        h.keeper.setActivity(.recording(since: Date(timeIntervalSince1970: 0)), startInFlight: false)
+        h.keeper.setActivity(.idle, startInFlight: false)
+        for _ in 0..<200 where bound.waiting < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        bound.runOutOldest()
+        try? await Task.sleep(for: .milliseconds(50))
+        await h.coordinator.settled()
+        #expect(h.indexer.passes == [.all], "still held for the new stream")
+        #expect(h.coordinator.isHeldForWatcher)
+        await h.settled()
+        #expect(h.indexer.passes == [.all, .all])
+        bound.runOut()
     }
 
     /// Another folder while idle: one pass over it, the watcher's on the new folder.
