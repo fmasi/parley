@@ -115,9 +115,9 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Whether the remote is expected right now (the watchdog's last gate reading, lock-only). Read on
     /// the audio queue per system append.
     var systemGateOpen: (() -> Bool)?
-    /// Whether the watchdog saw nothing playing since the last tap append, taken (cleared) by the call
-    /// (`OutputIdleLatch`, lock-only). Read on the audio queue once per tap append.
-    var systemOutputWentIdle: (() -> Bool)?
+    /// The tap append's one gate read: the watchdog's last gate reading and its idle readings since the last tap
+    /// append, taken (cleared) by the call (`OutputIdleLatch`), under one lock. Read on the audio queue once per tap append.
+    var systemTapGate: (() -> (open: Bool, idle: OutputIdleLatch.Reading))?
     /// System frames (real and padding) written while the gate was open: judged against
     /// `systemExpectedSeconds` at finalize (round 2 item 17). Audio-queue confined. Never reset.
     private var gateOpenSystemFrames = GateOpenFrameCounter()
@@ -429,7 +429,7 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
         // Pad the system track to its shared-timeline position before appending — fills a dropped or
         // #86-restarted run, and the startup offset when the mic anchored the timeline first (HOL-1).
         let sysRate = systemFormatInfo.map { $0.rate } ?? AudioConverter.outputSampleRate
-        let sysPad = timelineSilencePad(
+        let (sysPad, sysGap) = timelineSilencePad(
             into: systemWriter, framesWritten: systemFramesWritten, rate: sysRate,
             pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer), label: "system"
         )
@@ -459,7 +459,7 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
         noteWritten(dataFrames, track: .system)
         gateOpenSystemFrames.add(sysPad + dataFrames, gateOpen: systemGateOpen?() ?? true)
         notePadding(
-            systemPadMonitor.record(padFrames: sysPad, dataFrames: dataFrames, rate: sysRate),
+            systemPadMonitor.record(padFrames: sysPad, dataFrames: dataFrames, rate: sysRate, gapFrames: sysGap),
             track: "system")
     }
 
@@ -498,7 +498,7 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
         // around the pad and around the append splits each of them into "write" and "sync".
         let syncBefore = systemWriter.syncTicks
         let padStartTicks = mach_absolute_time()
-        let pad = timelineSilencePad(
+        let (pad, gap) = timelineSilencePad(
             into: systemWriter, framesWritten: systemFramesWritten, rate: rate, pts: pts, label: "system"
         )
         let padEndTicks = mach_absolute_time()
@@ -512,13 +512,16 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
         systemFramesWritten += Int64(samples.count)
         totalSystemFramesWritten += Int64(samples.count)
         noteWritten(Int64(samples.count), track: .system)
-        gateOpenSystemFrames.add(pad + Int64(samples.count), gateOpen: systemGateOpen?() ?? true)
+        // One lock for both: the gate's last reading and the idle readings since the last append (taken).
+        let gate = systemTapGate?() ?? (open: true, idle: OutputIdleLatch.Reading())
+        gateOpenSystemFrames.add(pad + Int64(samples.count), gateOpen: gate.open)
         // The tap path is where the 2026-08-04 corruption was written. This is its tripwire. A pad that covers
-        // a stretch with nothing playing (the tap's IO stops then, gotcha 78) is not a deficit.
+        // a stretch with nothing playing (the tap's IO stops then, gotcha 78) is not a deficit, up to what the
+        // watchdog's ticks saw of it.
         notePadding(
             systemPadMonitor.record(
-                padFrames: pad, dataFrames: Int64(samples.count), rate: rate,
-                outputWentIdle: systemOutputWentIdle?() ?? false),
+                padFrames: pad, dataFrames: Int64(samples.count), rate: rate, gapFrames: gap,
+                idleSeconds: gate.idle.idleSecondsAtMost),
             track: "system")
         return OpenTapCycle(
             lead: lead,
@@ -708,7 +711,7 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
 
         let syncBefore = micWriter.syncTicks
         let padStartTicks = mach_absolute_time()
-        let pad = timelineSilencePad(
+        let (pad, gap) = timelineSilencePad(
             into: micWriter, framesWritten: micFramesWritten,
             rate: AudioConverter.outputSampleRate, pts: pts, label: "mic"
         )
@@ -725,7 +728,7 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
         noteWritten(Int64(samples.count), track: .mic)
         notePadding(
             micPadMonitor.record(padFrames: pad, dataFrames: Int64(samples.count),
-                                 rate: AudioConverter.outputSampleRate),
+                                 rate: AudioConverter.outputSampleRate, gapFrames: gap),
             track: "mic")
         if !samples.isEmpty, samples.allSatisfy({ $0 == 0 }) { micExactZeroFrames += Int64(samples.count) }
         noteExactZeroMic(
@@ -769,19 +772,20 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Insert leading/gap silence into `writer` so its next sample lands at this buffer's position on
     /// the shared mic/system timeline, and return the number of silence frames written (the caller
-    /// adds it to that track's counter). Pins BOTH tracks to ONE anchor — the first buffer of either
+    /// adds it to that track's counter) with the gap it measured before the cap (`TimelinePad`, for
+    /// `PadRatioMonitor`'s budget). Pins BOTH tracks to ONE anchor — the first buffer of either
     /// source — so whichever source starts later gets leading silence and any mid-stream gap
     /// (AVCaptureSession recovery, a dropped or #86-restarted system run) is filled. Never trims; only
     /// catches a track up when it is behind. Guards the Int64 conversion against a cross-source PTS
     /// clock mismatch, which could otherwise be non-finite/huge and TRAP on the audio thread.
     private func timelineSilencePad(
         into writer: WavFileWriter, framesWritten: Int64, rate: Double, pts: CMTime, label: StaticString
-    ) -> Int64 {
+    ) -> (pad: Int64, gap: Int64) {
         if timelineAnchorPTS == nil, pts.isValid {
             timelineAnchorPTS = pts
             Logger.audio.info("Mic/system timeline anchored by \(label) at \(CMTimeGetSeconds(pts))s")
         }
-        guard let anchor = timelineAnchorPTS, anchor.isValid, pts.isValid else { return 0 }
+        guard let anchor = timelineAnchorPTS, anchor.isValid, pts.isValid else { return (0, 0) }
         let deltaSeconds = CMTimeSubtract(pts, anchor).seconds
         // Reject only a genuinely impossible delta (non-finite, negative, or > 24h), which would TRAP
         // the Int64 conversion below on the audio thread on a cross-source PTS clock-epoch mismatch.
@@ -805,25 +809,23 @@ final class AudioOutputHandler: NSObject, SCStreamOutput, SCStreamDelegate {
                     ])
                 }
             }
-            return 0
+            return (0, 0)
         }
         let target = Int64((deltaSeconds * rate).rounded())
-        var pad = target - framesWritten
-        guard pad > 0 else { return 0 }
-        let maxPad = Int64(rate * 60)  // clamp a pathological gap at 60s of silence
-        if pad > maxPad {
-            Logger.audio.error("Timeline \(label) gap \(Int(Double(pad) / rate))s exceeds 60s cap — clamping")
+        let (pad, gap) = TimelinePad.plan(targetFrames: target, framesWritten: framesWritten, rate: rate)
+        guard pad > 0 else { return (0, 0) }
+        if gap > pad {  // a pathological gap, clamped at `TimelinePad.capSeconds` of silence
+            Logger.audio.error("Timeline \(label) gap \(Int(Double(gap) / rate))s exceeds 60s cap — clamping")
             // Previously logged only (#196) — the untruncated remainder of the gap leaves mic/system
             // desynced for the rest of this chunk.
             record(.padCapExceeded, .anomaly, [
-                "track": "\(label)", "gap_seconds": "\(Int(Double(pad) / rate))",
+                "track": "\(label)", "gap_seconds": "\(Int(Double(gap) / rate))",
             ])
-            pad = maxPad
         }
         Logger.audio.info("Timeline: padding \(Int(Double(pad) / rate * 1000))ms silence into \(label)")
         let silence = [Int16](repeating: 0, count: Int(pad))
         silence.withUnsafeBufferPointer { writer.appendInt16($0) }
-        return pad
+        return (pad, gap)
     }
 
     /// Consecutive buffers rejected by the sticky format gate. Reset by the first accepted buffer.

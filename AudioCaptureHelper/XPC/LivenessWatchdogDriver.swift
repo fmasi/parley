@@ -45,9 +45,12 @@ final class LivenessWatchdogDriver {
     /// The last tick's gate reading. Cheap and lock-only, so `trackHealth()` (H6) can read it from
     /// the audio queue; the probe itself is a HAL read and must not run there.
     var lastGateOpen: Bool { gateOpenLock.withLock { $0.open } }
-    /// Whether a tick saw nothing playing since the last call, and clears it: the tap's append takes it, so the
-    /// pad that covers an idle stretch is not counted as a delivery deficit (`PadRatioMonitor`). Lock-only.
-    func takeOutputWentIdle() -> Bool { gateOpenLock.withLock { $0.idle.take() } }
+    /// The tap append's gate read, in one lock: the last tick's gate reading, and the idle readings since the last call,
+    /// taken (cleared). The pad that covers an idle stretch is not counted as a delivery deficit (`PadRatioMonitor`), and
+    /// a pause in the tap's IO with nothing idle seen is raised (`TapIOPauses`). Lock-only.
+    func takeTapGate() -> (open: Bool, idle: OutputIdleLatch.Reading) {
+        gateOpenLock.withLock { ($0.open, $0.idle.take()) }
+    }
 
     private static func freshMonitors() -> [CaptureTrack: TrackLivenessMonitor] {
         [.mic: TrackLivenessMonitor(track: CaptureTrack.mic.rawValue),
@@ -87,6 +90,8 @@ final class LivenessWatchdogDriver {
         queue.async { [weak self] in
             guard let self else { return }
             self.sleepPause.pause(nowNanos: now, expiryStartsNow: expiryStartsNow, from: source)
+            // Nothing is captured while asleep: the tap's pause across it is not one to raise.
+            self.gateOpenLock.withLock { $0.idle.noteSleep() }
             for track in CaptureTrack.allCases { self.monitors[track]?.pause() }
         }
     }
