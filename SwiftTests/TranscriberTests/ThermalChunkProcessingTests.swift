@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+@testable import TranscriberCore
+
+/// The thermal and Low Power policy inside the real `ChunkProcessor`: on a hot Mac or in Low Power Mode a recording's
+/// chunks are transcribed one at a time, never skipped, never blocking the rotation that hands them over, and a chunk
+/// that waits still counts in what a Stop's bounded wait is scaled by.
+@MainActor
+struct ThermalChunkProcessingTests {
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ThermalChunkProcessingTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func processor(dir: URL, engine: any TranscriptionEngine, throttle: ProcessingThrottle) -> ChunkProcessor {
+        ChunkProcessor(config: .default, outputDirectory: dir,
+                       sessionState: SessionState(sessionId: "meeting", meetingStart: Date(timeIntervalSince1970: 0), engine: "fluidAudio",
+                                                  chunkDurationMinutes: 10),
+                       transcriber: engine, diarizer: FakeDiarizer(), throttle: throttle)
+    }
+
+    private func chunk(_ index: Int, in dir: URL) -> ChunkRotator.FinalizedChunk {
+        ChunkRotator.FinalizedChunk(index: index, systemPath: dir.appendingPathComponent("meeting-\(index).wav").path,
+                                    micPath: dir.appendingPathComponent("meeting-\(index)_mic.wav").path,
+                                    startTime: Date(timeIntervalSince1970: Double(index) * 600))
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(condition(), "the condition never held")
+    }
+
+    /// Hot: the second chunk waits for the first, is announced as waiting, counts in the Stop's bound while it waits, and
+    /// is transcribed once the first is done. The hand-over never blocks.
+    @Test(arguments: [DeviceConditions(thermal: .serious), DeviceConditions(thermal: .critical), DeviceConditions(lowPowerMode: true)])
+    func constrainedChunksRunOneAtATimeAndNoneIsSkipped(_ conditions: DeviceConditions) async throws {
+        let dir = try makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-0.wav"), seconds: 1)
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-1.wav"), seconds: 1)
+        let gates = Gates()
+        let throttle = ProcessingThrottle(conditions: conditions)
+        let processor = processor(dir: dir, engine: GatedEngine(gates: gates), throttle: throttle)
+
+        processor.processChunk(chunk(0, in: dir))
+        processor.processChunk(chunk(1, in: dir))
+        // The rotation's hand-over returned at once: both are in the processor's books already.
+        #expect(processor.unfinishedCount == 2)
+        #expect(processor.oldestUnfinishedStart == Date(timeIntervalSince1970: 0))
+
+        await gates.arrival("meeting-0")
+        try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
+        #expect(throttle.snapshot.running[.recordingChunk] == 1, "one chunk at a time")
+        #expect(ProcessingNotice.menuLine(throttle.snapshot) != nil, "a waiting chunk is said in the menu")
+        // The waiting chunk still counts in what a Stop's bounded wait is scaled by.
+        #expect(processor.unfinishedCount == 2)
+
+        await gates.open("meeting-0")
+        await gates.arrival("meeting-1")
+        await gates.open("meeting-1")
+        await processor.awaitAllProcessed()
+        let chunks = await processor.getSessionState().chunks
+        #expect(chunks.map(\.index).sorted() == [0, 1], "no chunk is skipped")
+        #expect(chunks.allSatisfy { !$0.segments.isEmpty }, "every chunk is transcribed")
+        #expect(processor.unfinishedCount == 0)
+        #expect(throttle.snapshot.running[.recordingChunk, default: 0] == 0)
+        #expect(ProcessingNotice.menuLine(throttle.snapshot) == nil)
+    }
+
+    /// A cool Mac on mains power: both chunks are in recognition at once, as before.
+    @Test func aCoolMacProcessesChunksSideBySide() async throws {
+        let dir = try makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-0.wav"), seconds: 1)
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-1.wav"), seconds: 1)
+        let gates = Gates()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .fair))
+        let processor = processor(dir: dir, engine: GatedEngine(gates: gates), throttle: throttle)
+        processor.processChunk(chunk(0, in: dir))
+        processor.processChunk(chunk(1, in: dir))
+        await gates.arrival("meeting-0")
+        await gates.arrival("meeting-1")   // would never arrive if chunk 1 waited for chunk 0
+        #expect(throttle.snapshot.running[.recordingChunk] == 2)
+        await gates.open("meeting-0")
+        await gates.open("meeting-1")
+        await processor.awaitAllProcessed()
+        #expect(await processor.getSessionState().chunks.count == 2)
+    }
+
+    /// The Mac cools while a chunk waits: it starts at once.
+    @Test func coolingStartsTheWaitingChunk() async throws {
+        let dir = try makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-0.wav"), seconds: 1)
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-1.wav"), seconds: 1)
+        let gates = Gates()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .critical))
+        let processor = processor(dir: dir, engine: GatedEngine(gates: gates), throttle: throttle)
+        processor.processChunk(chunk(0, in: dir))
+        processor.processChunk(chunk(1, in: dir))
+        await gates.arrival("meeting-0")
+        try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
+        throttle.update(.normal)
+        await gates.arrival("meeting-1")   // chunk 0 still in recognition
+        await gates.open("meeting-0")
+        await gates.open("meeting-1")
+        await processor.awaitAllProcessed()
+        #expect(await processor.getSessionState().chunks.count == 2)
+    }
+
+    /// The Stop's last chunk, hot: it waits its turn behind the one still running and is processed; `processLastChunk`
+    /// returns only once it is.
+    @Test func theLastChunkOfAStopIsProcessedWhenHot() async throws {
+        let dir = try makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-0.wav"), seconds: 1)
+        try RecoveryFixtures.writeFakeWav(at: dir.appendingPathComponent("meeting-1.wav"), seconds: 1)
+        let gates = Gates()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
+        let processor = processor(dir: dir, engine: GatedEngine(gates: gates), throttle: throttle)
+        processor.processChunk(chunk(0, in: dir))
+        await gates.arrival("meeting-0")
+        let last = Task { @MainActor in await processor.processLastChunk(chunk(1, in: dir)) }
+        try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
+        await gates.open("meeting-0")
+        await gates.open("meeting-1")
+        await last.value
+        #expect(await processor.getSessionState().chunks.map(\.index).contains(1))
+    }
+}

@@ -58,8 +58,8 @@ import Testing
     }
 
     private func coordinator(_ indexer: any LibraryIndexing, gate: LibraryIndexGate = LibraryIndexGate(),
-                             root: URL? = FakeLibraryFolder.root) -> LibraryIndexCoordinator {
-        LibraryIndexCoordinator(indexer: indexer, gate: gate, root: root)
+                             root: URL? = FakeLibraryFolder.root, throttle: ProcessingThrottle = .shared) -> LibraryIndexCoordinator {
+        LibraryIndexCoordinator(indexer: indexer, gate: gate, root: root, throttle: throttle)
     }
 
     private func waitUntil(_ condition: @Sendable () -> Bool) async throws {
@@ -211,6 +211,55 @@ import Testing
         await Task(priority: .userInitiated) { coordinator.request(.all) }.value
         await coordinator.settled()
         #expect(indexer.priorities == [.utility])
+    }
+
+    // MARK: - Thermal and Low Power (ProcessingPolicy)
+
+    /// A hot Mac defers the index: nothing starts, the wait is announced, and the pass runs once the Mac cools.
+    @Test func aHotMacDefersPassesUntilItCools() async throws {
+        let indexer = FakeIndexer()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true), throttle: throttle)
+        coordinator.request(.days(["2026-01-05"]))
+        await coordinator.settled()
+        #expect(indexer.passes.isEmpty)
+        #expect(throttle.snapshot.deferred == [.libraryIndex])
+        throttle.update(DeviceConditions(thermal: .critical))
+        await coordinator.settled()
+        #expect(indexer.passes.isEmpty, "hotter is still deferred")
+        throttle.update(DeviceConditions(thermal: .fair))
+        try await waitUntil { indexer.passes == [.days(["2026-01-05"])] }
+        await coordinator.settled()
+        #expect(throttle.snapshot.deferred.isEmpty)
+    }
+
+    /// Nothing asked for while hot: nothing is said to wait.
+    @Test func aHotMacWithNothingToReadDefersNothing() async {
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .critical))
+        let coordinator = coordinator(FakeIndexer(), gate: LibraryIndexGate(idle: true), throttle: throttle)
+        await coordinator.settled()
+        #expect(throttle.snapshot.deferred.isEmpty)
+    }
+
+    /// While Parley records the gate holds the pass, not the heat: no deferral is announced for it.
+    @Test func whileNotIdleTheWaitIsNotTheHeats() async {
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
+        let coordinator = coordinator(FakeIndexer(), throttle: throttle)
+        coordinator.request(.all)
+        await coordinator.settled()
+        #expect(throttle.snapshot.deferred.isEmpty)
+    }
+
+    /// Low Power Mode alone runs the pass, at background priority.
+    @MainActor @Test func lowPowerRunsPassesInTheBackground() async {
+        let indexer = FakeIndexer()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(lowPowerMode: true))
+        let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true), throttle: throttle)
+        coordinator.request(.all)
+        await coordinator.settled()
+        #expect(indexer.passes == [.all])
+        #expect(indexer.priorities == [.background])
+        #expect(throttle.snapshot.deferred.isEmpty)
     }
 
     /// The recordings folder is a value the app hands over (from the main actor, where the configuration lives): a pass

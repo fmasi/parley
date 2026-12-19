@@ -247,7 +247,7 @@ public final class TranscriptionRunner {
                             .appendingPathComponent("parley-mic-aec-\(UUID().uuidString).wav")
                         do {
                             let system = segmentPair.system
-                            let record = try await ChunkProcessor.offThePool(qos: config.resolvedQos) {
+                            let record = try await ChunkProcessor.offThePool(qos: ProcessingThrottle.shared.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
                                 try canceller.cancelEcho(micURL: micPath, systemURL: system, outputURL: cleaned)
                             }
                             echoRecords.append(record)
@@ -264,7 +264,7 @@ public final class TranscriptionRunner {
                         echoFailures += 1
                     }
                     if let lift = await Self.farEndLift(cancelled: cancelled, micURL: micPath, systemURL: segmentPair.system,
-                                                        qos: config.resolvedQos) {
+                                                        qos: ProcessingThrottle.shared.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
                         liftRecords.append((index, lift))
                     }
                     let micResult = try await transcribeStream(
@@ -578,6 +578,8 @@ public final class TranscriptionRunner {
         speakerPrints: SpeakerChunkPrints? = nil
     ) async throws -> TranscriptionResult {
         if let d = finalizeDelayForTesting { try await Task.sleep(for: d) }
+        let signpost = PerformanceSignposts.begin(PerformanceSignposts.Stage.finalize, count: sessionState.chunks.count)
+        defer { PerformanceSignposts.end(PerformanceSignposts.Stage.finalize, signpost) }
         let startTime = ContinuousClock.now
 
         // 1. Speaker reconciliation — chunks must be in recording order so the reconciler's

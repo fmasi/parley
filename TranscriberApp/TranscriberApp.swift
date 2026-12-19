@@ -281,6 +281,14 @@ struct TranscriberApp: App {
         Task.detached(priority: .background) { TemporaryAudioSweep.runAtLaunch() }
         // A recordings folder a cloud service syncs uploads the meetings off the Mac: said in the menu, and once as a
         // notification (`RecordingsFolderSync`). Never moves anything.
+        // Thermal and Low Power (`ProcessingPolicy`): the menu's line while work waits for a cooler Mac. The throttle is
+        // fed by `ProcessInfo`'s notifications (no polling); each change reads its latest snapshot on the main actor.
+        Self.processingNoticeObservation = ProcessingThrottle.shared.observe { _ in
+            Task { @MainActor in
+                let line = ProcessingNotice.menuLine(ProcessingThrottle.shared.snapshot)
+                if state.processingNotice != line { state.processingNotice = line }
+            }
+        }
         let syncCheckConfig = ConfigManager.shared
         RecordingsFolderSyncCheck.attach(state)
         Task { @MainActor in
@@ -395,6 +403,9 @@ struct TranscriberApp: App {
             }
         }
     }
+
+    /// The menu's thermal / Low Power line follows the throttle for the app's life.
+    private static var processingNoticeObservation: ProcessingThrottle.Observation?
 
     // MARK: - Crash protection (L3, L11)
 

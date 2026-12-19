@@ -40,6 +40,13 @@ public final class LibraryIndexGate: LibraryIndexGating, @unchecked Sendable {
 public final class LibraryIndexCoordinator: @unchecked Sendable {
     private let indexer: any LibraryIndexing
     private let gate: LibraryIndexGate
+    /// The thermal and Low Power policy (`ProcessingThrottle`): hot, passes wait until the Mac cools; Low Power Mode, they
+    /// run at background priority.
+    private let throttle: ProcessingThrottle
+    /// The throttle's word on a change; held for the coordinator's life.
+    private var conditionsObservation: ProcessingThrottle.Observation?
+    /// The conditions a pass was last decided under: only their change re-runs `advance`.
+    private var lastConditions: DeviceConditions?
 
     private let lock = NSLock()
     /// The recordings folder, as the app last set it. A value: a pass never reads the app's configuration.
@@ -72,20 +79,34 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// `root`: the recordings folder (`recording_directory`) as it is now; nil when there is none to read. The app's
     /// configuration lives on the main actor and a pass does not: the coordinator is handed the folder as a value, here
     /// and by `setRoot` whenever it changes, and never asks for it.
-    public convenience init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?) {
+    public convenience init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?, throttle: ProcessingThrottle = .shared) {
         self.init(indexer: indexer, gate: gate, root: root, holdBound: Self.defaultHoldBound,
-                  sleep: { try? await SuspendingClock().sleep(for: $0) })
+                  sleep: { try? await SuspendingClock().sleep(for: $0) }, throttle: throttle)
     }
 
     /// `holdBound` / `sleep`: how long `holdForWatcher` waits for the watcher, on what clock (tests).
     init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?, holdBound: Duration,
-         sleep: @escaping @Sendable (Duration) async -> Void) {
+         sleep: @escaping @Sendable (Duration) async -> Void, throttle: ProcessingThrottle = .shared) {
         self.indexer = indexer
         self.gate = gate
+        self.throttle = throttle
         self.root = root
         self.holdBound = holdBound
         self.sleep = sleep
         resolveRealPath(of: root)
+        // The Mac cooling (or heating) decides again: a pass deferred while hot starts once it is not.
+        conditionsObservation = throttle.observe { [weak self] snapshot in
+            guard let self else { return }
+            let changed = self.lock.withLock { () -> Bool in
+                defer { self.lastConditions = snapshot.conditions }
+                return self.lastConditions != snapshot.conditions
+            }
+            if changed { self.advance() }
+        }
+    }
+
+    deinit {
+        conditionsObservation?.cancel()
     }
 
     /// A day folder (or everything) may have changed.
@@ -221,7 +242,11 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     private func advance(finished end: LibraryIndexer.Outcome.End? = nil) {
         var settledWaiters: [CheckedContinuation<Void, Never>] = []
         var announce: [AsyncStream<Void>.Continuation] = []
+        // Hot: optional work waits until the Mac cools (`ProcessingPolicy`); in Low Power Mode it runs in the background.
+        let plan = throttle.plan(for: .libraryIndex)
+        var deferred = false
         let start = lock.withLock { () -> (URL, LibraryReconcile.Scope)? in
+            lastConditions = throttle.conditions
             // A pass a recording stopped (`.paused`) asks for nothing here: the return to idle reconciles everything.
             // A pass that did not finish leaves part of the library unlisted: the next event lists everything.
             if let end {
@@ -230,7 +255,10 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
                 announce = Array(listeners.values)
             }
             guard !running else { return nil }
-            if var scope = pending, gate.mayIndex, !waitingForWatcher {
+            // Only a pass that would start now is said to wait for the heat: while Parley records, the gate holds it.
+            if pending != nil, root != nil, gate.mayIndex, !waitingForWatcher, plan.start == .untilCooler {
+                deferred = true
+            } else if var scope = pending, gate.mayIndex, !waitingForWatcher {
                 pending = nil
                 // No recordings folder: nothing to reconcile, and nothing to keep asking about.
                 if let root {
@@ -244,11 +272,15 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
             waiters = []
             return nil
         }
+        throttle.setDeferred(.libraryIndex, deferred)
+        if deferred { Logger.library.info("Library index: the pass waits until the Mac cools down") }
         announce.forEach { $0.yield() }
         settledWaiters.forEach { $0.resume() }
         guard let (root, scope) = start else { return }
-        Task.detached(priority: .utility) { [self] in
-            let outcome = await indexer.reconcile(root: root, scope: scope)
+        Task.detached(priority: plan.taskPriority) { [self] in
+            let outcome = await PerformanceSignposts.interval(PerformanceSignposts.Stage.libraryPass) {
+                await indexer.reconcile(root: root, scope: scope)
+            }
             advance(finished: outcome.end)
         }
     }
