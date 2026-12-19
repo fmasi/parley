@@ -2248,7 +2248,9 @@ Keep `log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | gre
       `transcript_transmitted: false`.
 - [ ] **MS-02 Remote endpoint is named before anything is sent.** Point Summary at a remote OpenAI-compatible endpoint (a
       test key). PASS: under Summarize, "Sends this meeting’s transcript to <host>, your summary endpoint." (host only: no
-      path, no key); after a run, `transcript_transmitted_to` lists `remote (<host>)`.
+      path, no key); clicking asks first, "Send this transcript to <host>?" — Cancel sends nothing (the transcript's
+      `metadata.disclosure` unchanged); Send and Summarize runs; after it, `transcript_transmitted_to` lists
+      `remote (<host>)`, and a second Summarize/Regenerate of THAT meeting to the same host no longer asks as a first send.
 - [ ] **MS-03 Regenerate keeps the old summary.** On a meeting with a summary, **Regenerate Summary…**. PASS: a dialog
       "Regenerate this summary?" saying the current summary is kept beside the transcript (and the host, when remote);
       Cancel changes nothing; Regenerate writes a new summary, and the day folder holds
@@ -2262,9 +2264,16 @@ Keep `log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | gre
       summary endpoint — is your model server running?" under the button; the old summary (if any) is unchanged, no
       backup was made; the button works again once the server is back.
 - [ ] **MS-07 Only while idle, one at a time.** Start a Summarize on a long meeting, then select another meeting. PASS:
-      its button is disabled, "Another meeting’s summary is being written."; start a recording: every Summarize button
-      is disabled with "Summarizing waits until Parley has finished recording or transcribing." (the running one still
-      finishes). Quit during a run: Parley waits for it (post-recording work), or asks as it does after a recording.
+      its button is disabled, "Another meeting’s summary is being written."; close and reopen the Meetings window while
+      it runs: still "Summarizing…" / still refused elsewhere. Start a recording: every Summarize button is disabled with
+      "Summarizing waits until Parley has finished recording or transcribing." (the running one still finishes). Quit
+      during a run: Parley quits at once (it does not wait, as for the auto-summary); after relaunch the transcript's
+      disclosure says it was sent (remote) and the old summary is intact (no backup, or a backup and the old summary
+      byte-identical).
+- [ ] **MS-11 A recording's own summary comes first.** Record 30 s, Stop; while its rename panel is up (or waiting
+      behind another), open Meetings on that recording. PASS: Summarize is disabled, "This recording is still being
+      finished or summarized. Try again in a moment."; also while a Re-detect runs in that panel; once the panel closes
+      and its auto-summary has run, Regenerate Summary… is offered.
 - [ ] **MS-08 Model Updates wording.** Settings → Transcription → Model Updates, Check Now. PASS: "Up to date (…). Hugging
       Face has added Encoder_v2.mlmodelc, which this version of Parley doesn’t use. Nothing to do." No Re-download button.
 - [ ] **MS-09 One space in new names.** A calendar event titled "Ana / Ben sync" (or type that name in the naming dialog),

@@ -17,8 +17,8 @@ public enum SessionNameSuggestionPolicy {
         // otherwise flash the "Suggested from your calendar" hint and fill the field with
         // invisible spaces even though `start()` trims the name before using it. The returned
         // value is trimmed too — not just the guard's check — so e.g. a trailing newline from the
-        // calendar title can't survive into the field (and from there into the filename; `start()`
-        // only trims `.whitespaces`, and `sanitizeFilename` doesn't strip `\n`).
+        // calendar title can't survive into the field. (The file name is safe either way: `sanitizeFilename`
+        // collapses every whitespace run, line breaks included, and trims.)
         guard !userHasEdited, let newTitle else { return nil }
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

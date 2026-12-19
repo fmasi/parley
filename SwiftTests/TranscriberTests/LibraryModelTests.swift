@@ -34,7 +34,7 @@ import Testing
                 if let sleeper { try await sleeper.sleep(duration) }
             },
             summaryConfig: { [unowned self] in config },
-            summarize: { [summaries] transcript in await summaries.run(transcript) },
+            summaries: MeetingSummaryRunner(inUse: TranscriptsInUse(), summarize: { [summaries] transcript, _, _ in await summaries.run(transcript) }),
             isSessionInFlight: { [unowned self] transcript in inFlight.contains(transcript) }), locale: Locale(identifier: "en_GB"), timeZone: TimeZone(identifier: "UTC")!)
 
         init(manualSleep: Bool = false) {

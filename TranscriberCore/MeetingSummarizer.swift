@@ -55,8 +55,14 @@ public enum MeetingSummarizer {
         let baseName = transcriptPath.deletingPathExtension().lastPathComponent
         let summaryPath = transcriptPath.deletingLastPathComponent()
             .appendingPathComponent(baseName + "-summary.md")
-        if keepingPrevious { try SummaryBackup.keepAside(summaryPath) }
-        try stamped.write(to: summaryPath, atomically: true, encoding: .utf8)
+        let backup = keepingPrevious ? try SummaryBackup.keepAside(summaryPath) : nil
+        do {
+            try stamped.write(to: summaryPath, atomically: true, encoding: .utf8)
+        } catch {
+            // The old summary is still in place (the write is atomic): its copy would only be a stray duplicate.
+            if let backup { try? FileManager.default.removeItem(at: backup) }
+            throw error
+        }
 
         // #138: the summary exists — the final state of the disclosure stamped above.
         try Self.stampDisclosure(.generated(endpoint: endpoint), into: transcriptPath)

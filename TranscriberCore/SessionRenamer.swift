@@ -281,6 +281,13 @@ public enum SessionRenamer {
            let text = String(data: original, encoding: .utf8), let updated = updatedSummary(text, plan: plan) {
             rewrites.append(("\(newId)-summary.md", original, Data(updated.utf8)))
         }
+        // Kept-aside summaries (a Regenerate's `<id>-summary.previous-….md`) carry the same footer: renamed with it.
+        for backup in names where backup.hasPrefix(oldId + SummaryBackup.marker) && backup.hasSuffix(".md") {
+            if let original = fs.read(folder.appendingPathComponent(backup)),
+               let text = String(data: original, encoding: .utf8), let updated = updatedSummary(text, plan: plan) {
+                rewrites.append((renamed(backup, from: oldId, to: newId), original, Data(updated.utf8)))
+            }
+        }
         let marker = ".\(oldId).finalized"
         if names.contains(marker), let original = fs.read(folder.appendingPathComponent(marker)) {
             // An unreadable marker still moves: its existence is what recovery reads.

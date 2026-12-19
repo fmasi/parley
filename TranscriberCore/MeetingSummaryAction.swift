@@ -86,10 +86,16 @@ public enum MeetingSummaryAction {
     }
 
     /// The button for `key`. Refused, always with the reason: no route (first: waiting would not change it), Parley not
-    /// idle (only while idle, like Play: a summary is post-recording work, never beside a capture), another meeting's
-    /// summary running (one at a time), the recording itself still in flight (its auto-summary, a rename).
+    /// idle (it STARTS only while idle, like Play; a run already going when a recording starts carries on, as the
+    /// auto-summary does: it reads a finished transcript and touches no capture), another meeting's summary running (one
+    /// at a time), the recording itself still in flight (finishing, its auto-summary running or still to come — its rename
+    /// panel shown, preparing or queued — a re-detect or a rename in that panel).
+    ///
+    /// Asked first: a Regenerate (the summary it replaces is kept), and the first Summarize to a remote host the
+    /// transcript's disclosure (`disclosure`, `metadata.disclosure` as stored) does not already list — naming the host. A
+    /// local endpoint never asks.
     public static func offer(for key: MeetingKey, hasSummary: Bool, availability: Availability, pause: LibraryPause?,
-                             run: MeetingSummaryRun?, inFlight: Bool) -> Offer {
+                             run: MeetingSummaryRun?, inFlight: Bool, disclosure: String? = nil) -> Offer {
         let kind: Kind = hasSummary ? .regenerate : .summarize
         let title = hasSummary ? LibraryWindowText.regenerate : LibraryWindowText.summarize
         let failure: String?
@@ -109,13 +115,29 @@ public enum MeetingSummaryAction {
         if pause != nil { return refused(LibraryWindowText.summaryOffWhileBusy) }
         if inFlight { return refused(LibraryWindowText.summaryInFlight) }
         let note = Self.note(destination)
-        let confirmation = hasSummary
-            ? Confirmation(title: LibraryWindowText.regenerateTitle,
-                           message: LibraryWindowText.regenerateMessage + (destination.isRemote ? " " + note : ""),
-                           action: LibraryWindowText.regenerateAction)
-            : nil
+        let confirmation: Confirmation?
+        if hasSummary {
+            confirmation = Confirmation(title: LibraryWindowText.regenerateTitle,
+                                        message: LibraryWindowText.regenerateMessage + (destination.isRemote ? " " + note : ""),
+                                        action: LibraryWindowText.regenerateAction)
+        } else if case .remote(let host) = destination, !sentBefore(to: host, disclosure: disclosure) {
+            confirmation = Confirmation(title: LibraryWindowText.firstSendTitle(host), message: note,
+                                        action: LibraryWindowText.firstSendAction)
+        } else {
+            confirmation = nil
+        }
         return Offer(kind: kind, title: title, isEnabled: true, isRunning: false, note: note, failure: failure,
                      opensSettings: false, confirmation: confirmation)
+    }
+
+    /// Whether the transcript's disclosure already lists `host` (`transcript_transmitted_to`, the stamp's own label for
+    /// it, `SummaryDisclosure.classify`'s): a Summarize to it then sends nothing that has not left already.
+    static func sentBefore(to host: String?, disclosure: String?) -> Bool {
+        guard let data = disclosure?.data(using: .utf8),
+              let block = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sentTo = block["transcript_transmitted_to"] as? [String]
+        else { return false }
+        return sentTo.contains("remote (\(host ?? "unknown"))")
     }
 
     /// Where the transcript goes, said under the button before anything is sent.
@@ -177,7 +199,78 @@ public enum SummaryBackup {
         let name = Self.name(forSessionId: id, writtenAt: written) { fm.fileExists(atPath: folder.appendingPathComponent($0).path) }
         let backup = folder.appendingPathComponent(name, isDirectory: false)
         try fm.copyItem(at: summary, to: backup)
-        Logger.transcription.info("Kept the previous summary as \(name, privacy: .private)")
+        Logger.transcription.info("Kept the previous summary as \(name, privacy: .sensitive)")
         return backup
+    }
+}
+
+/// Runs the Meetings window's Summarize / Regenerate (owner feedback, 0.13.0-beta.1), one at a time for the whole app —
+/// the app keeps one, so closing and reopening the window neither forgets a run nor allows a second.
+///
+/// `start` claims the transcript (`TranscriptsInUse.begin`: a session rename waits, and the button is refused for it)
+/// SYNCHRONOUSLY, on the main actor, in the same turn as the click's checks — before anything awaits, so a rename Save
+/// cannot slip in between — and runs the automatic summary's path off the main actor, keeping the summary it replaces
+/// (`keepingPreviousSummary: true`). Nothing waits for it at Quit: a Quit ends it like the auto-summary (the disclosure
+/// stamped before anything was sent stays true; the old summary is untouched, since its backup is made only right
+/// before the new one is written).
+@MainActor @Observable public final class MeetingSummaryRunner {
+    /// `transcript`, `config`, `keepingPrevious` → the outcome. The app's is `MeetingSummarizer.summarizeIfConfigured`.
+    public typealias Summarize = @Sendable (_ transcript: URL, _ config: Config, _ keepingPrevious: Bool) async -> SummaryOutcome
+
+    /// The run going on, or the last one that failed.
+    public private(set) var run: MeetingSummaryRun?
+
+    @ObservationIgnored private let inUse: TranscriptsInUse
+    @ObservationIgnored private let summarize: Summarize
+    /// Before the run (the app: `PostRecordingWork.begin`) and after it (the index told the day changed, then
+    /// `PostRecordingWork.end`), on the main actor.
+    @ObservationIgnored private let began: @MainActor (URL) -> Void
+    @ObservationIgnored private let ended: @MainActor (URL) -> Void
+
+    public init(inUse: TranscriptsInUse = .shared,
+                summarize: @escaping Summarize = { transcript, config, keep in
+                    await MeetingSummarizer.summarizeIfConfigured(transcriptPath: transcript, config: config,
+                                                                  keepingPreviousSummary: keep)
+                },
+                began: @escaping @MainActor (URL) -> Void = { _ in }, ended: @escaping @MainActor (URL) -> Void = { _ in }) {
+        self.inUse = inUse
+        self.summarize = summarize
+        self.began = began
+        self.ended = ended
+    }
+
+    /// Starts summarizing `key`'s `transcript` with `config`: nil, nothing started, while another run is going. The
+    /// caller has asked `MeetingSummaryAction.offer` in this same main-actor turn.
+    public func start(_ key: MeetingKey, transcript: URL, config: Config) -> Task<SummaryOutcome, Never>? {
+        if let run, run.state == .running { return nil }
+        inUse.begin(transcript)
+        began(transcript)
+        run = MeetingSummaryRun(key: key, state: .running)
+        let summarize = summarize, inUse = inUse
+        return Task { @MainActor in
+            let outcome = await Task.detached(priority: .userInitiated) {
+                await summarize(transcript, config, true)
+            }.value
+            inUse.end(transcript)
+            self.finish(key, outcome: outcome, config: config)
+            self.ended(transcript)
+            return outcome
+        }
+    }
+
+    private func finish(_ key: MeetingKey, outcome: SummaryOutcome, config: Config) {
+        switch outcome {
+        case .succeeded, .cancelled:
+            run = nil
+        case .failed(let why):
+            run = MeetingSummaryRun(key: key, state: .failed(why))
+        case .skipped:
+            // No route ran it: said, never a silent no-op.
+            if case .unavailable(let why) = MeetingSummaryAction.availability(config: config) {
+                run = MeetingSummaryRun(key: key, state: .failed(why))
+            } else {
+                run = MeetingSummaryRun(key: key, state: .failed(LibraryWindowText.summaryNotSetUp))
+            }
+        }
     }
 }

@@ -29,6 +29,9 @@ import Testing
 
     @Test func anImportHasOneSpaceBetweenWords() {
         #expect(ImportPlan.recordingName(fileName: "ana / ben  sync.m4a", mode: .singleStream) == "ana ben sync")
+        // `segmentSafe` collapses too, whatever reaches it: a trailing `-N` made ` N` never leaves two spaces.
+        #expect(ImportPlan.segmentSafe("a  b-2") == "a b 2")
+        #expect(ImportPlan.segmentSafe("  a \t b  ") == "a b")
     }
 
     /// Files already on disk keep their names: Save in the rename dialog with the name as it was (double space and all) is

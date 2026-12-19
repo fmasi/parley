@@ -146,6 +146,11 @@ public enum LibraryWindowText {
     public static let regenerateTitle = "Regenerate this summary?"
     public static let regenerateMessage = "The current summary is kept beside the transcript, in a file named “…\(SummaryBackup.marker)<date>.md”."
     public static let regenerateAction = "Regenerate"
+    /// The first Summarize to a remote host this transcript has not been sent to.
+    public static func firstSendTitle(_ host: String?) -> String {
+        host.map { "Send this transcript to \($0)?" } ?? "Send this transcript to your summary endpoint?"
+    }
+    public static let firstSendAction = "Send and Summarize"
     public static let summaryTab = "Summary"
     public static let transcriptTab = "Transcript"
     public static let changedSinceRead = "This recording changed since Parley last read it. Updating…"

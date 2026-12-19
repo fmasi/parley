@@ -949,6 +949,24 @@ struct MeetingSummarizerRegenerateTests {
         #expect(try String(contentsOf: summary, encoding: .utf8) == "old notes")
     }
 
+    /// The backup is made right before the write; a write that then fails leaves the old summary in place, so its copy
+    /// goes (it would only be a stray duplicate).
+    @Test func aWriteThatFailsAfterTheBackupTakesTheBackupAway() async throws {
+        let (dir, transcript, summary) = try recording()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // A summary that is a folder: it copies aside, but nothing can be written over it.
+        try FileManager.default.removeItem(at: summary)
+        try FileManager.default.createDirectory(at: summary, withIntermediateDirectories: false)
+        try "x".write(to: summary.appendingPathComponent("inside"), atomically: true, encoding: .utf8)
+        let outcome = await MeetingSummarizer.runSummary(transcriptPath: transcript, provider: Fixed(text: "new notes"),
+                                                         endpoint: "http://localhost:1234", keepingPrevious: true)
+        guard case .failed = outcome else {
+            Issue.record("expected a failure, got \(outcome)")
+            return
+        }
+        #expect(try backups(in: dir).isEmpty)
+    }
+
     @Test func theAutoSummaryKeepsNoBackup() async throws {
         let (dir, transcript, summary) = try recording()
         defer { try? FileManager.default.removeItem(at: dir) }

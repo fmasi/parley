@@ -44,7 +44,7 @@ private struct LoadedMeeting: View {
     let onOpenSettings: () -> Void
 
     @State private var tab: MeetingDetailTab
-    @State private var confirmingRegenerate = false
+    @State private var confirmingSummary = false
 
     init(model: LibraryModel, shown: MeetingDetailPresentation, content: MeetingDetailContent,
          onRename: @escaping (URL) -> Void, onReveal: @escaping (URL) -> Void, onOpenSettings: @escaping () -> Void) {
@@ -144,7 +144,7 @@ private struct LoadedMeeting: View {
     // MARK: - Summary
 
     @ViewBuilder private var summary: some View {
-        let offer = model.summaryOffer(for: shown.key, hasSummary: shown.summary != nil)
+        let offer = model.summaryOffer(for: shown.key, hasSummary: shown.summary != nil, disclosure: content.record.disclosure)
         if let summary = shown.summary {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -168,14 +168,14 @@ private struct LoadedMeeting: View {
         }
     }
 
-    /// Summarize (no summary) or Regenerate Summary… (asks first: the old one is kept as a backup), with what it would do or
+    /// Summarize (no summary) or Regenerate Summary… (asks first: the old one is kept as a backup; so does a first send to a remote host), with what it would do or
     /// why it is off underneath, and the last failure. Everything it decides is `MeetingSummaryAction`'s.
     private func summaryControls(_ offer: MeetingSummaryAction.Offer, alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 6) {
             HStack(spacing: 8) {
                 if offer.isRunning { ProgressView().controlSize(.small) }
                 Button(offer.title) {
-                    if offer.confirmation != nil { confirmingRegenerate = true } else { runSummary() }
+                    if offer.confirmation != nil { confirmingSummary = true } else { runSummary() }
                 }
                 .disabled(!offer.isEnabled)
                 if offer.opensSettings {
@@ -191,7 +191,7 @@ private struct LoadedMeeting: View {
                 warning(failure)
             }
         }
-        .confirmationDialog(offer.confirmation?.title ?? "", isPresented: $confirmingRegenerate, titleVisibility: .visible) {
+        .confirmationDialog(offer.confirmation?.title ?? "", isPresented: $confirmingSummary, titleVisibility: .visible) {
             Button(offer.confirmation?.action ?? LibraryWindowText.regenerateAction) { runSummary() }
             Button("Cancel", role: .cancel) {}
         } message: {

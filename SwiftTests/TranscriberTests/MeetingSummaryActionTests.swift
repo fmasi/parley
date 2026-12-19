@@ -186,4 +186,98 @@ import Testing
         let again = try #require(try SummaryBackup.keepAside(summary))
         #expect(again != kept, "a second backup never overwrites the first")
     }
+
+    // MARK: - A first send to a remote host asks (review)
+
+    @Test func theFirstSendToARemoteHostAsksNamingItAndALocalEndpointNeverAsks() {
+        let remote = MeetingSummaryAction.Availability.available(.remote("api.openai.com"))
+        let first = MeetingSummaryAction.offer(for: Self.key, hasSummary: false, availability: remote, pause: nil, run: nil,
+                                               inFlight: false, disclosure: #"{"transcript_transmitted":false,"transcript_transmitted_to":[]}"#)
+        #expect(first.confirmation?.title.contains("api.openai.com") == true)
+        #expect(first.confirmation?.message.contains("api.openai.com") == true)
+        let none = MeetingSummaryAction.offer(for: Self.key, hasSummary: false, availability: remote, pause: nil, run: nil,
+                                              inFlight: false, disclosure: nil)
+        #expect(none.confirmation != nil, "no stamp read: it asks")
+        let sentBefore = MeetingSummaryAction.offer(for: Self.key, hasSummary: false, availability: remote, pause: nil, run: nil,
+                                                    inFlight: false, disclosure: #"{"transcript_transmitted":true,"transcript_transmitted_to":["remote (api.openai.com)"]}"#)
+        #expect(sentBefore.confirmation == nil, "it already went there")
+        let elsewhere = MeetingSummaryAction.offer(for: Self.key, hasSummary: false, availability: remote, pause: nil, run: nil,
+                                                   inFlight: false, disclosure: #"{"transcript_transmitted_to":["remote (other.example)"]}"#)
+        #expect(elsewhere.confirmation != nil, "another host is another send")
+        let local = MeetingSummaryAction.offer(for: Self.key, hasSummary: false, availability: .available(.thisMac("localhost:1234")),
+                                               pause: nil, run: nil, inFlight: false, disclosure: nil)
+        #expect(local.confirmation == nil)
+    }
+
+    // MARK: - The run (review: in Core, claimed before anything awaits, one at a time for the app)
+
+    @MainActor @Test func startClaimsTheTranscriptBeforeAnythingAwaitsAndKeepsThePreviousSummary() async throws {
+        let inUse = TranscriptsInUse()
+        let gate = AsyncGate()
+        let seen = Box<[Bool]>([])
+        var began: [URL] = [], ended: [URL] = []
+        let runner = MeetingSummaryRunner(inUse: inUse, summarize: { _, _, keep in
+            seen.value.append(keep)
+            await gate.wait()
+            return .succeeded
+        }, began: { began.append($0) }, ended: { ended.append($0) })
+        let transcript = URL(fileURLWithPath: "/lib/2026-12-16/140000-weekly.json")
+        let task = try #require(runner.start(Self.key, transcript: transcript, config: .default))
+        // Same main-actor turn as the start: nothing has awaited yet.
+        #expect(inUse.contains(transcript), "a session rename now waits")
+        #expect(began == [transcript])
+        #expect(runner.run == MeetingSummaryRun(key: Self.key, state: .running))
+        #expect(runner.start(Self.other, transcript: transcript, config: .default) == nil, "one at a time")
+        await gate.open()
+        #expect(await task.value == .succeeded)
+        #expect(seen.value == [true], "a Regenerate keeps the summary it replaces")
+        #expect(!inUse.contains(transcript))
+        #expect(ended == [transcript])
+        #expect(runner.run == nil)
+    }
+
+    @MainActor @Test func aFailedOrSkippedRunIsKeptWithItsReason() async throws {
+        let outcome = Box<SummaryOutcome>(.failed("Couldn't reach the summary endpoint"))
+        let runner = MeetingSummaryRunner(inUse: TranscriptsInUse(), summarize: { _, _, _ in outcome.value })
+        let transcript = URL(fileURLWithPath: "/lib/2026-12-16/140000-weekly.json")
+        _ = await runner.start(Self.key, transcript: transcript, config: .default)?.value
+        #expect(runner.run == MeetingSummaryRun(key: Self.key, state: .failed("Couldn't reach the summary endpoint")))
+        outcome.value = .skipped
+        _ = await runner.start(Self.key, transcript: transcript, config: .default)?.value
+        #expect(runner.run == MeetingSummaryRun(key: Self.key, state: .failed(LibraryWindowText.summaryNotSetUp)))
+        outcome.value = .cancelled
+        _ = await runner.start(Self.key, transcript: transcript, config: .default)?.value
+        #expect(runner.run == nil)
+    }
+
+    // MARK: - A rename rewrites the backup's footer too (review)
+
+    @Test func aRenameMovesTheBackupAndPointsItsFooterAtTheNewTranscript() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("backup-rename-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let transcript = dir.appendingPathComponent("140000-weekly.json")
+        try TranscriptAssembler.write(TranscriptAssembler.assemble(
+            segments: [LabeledSegment(start: 0, end: 2, speaker: "Alice", text: "hi", source: "")], audioPaths: [],
+            outputFormat: "json", language: "en", numSpeakers: nil, diarization: false, dualStream: false), to: transcript)
+        let footer = "notes\n\n---\n*Source transcript: `140000-weekly.json`*\n"
+        try footer.write(to: dir.appendingPathComponent("140000-weekly-summary.md"), atomically: true, encoding: .utf8)
+        let backup = "140000-weekly" + SummaryBackup.marker + "20261216-140509.md"
+        try footer.write(to: dir.appendingPathComponent(backup), atomically: true, encoding: .utf8)
+        try SessionRenamer.rename(transcript: transcript, toName: "planning")
+        let moved = dir.appendingPathComponent("140000-planning" + SummaryBackup.marker + "20261216-140509.md")
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(backup).path))
+        #expect(try String(contentsOf: moved, encoding: .utf8).contains("*Source transcript: `140000-planning.json`*"))
+    }
+}
+
+/// A value a `@Sendable` test closure can change.
+private final class Box<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Value
+    init(_ value: Value) { _value = value }
+    var value: Value {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
 }
