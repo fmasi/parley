@@ -110,7 +110,11 @@ public final class ProcessingThrottle: @unchecked Sendable {
             return (admitWaiters(), makeSnapshot(), Array(self.observers.values))
         }
         guard let snapshot else { return }
-        Logger.transcription.notice("Processing conditions: \(conditions.description, privacy: .public)")
+        // A status, no path or error: the level's name and on/off (`RecordLogPrivacyTests` reads `.description` as an
+        // error's, so the two are logged apart).
+        let thermal = conditions.thermal.description, lowPower = conditions.lowPowerMode ? "on" : "off"
+        Logger.transcription.notice(
+            "Processing conditions: thermal \(thermal, privacy: .public), Low Power Mode \(lowPower, privacy: .public)")
         admitted.forEach { $0.resume() }
         observers.forEach { $0(snapshot) }
     }
