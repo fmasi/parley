@@ -36,7 +36,7 @@ public enum DiarizationComputeUnits: String, Codable, Equatable, Sendable {
 /// Speaker diarization using FluidAudio's OfflineDiarizerManager.
 /// Uses pyannote segmentation + WeSpeaker embeddings + VBx clustering.
 /// Models must be pre-downloaded via preDownloadModels() during setup.
-public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
+public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, ModelReleasing {
     /// Keyed by effective forced speaker count; 0 = unforced (the hot path).
     private var managers: [Int: OfflineDiarizerManager] = [:]
 
@@ -126,6 +126,43 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
         self.maxSpeakers = maxSpeakers
         self.excludeOverlap = excludeOverlap
         self.computeUnits = computeUnits
+        ResidentModels.register(self)
+    }
+
+    // MARK: - Releasing the models
+
+    /// The passes and embeddings in flight on these managers, and a release waiting for them.
+    private var residency = ModelResidency()
+
+    /// `body` on the models, through the gate, counted in flight: a release asked for meanwhile waits for it, and
+    /// happens when the last one ends.
+    private func onModels<T>(_ use: SpeakerModelGate.Use, _ body: () async throws -> T) async rethrows -> T {
+        residency.began()
+        defer { if let reason = residency.ended() { dropManagers(reason) } }
+        switch use {
+        case .pass: return try await modelGate.pass(body)
+        case .embedding: return try await modelGate.embedding(body)
+        }
+    }
+
+    /// Let every manager go — the unforced one, the forced count's and an embedding's own — until the next pass
+    /// reloads from the local cache (about 135 ms, FluidAudio offline). An idle manager holds about 0.9 GB on the GPU
+    /// (about half that on the Neural Engine). Asked for during a pass or an embedding, it happens when the last one in
+    /// flight ends: a pass never loses its models and never loads a second stack beside one dropped under it.
+    public func releaseModels(_ reason: ModelReleaseReason) async {
+        guard residency.requestRelease(reason) else {
+            Logger.transcription.info("Diarization models release (\(reason.rawValue, privacy: .public)) waits for the pass in flight")
+            return
+        }
+        dropManagers(reason)
+    }
+
+    private func dropManagers(_ reason: ModelReleaseReason) {
+        guard !managers.isEmpty else { return }
+        let count = managers.count
+        managers.removeAll()
+        forcedSlots = ForcedManagerSlots()
+        Logger.transcription.info("Diarization models released (\(reason.rawValue, privacy: .public)): \(count, privacy: .public) model stack(s)")
     }
 
     /// - Parameter numSpeakers: the user's stated speaker count for this recording, or `nil`.
@@ -136,7 +173,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
         let startTime = ContinuousClock.now
         Logger.transcription.info("FluidAudio diarization starting: \(audioPath.lastPathComponent, privacy: .sensitive)")
 
-        let result = try await modelGate.pass {
+        let result = try await onModels(.pass) {
             try await self.ensureLoaded(forcedSpeakerCount: numSpeakers).process(audioPath)
         }
         return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
@@ -152,7 +189,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
         let startTime = ContinuousClock.now
         Logger.transcription.info("FluidAudio diarization starting: \(audio.count, privacy: .public) samples (pre-decoded)")
 
-        let result = try await modelGate.pass {
+        let result = try await onModels(.pass) {
             try await self.ensureLoaded(forcedSpeakerCount: numSpeakers).process(audio: audio, progressCallback: progress)
         }
         return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
@@ -178,7 +215,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
         progress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> PreparedSpeakerAnalysis {
         let startTime = ContinuousClock.now
-        let prepared = try await modelGate.pass {
+        let prepared = try await onModels(.pass) {
             try await self.ensureLoaded(forcedSpeakerCount: speakerCountHint).prepare(audio: audio, progressCallback: progress)
         }
         let elapsed = ContinuousClock.now - startTime
@@ -193,7 +230,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
     public func cluster(_ prepared: PreparedSpeakerAnalysis, numSpeakers: Int?) async throws -> DiarizationResult {
         guard let analysis = prepared.payload as? PreparedDiarization else { throw ForeignSpeakerAnalysis() }
         let startTime = ContinuousClock.now
-        let result = try await modelGate.pass {
+        let result = try await onModels(.pass) {
             try await self.ensureLoaded(forcedSpeakerCount: numSpeakers).cluster(analysis)
         }
         return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
@@ -270,7 +307,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
     /// been evicted during it, alive as a second model stack for as long as the embedding held it.
     public func embed(audio: [Float], spans: [Range<TimeInterval>]) async throws -> [[Float]] {
         guard !spans.isEmpty else { return [] }
-        return try await modelGate.embedding {
+        return try await onModels(.embedding) {
             let mgr: OfflineDiarizerManager
             if let loaded = self.managers[0] ?? self.forcedSlots.held.last.flatMap({ self.managers[$0] }) {
                 mgr = loaded
@@ -361,7 +398,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
     /// count pays one model load (from the local cache — no download) the first time that count
     /// is used.
     ///
-    /// Besides the unforced one (key 0, never evicted), ONE forced count is kept (`ForcedManagerSlots`),
+    /// Besides the unforced one (key 0, never evicted; all of them go together on `releaseModels`), ONE forced count is kept (`ForcedManagerSlots`),
     /// and it is released BEFORE another loads. Keying without a bound let every distinct count
     /// accumulate its own manager, each holding the full pyannote + WeSpeaker + VBx models — capped at
     /// 21 only by the UI stepper's 1...20 range, which is not a property this actor should depend on.
@@ -446,7 +483,7 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding {
             return existing
         }
 
-        // Key 0 (unforced) is kept permanently and evicts nothing. A forced count takes its slot; a
+        // Key 0 (unforced) is kept until the models are released (`releaseModels`) and evicts nothing. A forced count takes its slot; a
         // concurrent load may have filled the slots meanwhile, so whatever the bound now drops goes.
         if key != 0 {
             for evicted in forcedSlots.loaded(key) { managers[evicted] = nil }

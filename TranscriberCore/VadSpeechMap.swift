@@ -42,10 +42,31 @@ public struct SpeechRegion: Sendable {
 
 /// Wraps FluidAudio's VadManager to produce a speech map for quality filtering.
 /// Runs concurrently with diarization — near-zero added latency (RTFx ~100x).
-public actor VadSpeechMap {
+public actor VadSpeechMap: ModelReleasing {
     private var manager: VadManager?
+    /// The analyses in flight, and a release waiting for them.
+    private var residency = ModelResidency()
 
-    public init() {}
+    /// Released on memory pressure with every other holder (`ResidentModels`).
+    public init() {
+        ResidentModels.register(self)
+    }
+
+    /// Whether the Silero model is loaded now (the tests' view).
+    var isLoaded: Bool { manager != nil }
+
+    /// Let the Silero model go until the next analysis reloads it from the local cache (FluidAudio offline).
+    /// Asked for during an analysis, it happens when the last one in flight ends.
+    public func releaseModels(_ reason: ModelReleaseReason) async {
+        guard residency.requestRelease(reason) else { return }
+        unload(reason)
+    }
+
+    private func unload(_ reason: ModelReleaseReason) {
+        guard manager != nil else { return }
+        manager = nil
+        Logger.transcription.info("VAD model released (\(reason.rawValue, privacy: .public))")
+    }
 
     /// Analyze audio and return speech regions with probabilities.
     /// Returns nil if VAD model is not cached (graceful degradation), or if the file holds no samples.
@@ -55,6 +76,8 @@ public actor VadSpeechMap {
             return nil
         }
         let startTime = ContinuousClock.now
+        residency.began()
+        defer { if let reason = residency.ended() { unload(reason) } }
         let mgr = try await ensureLoaded()
         // Not `mgr.process(audioPath)`: FluidAudio's file path decodes the whole file at its own rate
         // first, then resamples it in one pass. A 61-minute 48 kHz chunk took 2.0 GB and 20 s that way;
@@ -84,6 +107,8 @@ public actor VadSpeechMap {
         // degradation as the model-not-cached case above, just for an input that can't hold one.
         guard !samples.isEmpty else { return nil }
         let startTime = ContinuousClock.now
+        residency.began()
+        defer { if let reason = residency.ended() { unload(reason) } }
         let mgr = try await ensureLoaded()
         let results = try await mgr.process(samples)
         return Self.regions(from: results, startTime: startTime)

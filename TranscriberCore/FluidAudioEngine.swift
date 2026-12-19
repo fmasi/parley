@@ -17,7 +17,7 @@ public struct TokenTiming: Sendable {
 
 /// Transcription engine backed by FluidAudio (Parakeet model, CoreML/ANE).
 /// Fastest engine in benchmarks (~7s for 17min audio). Supports 25 EU languages.
-public actor FluidAudioEngine: TranscriptionEngine {
+public actor FluidAudioEngine: TranscriptionEngine, ModelReleasing {
     /// Hugging Face repo slug for the Parakeet TDT 0.6B v3 (CoreML) model.
     /// Bump alongside FluidAudio if the SDK starts pulling a different default repo.
     public static let parakeetRepoSlug = "FluidInference/parakeet-tdt-0.6b-v3-coreml"
@@ -26,15 +26,19 @@ public actor FluidAudioEngine: TranscriptionEngine {
     public static let sdkLabel = "FluidAudio 0.18.x"
 
     private var manager: AsrManager?
-    private let unloadTimeout: TimeInterval
-    private var unloadTask: Task<Void, Never>?
+    /// The transcribes in flight, and a release waiting for them: the model is never dropped under a pass.
+    private var residency = ModelResidency()
     private lazy var textNormalizer = TextNormalizer()
 
     public nonisolated let name = "FluidAudio"
 
-    public init(unloadTimeoutMinutes: Int = 60) {
-        self.unloadTimeout = TimeInterval(unloadTimeoutMinutes * 60)
+    /// Released on memory pressure with every other holder (`ResidentModels`).
+    public init() {
+        ResidentModels.register(self)
     }
+
+    /// Whether the Parakeet model is loaded now (the tests' view).
+    var isLoaded: Bool { manager != nil }
 
     public nonisolated func isReady() -> Bool {
         Self.isModelCached()
@@ -119,8 +123,9 @@ public actor FluidAudioEngine: TranscriptionEngine {
     }
 
     public func transcribe(audioPath: URL, language: String? = nil, audioSource: AudioSourceType = .system) async throws -> [TranscriptSegment] {
+        residency.began()
+        defer { if let reason = residency.ended() { unloadModel(reason) } }
         let mgr = try await ensureLoaded()
-        cancelUnloadTimer()
 
         let startTime = ContinuousClock.now
 
@@ -165,7 +170,6 @@ public actor FluidAudioEngine: TranscriptionEngine {
 
         Logger.transcription.info("FluidAudio complete: \(segments.count) segments in \(seconds)s (confidence: \(confidence))")
 
-        scheduleUnload()
         // Deduplication happens in the callers' transcribeStream, where the dropped count is recorded (P2).
         return segments
     }
@@ -230,23 +234,21 @@ public actor FluidAudioEngine: TranscriptionEngine {
         return mgr
     }
 
-    private func scheduleUnload() {
-        unloadTask?.cancel()
-        unloadTask = Task { [weak self, unloadTimeout] in
-            try? await Task.sleep(for: .seconds(unloadTimeout))
-            guard !Task.isCancelled else { return }
-            await self?.unloadModel()
+    /// Let the Parakeet model go (about 0.43 GB, most of it on the Neural Engine, outside this process's own
+    /// footprint) until the next `transcribe` reloads it from the local cache: under half a second, FluidAudio
+    /// offline. Asked for during a `transcribe`, it happens when the last one in flight ends.
+    public func releaseModels(_ reason: ModelReleaseReason) async {
+        guard residency.requestRelease(reason) else {
+            Logger.transcription.info("FluidAudio model release (\(reason.rawValue, privacy: .public)) waits for the transcription in flight")
+            return
         }
+        unloadModel(reason)
     }
 
-    private func cancelUnloadTimer() {
-        unloadTask?.cancel()
-        unloadTask = nil
-    }
-
-    private func unloadModel() {
+    private func unloadModel(_ reason: ModelReleaseReason) {
+        guard manager != nil else { return }
         manager = nil
-        Logger.transcription.info("FluidAudio model unloaded after idle timeout")
+        Logger.transcription.info("FluidAudio model released (\(reason.rawValue, privacy: .public))")
     }
 }
 
