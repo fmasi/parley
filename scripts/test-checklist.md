@@ -2234,3 +2234,40 @@ Activity Monitor's Memory column is the same number). Note each number in the PR
 - [ ] **MR-07 The library on the return to idle.** With the Meetings window closed, Record 1 min, Stop.
       PASS: the log stream above shows ONE "Library reconcile: … read" line after the transcript is written, not
       two back to back (before this change); the new recording is in the Meetings window when you open it.
+
+## Thermal and Low Power Mode, and the profiling tools (perf/thermal-and-profiling) — added 2026-12-19
+
+Install with `python3 scripts/dev.py` (a release build). Keep a log stream open:
+`/usr/bin/log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | grep -E "Processing conditions|Chunk|Library"`.
+Synthetic speech only (`say`, or the AMI file played through the speakers). Low Power Mode: System Settings → Battery
+(or `sudo pmset -a lowpowermode 1`, and `0` to undo).
+
+- [ ] **TP-01 Low Power Mode, two chunks at once.** Turn Low Power Mode on. The log says "Processing conditions:
+      thermal …, Low Power Mode on". Set `"chunk_duration_minutes": 10` in config.json, relaunch, record with speech
+      throughout and Stop about 15 s after the log says "Chunk 0 processing started" (just past 10 min). PASS: while the first chunk is still processing at the Stop, the menu shows "Low Power
+      Mode: transcribing one part of the recording at a time." until the second chunk starts; the log's "Chunk 1
+      processing started" comes after "Chunk 0 processing complete"; the transcript has both chunks' words, no
+      `asr_failed`; the line is gone afterwards. Note the Stop-to-transcript time.
+- [ ] **TP-02 The same with Low Power Mode off.** Repeat TP-01 with it off. PASS: the two chunks' "processing
+      started" lines overlap as before, no menu line. Note the Stop-to-transcript time beside TP-01's.
+- [ ] **TP-03 Low Power Mode and the Meetings list.** With Low Power Mode on, record 1 min and Stop. PASS: the
+      Meetings window shows the new recording (the index ran, in the background), no "waits" line in the menu.
+- [ ] **TP-04 A heavy re-detect in Low Power Mode.** On a recording of an hour or more, Re-detect "This side" at 2 with
+      Low Power Mode on, then off. PASS: both finish with the same speakers; note both times. Low Power Mode may take
+      longer; the dialog never stalls.
+- [ ] **TP-05 Heat, if it happens.** During TP-01 on the MacBook Air, or any long recording on it, watch for
+      "Processing conditions: thermal serious" (or critical). If it shows: the menu's line names the heat while a
+      chunk waits ("The Mac is hot: …"), and when the Meetings list would update it says "the Meetings list updates once
+      it cools down"; after "thermal nominal/fair" the list updates on its own. Note whether it happened at all and
+      the longest stretch it lasted.
+- [ ] **TP-06 Footprint sampler on the M1 Air.** `python3 scripts/footprint-sampler.py -i 2 --thermal -o
+      ~/Desktop/tp06.csv` during: 5 min idle after a fresh launch, a 30-min recording and its processing, a Re-detect.
+      PASS: the CSV has a row every ~2 s, the helper's columns are empty while idle, and the summary prints idle /
+      peak / lifetime peak for both. Note idle, peak during processing, re-detect peak, and `sysctl vm.swapusage`
+      before and after (docs/profiling.md §6).
+- [ ] **TP-07 Signposts.** `xcrun xctrace record --template 'Time Profiler' --instrument 'os_signpost' --attach Parley
+      --time-limit 600s --output ~/Desktop/tp07.trace`, then record 2 min and Stop. PASS: Instruments' os_signpost
+      lane under `eu.fmasi.parley` / `performance` shows `chunk`, `transcribe`, `diarize`, `vad`, `archive`,
+      `finalize` (and `library-pass`); their arguments are numbers only, no names or text.
+- [ ] **TP-08 Neural Engine vs GPU on the Air.** docs/profiling.md §6's `diarization_compute_units` recipe, three
+      runs each. Note median time and peak footprint per value, and whether the speakers agree.

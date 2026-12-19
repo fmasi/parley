@@ -402,6 +402,29 @@ In `session.json` the same stamp is persisted under `provenance`, with the per-s
 
 The menu's "Transcribe a File…" (or a file dropped on the menu panel) turns an existing audio or video file into a normal recording, only while idle and not while the naming dialog is open (`RecordingCoordinator+Import.swift`). The file is probed (`ImportedRecording.probe`, bounded: a file on a share that stopped answering is named as such): one with no audio track (a screen recording without sound) or that AVFoundation cannot read is refused with a notification and the menu's error row. So is one longer than 3 hours (`ImportLimits.maxImportHours`: an import goes through the pipeline as one run and its memory grows by about 1 GB per hour of audio; a file whose length is not known up front is stopped at the limit during its decode) and one the disk cannot hold — its streams, an archive and the 200 MB headroom (`ImportLimits`). Its audio is written into **today's** day folder as `HHmmss-<file name>.wav` (the import time, not the file's creation date, which copies and downloads reset; the file's own dates go in `metadata.import`). A Parley archive (one stereo AAC track, named `HHmmss[-name].m4a`) is split back into `<base>.wav` (R, system) and `<base>_mic.wav` (L, mic) and transcribed dual-stream; every other file, stereo or multi-track included, has **every audio track** mixed to one stream (a screen recording's voice on its second track is never imported as the first track's silence) and is transcribed and diarized as the remote side, as a recording with no mic stream is. The write is all or nothing: a reader that does not start or stops part-way (a damaged file), a disk write failure, or fewer frames written than decoded is refused and its work files removed — never a shorter transcript that looks complete. An extraction with no decoded buffer for 30 s is called not answering. `TranscriptionRunner.run` does the rest (Stages 3–9); the single-stream WAV is then archived with `AudioArchiver.archiveSystemOnly` to `<base>.m4a` (L silent, R the audio) and the storage limit's pass runs, as after a recording (its own archive protected; the transcript is kept). The transcript gets `metadata.import` (`source_name`, `source_created`, `source_modified`, `source_channels`, `source_audio_tracks`, `mode`, `imported_at`); the summary dates the meeting by `source_created` when there is one. The completion notice, the rename dialog and the auto-summary follow as after a recording. **A meeting comes first**: Record stays offered during an import. Once the recording's pre-flight passed (a refused start leaves the import running), it stops an import still preparing its audio (its files removed; "File Transcription Stopped": import it again later), or — once transcribing, one engine call that cannot be interrupted — lets it finish in the background: the recording starts at once, the import's transcript is kept and announced without the rename dialog, its notice saying no summary was made. Until then it counts as work an exit would cut short, and its transcript is not renamed. Queueing the import behind the recording was rejected: the file can be imported again, the meeting cannot be recorded again. Quit asks before stopping an import (beside a recording, the recording's Quit question covers both; Cancel keeps both); while it runs, `import.json` beside the recovery file names its work files — all named from its own base name, the split's intermediates included, and the mode saying which, so the next launch removes what an outside quit or a crash left (unless a transcript names them). The user's file is only read: never moved, renamed or deleted.
 
+### Thermal and Low Power Mode
+
+Parley reads the Mac's thermal state (`ProcessInfo.thermalState`) and Low Power Mode (`isLowPowerModeEnabled`) at launch and again on each of their change notifications, never on a timer, and logs every change (`Processing conditions: thermal …, Low Power Mode …`, category `transcription`). A pure policy (`ProcessingPolicy`) decides what Parley's own processing may do; `ProcessingThrottle` carries it out for the whole process.
+
+| | Cool, mains power (`nominal`, `fair`) | Low Power Mode | Hot (`serious`, `critical`) |
+|---|---|---|---|
+| A recording's chunks | side by side, `chunk_processing_qos` | **one at a time**, utility at most | **one at a time**, utility at most |
+| Finalize, a file's transcription | `chunk_processing_qos` | utility at most | utility at most |
+| Re-detect | user-initiated | utility | utility |
+| Library index pass | utility | background | **waits until the Mac cools** |
+| Voice-print back-fill (not wired yet) | utility | background | **waits until the Mac cools** |
+| Auto-summary | runs | runs | runs |
+
+What never changes: **capture** (the helper, rotation, start and stop are outside the policy); **no chunk is skipped or dropped** — a chunk that waits for the one running is still in the processor's books, so a Stop's bounded wait on its chunks (the length of the audio still being processed, never under 5 minutes) covers it, and one at a time is the same work, less of it at once; the rotation's hand-over (`processChunk`) never waits. "Utility at most" keeps a QoS the user configured lower, and never goes below utility otherwise: background QoS on a hot laptop can starve, and a Stop must finish. A chunk already running when the Mac heats up finishes as it started; a pass already running finishes too.
+
+Work that waits is said: the menu shows one quiet line (`ProcessingNotice`: "The Mac is hot: transcribing one part of the recording at a time; the Meetings list updates once it cools down.") while something actually waits, and nothing when nothing does. It resumes on its own when the state improves: a waiting chunk starts as soon as the running one ends or the Mac cools, a deferred index pass when the Mac is no longer hot.
+
+The auto-summary is **not** deferred, on purpose: it runs once, when the rename dialog closes, on a transcript the user may rename next, and its model runs in another process (a local server, or macOS for Apple Intelligence) that Parley's QoS does not reach. Deferring it would need a queue that survives a quit and follows a rename; whether it is worth that is the owner's decision.
+
+FluidAudio's offline diarizer starts its workers at `.userInitiated`, hard-coded in the dependency (`OfflineDiarizerManager`): Parley's QoS does not reach them, so on a hot Mac the diarization part of a chunk still asks for user-initiated CPU. Not patched here (a change in the dependency needs an upstream issue, which the owner files or approves). Serialising the chunks is what bounds it meanwhile.
+
+Measuring all this: docs/profiling.md.
+
 ---
 
 ## 4. Echo Deduplication Deep Dive
@@ -595,7 +618,8 @@ The ratio is used by `LMStudioSummaryProvider` to estimate token count and selec
 
 All Swift components log via `os.Logger` with:
 - **Subsystem:** `eu.fmasi.parley`
-- **Categories:** `audio`, `transcription`, `state`, `config`, `permissions`, `files`
+- **Categories:** `audio`, `transcription`, `state`, `config`, `permissions`, `files`, `library`
+- **Signposts:** category `performance`, intervals around the expensive stages (`PerformanceSignposts`; docs/profiling.md §2)
 
 ```bash
 # All logs (debug + info + error) — use during development
