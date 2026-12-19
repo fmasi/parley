@@ -1,15 +1,17 @@
 import Foundation
 
 /// What Settings says after a model update check, and whether it offers a re-download (#349).
-/// Every message names an action the app actually has: a re-download where one would change the
-/// files Parley loads, a Parley update where only new files were published.
+/// Every message names an action the app actually has — a re-download where one would change the
+/// files Parley loads — or says there is nothing to do. Files Hugging Face added beside the ones Parley
+/// loads are named, never promised to a Parley update: no version of Parley loads them
+/// (`Encoder_v2.mlmodelc` is an SDK opt-in; owner feedback, 0.13.0-beta.1).
 public enum ModelUpdateNotice {
     public static func message(for status: ManifestUpdateStatus) -> String {
         switch status {
         case .upToDate(let sha):
             return "Up to date (\(short(sha)))."
         case .loadedFilesUnchanged(let local, let remote, let allAdded):
-            // Only model files and their JSON make "a Parley update would bring it in" true; a README never would.
+            // Only model files and their JSON are worth naming; a README is not.
             let added = allAdded.filter { name in
                 [".mlmodelc", ".mlpackage", ".json"].contains { name.hasSuffix($0) }
             }
@@ -17,9 +19,8 @@ public enum ModelUpdateNotice {
                 return "Up to date (\(short(local))). Hugging Face has a newer commit (\(short(remote))), "
                     + "but none of the files Parley uses changed."
             }
-            let verb = added.count == 1 ? "it" : "them"
-            return "Up to date (\(short(local))). Hugging Face has since added \(list(added)), which this "
-                + "version of Parley doesn't use — a Parley update would bring \(verb) in."
+            return "Up to date (\(short(local))). Hugging Face has added \(list(added)), which this "
+                + "version of Parley doesn’t use. Nothing to do."
         case .updateAvailable(let local, let remote, let when, let changed):
             let date = when.map { ", \($0.prefix(10))" } ?? ""
             return "Update available: \(list(changed)) changed on Hugging Face (\(short(local)) → \(short(remote))\(date)). "
