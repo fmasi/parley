@@ -394,3 +394,62 @@ struct AppStateTests {
         #expect(state.hasMenuAlerts)
     }
 }
+
+/// The alarms are observed by what they show: the status poll applies a snapshot and clears `helperUnresponsive` every
+/// 5 s while recording, and a write that changes nothing on screen must not wake the menu bar scene and every view that
+/// reads them.
+@MainActor @Suite struct AppStateAlarmObservationTests {
+    private final class Fired { var count = 0 }
+
+    /// Whether `change` told an observer of `alarms`.
+    private func notifies(_ state: AppState, _ change: () -> Void) -> Bool {
+        let fired = Fired()
+        withObservationTracking { _ = state.alarms } onChange: { fired.count += 1 }
+        change()
+        return fired.count > 0
+    }
+
+    private func snapshot(_ sequence: UInt64, _ kinds: [AlarmKind]) -> CaptureStatusSnapshot {
+        CaptureStatusSnapshot(helperSessionId: "1000-0", sequence: sequence, isCapturing: true,
+                              alarms: kinds.map { ActiveAlarm(kind: $0, raisedAt: Date(timeIntervalSince1970: 100), lastNotifiedAt: nil,
+                                                              message: $0.rawValue, episode: 1) }, tracks: [])
+    }
+
+    @Test func clearingAnAlarmThatIsNotUpTellsNobody() {
+        let state = AppState()
+        state.phase = .recording(since: Date())
+        #expect(!notifies(state) { state.clearAppAlarm(.helperUnresponsive) })
+        state.raiseAppAlarm(.helperUnresponsive, message: "not answering")
+        #expect(notifies(state) { state.clearAppAlarm(.helperUnresponsive) }, "clearing one that is up does")
+        #expect(state.activeAlarms[.helperUnresponsive] == nil)
+    }
+
+    @Test func aSnapshotThatChangesNothingShownTellsNobody() {
+        let state = AppState()
+        state.phase = .recording(since: Date())
+        #expect(notifies(state) { state.applyHelperSnapshot(self.snapshot(1, [.remotePermissionDenied])) }, "a new alarm does")
+        // The poll's next answer: the same alarm, a newer sequence. Adopted, nothing on screen changes.
+        var adopted = false
+        #expect(!notifies(state) { adopted = state.applyHelperSnapshot(self.snapshot(2, [.remotePermissionDenied])) })
+        #expect(adopted)
+        #expect(!notifies(state) { state.applyHelperSnapshot(self.snapshot(3, [.remotePermissionDenied])) })
+        // Adopted all the same: an older sequence is still refused after them.
+        #expect(!state.applyHelperSnapshot(snapshot(2, [])))
+        #expect(state.activeAlarms[.remotePermissionDenied] != nil)
+        #expect(notifies(state) { state.applyHelperSnapshot(self.snapshot(4, [])) }, "the alarm going does")
+        #expect(state.activeAlarms.isEmpty)
+    }
+
+    @Test func aRepeatedRaiseTellsNobody() {
+        let state = AppState()
+        state.phase = .recording(since: Date())
+        #expect(notifies(state) { state.raiseAppAlarm(.rotationFailed, message: "rotation failed") })
+        #expect(!notifies(state) { state.raiseAppAlarm(.rotationFailed, message: "rotation failed") })
+    }
+
+    @Test func aPhaseChangeWithNoAlarmsTellsNobodyAboutThem() {
+        let state = AppState()
+        #expect(!notifies(state) { state.phase = .transcribing(progress: "") })
+        #expect(!notifies(state) { state.phase = .idle })
+    }
+}
