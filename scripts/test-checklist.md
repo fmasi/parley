@@ -2257,9 +2257,10 @@ Synthetic speech only (`say`, or the AMI file played through the speakers). Low 
       longer; the dialog never stalls.
 - [ ] **TP-05 Heat, if it happens.** During TP-01 on the MacBook Air, or any long recording on it, watch for
       "Processing conditions: thermal serious" (or critical). If it shows: the menu's line names the heat while a
-      chunk waits ("The Mac is hot: …"), and when the Meetings list would update it says "the Meetings list updates once
-      it cools down"; after "thermal nominal/fair" the list updates on its own. Note whether it happened at all and
-      the longest stretch it lasted.
+      chunk waits ("The Mac is hot: …"); a recording stopped while hot still appears in the Meetings window at once;
+      the menu may say "the Meetings list’s full check waits until it cools down (10 minutes at most)" and the
+      Meetings window shows the thermometer banner, both gone after "thermal nominal/fair" or 10 minutes. Note whether
+      it happened at all and the longest stretch it lasted.
 - [ ] **TP-06 Footprint sampler on the M1 Air.** `python3 scripts/footprint-sampler.py -i 2 --thermal -o
       ~/Desktop/tp06.csv` during: 5 min idle after a fresh launch, a 30-min recording and its processing, a Re-detect.
       PASS: the CSV has a row every ~2 s, the helper's columns are empty while idle, and the summary prints idle /

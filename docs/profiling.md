@@ -184,5 +184,6 @@ never on push or pull request, a timeout, a concurrency group, SHA-pinned action
 ## 8. Thermal and Low Power Mode: what Parley does
 
 The rules are in docs/pipeline.md, "Thermal and Low Power Mode" (`ProcessingPolicy`). In short: hot or in Low Power
-Mode, a recording's chunks are transcribed one at a time and Parley's own work drops to utility; hot, the Meetings
-index waits until the Mac cools. Capture is never touched and nothing is skipped.
+Mode, a recording's chunks are transcribed one at a time (per recording) and Parley's own work drops to utility; hot,
+the Meetings index still reads the day folders it is told about, and only its full check of the folder waits, 10
+minutes at most (the window and agents are told). Capture is never touched and nothing is skipped.
