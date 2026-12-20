@@ -2306,3 +2306,57 @@ disk (its #2953), and an update check started from a status item now activates t
 - [ ] **DB-04 Tampered archive.** During `scripts/sparkle-dryrun.sh`, before clicking Install, append one byte
       to the newer zip it serves on localhost (`printf x >> <the zip>`). PASS: Sparkle refuses the update (signature error) and the installed
       app is untouched.
+
+
+## The tap's input, pauses and idle padding (fix/tap-stream-and-drift) — added 2026-12-19
+
+A release build (`python3 scripts/dev.py`), Capture Method = Core Audio Tap, the Setup helpers loaded and the log
+stream running. "Your phrase" is something you say ONLY into the microphone, never played through the speakers
+(for example "purple elephant forty two"). The remote side is a public clip: `afplay <a podcast or talk file>`.
+
+TS-01 and TS-02 need ONE device that is both an output and a microphone on one connection: a USB headset, a
+conference speakerphone, a USB-C dock or display with an audio jack, or an audio interface. Check with
+`system_profiler SPAudioDataType`: the same device lists both "Input Channels" and "Output Channels" (AirPods do
+too, but they are Bluetooth and take the older path, TS-03). The owner may not have one: if none is at hand,
+write "not run: no device" in the PR, never a tick. That is an acceptable result for TS-01 and TS-02: the fix
+does not depend on the stream order it guards against, and the unit tests cover its decisions.
+
+TS-03, TS-04, TS-05 and TS-06 are REQUIRED before relying on this change: it changes what raises `rateDrift`,
+`excessivePadding` and the new `tapIOPause` on every tap recording, and only a device shows the HAL's real pauses.
+
+- [ ] **TS-01 A headset or speakerphone as the output never puts its microphone on the other side.** Make the
+      device the default output (System Settings › Sound › Output). Record, play the clip for 30 s while you say
+      your phrase into the device's microphone twice, Stop. PASS: the log has `clocking capture off … reason:
+      outputHasInputs`; no `tapStreamLayout` in `diag <id>.diag.jsonl` (or no `.diag.jsonl` at all); `meta`
+      shows `system_format` ending in `/2ch`; listening to the RIGHT channel (`ffplay -af "pan=mono|c0=c1"
+      <id>.m4a`) you hear the clip and never your phrase; your phrase is on the left (mic) channel. Worth doing
+      once on a main build first: if your phrase IS on the right channel there, the finding is confirmed
+      (say so in the PR); if not, the order is tap first on this device, and the fix is insurance.
+      If the start fails instead with "The other side can't be recorded while the sound plays through a device
+      that also has a microphone…", note the device: no output without a microphone was found (unexpected on a
+      Mac with built-in speakers; keep the log).
+- [ ] **TS-02 Switching to that device mid-recording.** Start on the built-in speakers with the clip playing,
+      switch the output to the TS-01 device after 30 s, say your phrase, keep 30 s more, Stop. PASS: a
+      `restartInPlace` "output device changed" in the `.diag.jsonl`, the `outputHasInputs` log line, no
+      `tapStreamLayout`, the clip continues on the right channel after the switch and your phrase is never on it.
+- [ ] **TS-03 No change for the ordinary outputs.** Record 1 min on the built-in speakers, then 1 min with AirPods
+      as the output (a separate recording each). PASS: built-in: no "clocking capture off" line, `system_format`
+      `48000Hz/2ch`; AirPods: `reason: bluetoothVolatileRate` (not `outputHasInputs`); neither has
+      `tapStreamLayout`, `tapIOPause`, `rateDrift` or `excessivePadding`; both have `io_pause_count` and
+      `io_pause_seconds` in `metadata.capture.remote` (a number, 0 or more); the remote at correct pitch by ear.
+- [ ] **TS-04 Hanging up is not a rate drift (#308 / #333).** A real call over AirPods (join from your iPhone as
+      the other participant), hang up from the Mac, keep recording 15 s, Stop. PASS: no `rateDrift` in the
+      `.diag.jsonl` (before this change one came at the hang-up, around 42–44 kHz) and no `rate_drift` entry in
+      `metadata.capture.remote`; `io_pause_count` is 1 or more there (the hang-up's pause, counted). A `tapIOPause`
+      at the hang-up is not expected (the pause is short, or the output idle): if one appears, note its `seconds`
+      and `idle_ticks`. If a `rateDrift` still appears, keep the log lines around it ("RATE DRIFT: declared …
+      Output device now reports …Hz") and the `.diag.jsonl`: a changed output rate there means a real rate
+      change, which would leave gotcha 123's explanation of the hang-up wrong.
+- [ ] **TS-05 Nothing playing for a while is not padding.** (a) Record, wait 90 s with nothing playing (longer
+      than the padder's 60 s cap), then play the clip 2 min, Stop. (b) Record, play the clip 30 s, nothing for
+      2 min, the clip 2 min more, Stop. PASS for both: no `excessivePadding` and no `tapIOPause` in the
+      `.diag.jsonl` and the notice is not "capture anomalies" (before this change both read "capture anomalies"). In (b) a `padCapExceeded` for the 2-minute gap is
+      expected and unchanged (gotcha 125); the clip after the gap is in time with the mic (clap once near the
+      speakers after the gap: the clap on both channels lines up).
+- [ ] **TS-06 Real drifts are still caught.** Repeat "Drift healed in seconds (#308)" and "Bluetooth connects
+      mid-recording" under Rate integrity above: their PASS conditions are unchanged.

@@ -244,6 +244,8 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         let micDelivered, micPad, micZero, sysDelivered, sysPad: Int64
         let tapZeros: Int64?
         let tapUnprovenZeros: Int64?
+        /// The tap's IO pauses (`TapIOPauses`); nil on SCK, which measures none.
+        let tapPauses: TapIOPauses?
         /// Each track's callback timing (#247): plain copies of fixed-size value types, summarised off
         /// the audio queue at stop.
         let micIO, systemIO: IOCycleStats
@@ -257,6 +259,7 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
                               sysDelivered: t.sysDelivered, sysPad: t.sysPad,
                               tapZeros: tapActive ? tapGuard.exactZeroFrames : nil,
                               tapUnprovenZeros: tapActive ? tapGuard.unprovenZeroFrames : nil,
+                              tapPauses: tapActive ? h.tapIOPauses() : nil,
                               micIO: io.mic, systemIO: io.system)
     }
 
@@ -291,6 +294,8 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
             remote.exactZeroSeconds = Double(counts.tapZeros ?? 0) / rate
             // The tap's alone: the mic's zero count is the handler's, and has no grant to prove.
             remote.exactZeroUnprovenSeconds = Double(counts.tapUnprovenZeros ?? 0) / rate
+            remote.ioPauseCount = counts.tapPauses?.count
+            remote.ioPauseSeconds = counts.tapPauses?.seconds
         }
         local.heartbeatCallbacks = mic?.heartbeatCount() ?? 0
         remote.heartbeatCallbacks = tap?.heartbeatCount() ?? 0
@@ -659,6 +664,10 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
             // Lock-only: the watchdog's cached last gate reading, for counting the frames written while the
             // remote was expected (round 2 item 17).
             outputHandler.systemGateOpen = { [weak self] in self?.livenessWatchdog.lastGateOpen ?? true }
+            // Lock-only: the gate and the idle readings since the last tap append (`OutputIdleLatch`), one lock.
+            outputHandler.systemTapGate = { [weak self] in
+                self?.livenessWatchdog.takeTapGate() ?? (open: true, idle: OutputIdleLatch.Reading())
+            }
             outputHandler.onStreamStopped = { [weak self, weak outputHandler] error in
                 self?.handleStreamStopped(error, from: outputHandler)
             }
@@ -1539,6 +1548,11 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         tap.onGenerationChanged = { [weak self] in self?.livenessWatchdog.arm(track: .system) }
         tap.onEvent = { [weak self] kind, severity, detail in
             self?.record(kind, severity, detail)
+        }
+        // A rebuild during the recording refused the aggregate (`TapInputLayout`): the alarm says what to do. Cleared
+        // like any failed recovery, by the next rung that succeeds or the tap's first frames.
+        tap.onLayoutRefused = { [weak self] refusal in
+            self?.raiseAlarm(.remoteRecoveryFailed, refusal.alarmMessage)
         }
         try wireTapHealer(to: tap, token: token)
         // srst: the ladder forgets the episode and runs one immediate `rebuildTap` rung, whose rebuild
