@@ -290,6 +290,25 @@ import Testing
         #expect(throttle.conditions == DeviceConditions(thermal: .serious, lowPowerMode: true), "a cancelled feed reads nothing")
     }
 
+    /// A read already queued when the feed is cancelled is not made: nothing reaches the throttle after `cancel`.
+    @Test func aCancelledFeedDropsTheReadsItQueued() {
+        let center = NotificationCenter()
+        let throttle = ProcessingThrottle(conditions: .normal)
+        let reads = ThrottleTestBox(0)
+        let firstReadHeld = DispatchSemaphore(value: 0), firstReadStarted = DispatchSemaphore(value: 0)
+        let feed = SystemDeviceConditions.start(feeding: throttle, center: center, read: {
+            reads.mutate { $0 += 1 }
+            if reads.value == 1 { firstReadStarted.signal(); firstReadHeld.wait() }
+            return DeviceConditions(thermal: .critical)
+        })
+        firstReadStarted.wait()
+        center.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)   // queued behind the held read
+        feed.cancel()
+        firstReadHeld.signal()
+        feed.drain()
+        #expect(reads.value == 1, "the queued read was dropped")
+    }
+
     @Test func aSlotIsReleasedOnce() async throws {
         // Two chunks side by side on a cool Mac. The first is released twice, then dropped (its deinit releases
         // again): the second still holds its slot, so once the Mac is hot a third waits for it.
