@@ -108,6 +108,11 @@ public final class TranscriptionRunner {
     var leftoverRemoval: @Sendable ([URL]) -> Void = { TranscriptionRunner.removeLeftoverWAVs($0) }
     private enum SetupFailure: Error { case forTesting }
 
+    /// The thermal and Low Power policy (`ProcessingPolicy`, `.fileTranscription`): a file's echo cancellation and far-end
+    /// lift run at its QoS (utility at most while hot or in Low Power Mode). Its ASR and diarization run in the caller's
+    /// task, at the caller's priority. Tests hand in their own.
+    public var throttle: ProcessingThrottle = .shared
+
     private let wavHeaderSize = 44
     private var detectedLanguages: [String] = []
 
@@ -247,7 +252,7 @@ public final class TranscriptionRunner {
                             .appendingPathComponent("parley-mic-aec-\(UUID().uuidString).wav")
                         do {
                             let system = segmentPair.system
-                            let record = try await ChunkProcessor.offThePool(qos: ProcessingThrottle.shared.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
+                            let record = try await ChunkProcessor.offThePool(qos: throttle.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
                                 try canceller.cancelEcho(micURL: micPath, systemURL: system, outputURL: cleaned)
                             }
                             echoRecords.append(record)
@@ -264,7 +269,7 @@ public final class TranscriptionRunner {
                         echoFailures += 1
                     }
                     if let lift = await Self.farEndLift(cancelled: cancelled, micURL: micPath, systemURL: segmentPair.system,
-                                                        qos: ProcessingThrottle.shared.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
+                                                        qos: throttle.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
                         liftRecords.append((index, lift))
                     }
                     let micResult = try await transcribeStream(

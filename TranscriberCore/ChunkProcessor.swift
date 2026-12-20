@@ -25,8 +25,10 @@ public final class ChunkProcessor {
     /// The bound on one session.json write — and on the quota pass after a chunk's archive (#226).
     private nonisolated let writeSeconds: Double
     private nonisolated let wavHeaderSize = 44
-    /// The thermal and Low Power policy's slots and QoS (`ProcessingThrottle`): hot or in Low Power Mode, one chunk at a time.
+    /// The thermal and Low Power policy's slots and QoS (`ProcessingThrottle`): hot or in Low Power Mode, one chunk at a
+    /// time — of this recording (`throttleGroup`): a chunk another recording still holds never makes this one's wait.
     private nonisolated let throttle: ProcessingThrottle
+    private nonisolated let throttleGroup = UUID()
     /// The QoS a chunk's own off-pool work runs at now: `chunk_processing_qos`, capped at utility while the Mac is hot or
     /// in Low Power Mode (`ProcessingPolicy`). Read when each piece of work starts.
     private nonisolated var workQoS: DispatchQoS.QoSClass {
@@ -255,7 +257,10 @@ public final class ChunkProcessor {
         self.scratchDirectory = scratchDirectory
     }
 
-    /// Process a finalized chunk in the background (non-blocking).
+    /// Process a finalized chunk in the background (non-blocking). Its task's priority is the policy's at hand-over
+    /// (`chunk_processing_qos`, utility at most while hot or in Low Power Mode) and stays so: a change of the conditions
+    /// later reaches its off-pool steps (`workQoS`, read when each starts) and its slot, not the task. A Stop that awaits
+    /// it raises it to the Stop's own priority (Swift's escalation), so the end of a recording is never held back.
     public func processChunk(_ chunk: ChunkRotator.FinalizedChunk) {
         schedule(chunk, priority: throttle.plan(for: .recordingChunk, configuredQoS: config.resolvedQos).taskPriority)
     }
@@ -264,7 +269,8 @@ public final class ChunkProcessor {
     /// chunk, and once per orphan chunk during crash recovery (`ChunkedSessionRecovery`, which
     /// awaits each orphan in turn rather than firing them concurrently). The heavy work (ASR,
     /// diarization, AAC encoding) runs off the main actor. A duplicate of a chunk still being
-    /// processed waits for the original instead of returning early.
+    /// processed waits for the original instead of returning early. It runs at its caller's priority (a Stop's, a
+    /// recovery's), not capped by the policy — the caller waits on it — but takes its slot like any other chunk.
     public nonisolated func processLastChunk(_ chunk: ChunkRotator.FinalizedChunk) async {
         let priority = Task.currentPriority
         let task = await schedule(chunk, priority: priority)
@@ -329,11 +335,11 @@ public final class ChunkProcessor {
         let scheduled = chunk
         let issues = extraIssues
         unfinishedStarts[chunk.index] = chunk.startTime
-        let throttle = throttle
+        let throttle = throttle, group = throttleGroup
         let task = Task(priority: priority) {
             // Hot or in Low Power Mode, one chunk at a time (`ProcessingPolicy`): a chunk waits here for the one
             // running, never skipped, and still counts in `unfinishedStarts`, which a Stop's bounded wait is scaled by.
-            let slot = await throttle.acquire(.recordingChunk)
+            let slot = await throttle.acquire(.recordingChunk, group: group)
             await PerformanceSignposts.interval(PerformanceSignposts.Stage.chunk, count: scheduled.index) {
                 await self.processChunkAsync(scheduled, extraIssues: issues)
             }

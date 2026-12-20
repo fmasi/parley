@@ -279,8 +279,6 @@ struct TranscriberApp: App {
         // Decoded audio a crashed or killed run left in the temp folder (up to ~2.3 GB for a two-hour call's re-detect): exact scratch
         // names only, older than this process, nothing while another Parley runs. Off the main actor, after the CLI check.
         Task.detached(priority: .background) { TemporaryAudioSweep.runAtLaunch() }
-        // A recordings folder a cloud service syncs uploads the meetings off the Mac: said in the menu, and once as a
-        // notification (`RecordingsFolderSync`). Never moves anything.
         // Thermal and Low Power (`ProcessingPolicy`): the menu's line while work waits for a cooler Mac. The throttle is
         // fed by `ProcessInfo`'s notifications (no polling); each change reads its latest snapshot on the main actor.
         Self.processingNoticeObservation = ProcessingThrottle.shared.observe { _ in
@@ -289,6 +287,8 @@ struct TranscriberApp: App {
                 if state.processingNotice != line { state.processingNotice = line }
             }
         }
+        // A recordings folder a cloud service syncs uploads the meetings off the Mac: said in the menu, and once as a
+        // notification (`RecordingsFolderSync`). Never moves anything.
         let syncCheckConfig = ConfigManager.shared
         RecordingsFolderSyncCheck.attach(state)
         Task { @MainActor in

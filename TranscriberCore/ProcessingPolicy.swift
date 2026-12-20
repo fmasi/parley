@@ -10,7 +10,8 @@ public enum ThermalLevel: Int, Sendable, Comparable, CaseIterable, CustomStringC
         case .fair: self = .fair
         case .serious: self = .serious
         case .critical: self = .critical
-        // A state a later macOS adds is read as hot: the policy then only slows Parley's own optional work.
+        // A state a later macOS adds is read as hot: chunks one at a time, required work at utility at most, optional
+        // work held (the full library check at most `LibraryIndexCoordinator.fullCheckBound`). Nothing is skipped.
         @unknown default: self = .serious
         }
     }
@@ -53,9 +54,9 @@ public struct DeviceConditions: Equatable, Hashable, Sendable, CustomStringConve
 public enum ProcessingWork: String, CaseIterable, Sendable {
     /// A recording's finalized chunk: transcribe, diarize, VAD, echo, archive, persist (`ChunkProcessor`).
     case recordingChunk
-    /// A recording's transcript merged from its chunks (`TranscriptionRunner.finalize`).
-    case recordingFinalize
     /// A whole file transcribed in one run: "Transcribe a File…", the CLI, a legacy recovery (`TranscriptionRunner.run`).
+    /// The plan reaches its echo cancellation and far-end lift (Parley's own queues); the ASR and diarization run in
+    /// the caller's task at the caller's priority (an import's, a Stop's), which the policy does not lower.
     case fileTranscription
     /// The rename dialog's Re-detect: the user waits on it.
     case redetect
@@ -70,7 +71,7 @@ public enum ProcessingWork: String, CaseIterable, Sendable {
     /// and the summary (see `ProcessingPolicy`). Only the library index and the back-fill may wait for a cooler Mac.
     public var isRequired: Bool {
         switch self {
-        case .recordingChunk, .recordingFinalize, .fileTranscription, .redetect, .summary: true
+        case .recordingChunk, .fileTranscription, .redetect, .summary: true
         case .libraryIndex, .speakerBackfill: false
         }
     }
@@ -98,11 +99,12 @@ public struct ProcessingPlan: Equatable, Sendable {
         self.qos = qos
     }
 
-    /// The Swift task priority matching `qos`.
+    /// The Swift task priority matching `qos` (`.userInitiated` and `.high` are one priority; there is no task
+    /// priority above it).
     public var taskPriority: TaskPriority {
         switch qos {
         case .userInteractive: .high
-        case .userInitiated: .medium
+        case .userInitiated: .userInitiated
         case .background: .background
         case .utility: .utility
         default: .medium
@@ -113,10 +115,14 @@ public struct ProcessingPlan: Equatable, Sendable {
 /// The thermal and Low Power policy for Parley's own processing (pure; `ProcessingThrottle` carries it out).
 ///
 /// - A cool Mac on mains power (`nominal`, `fair`): nothing changes.
-/// - Hot (`serious`, `critical`) or Low Power Mode: a recording's chunks run one at a time; required work runs at
-///   utility at most (a QoS the user configured lower is kept). Never below utility otherwise: a Stop's wait on its
-///   chunks is bounded by the audio still to process, and background QoS on a hot laptop can starve.
-/// - Hot: the library index and the back-fill wait until the Mac cools, and say so; they resume on their own.
+/// - Hot (`serious`, `critical`) or Low Power Mode: a recording's chunks run one at a time (per recording); required
+///   work runs at utility at most (a QoS the user configured lower is kept). Never below utility otherwise: a Stop's
+///   wait on its chunks is bounded by the audio still to process, and background QoS on a hot laptop can starve.
+///   What the QoS reaches is listed in docs/pipeline.md ("Thermal and Low Power Mode"): Parley's own tasks and queues,
+///   never FluidAudio's workers, and a task a Stop awaits is raised to the Stop's priority by Swift itself.
+/// - Hot: the library index's full check and the back-fill wait until the Mac cools, and say so; they resume on their
+///   own. The index's day-folder passes still run (a recording just finished must appear), in the background, and its
+///   full check waits at most `LibraryIndexCoordinator.fullCheckBound`.
 /// - Low Power Mode alone defers nothing (some people leave it on for good): optional work runs at background QoS.
 /// - The summary always runs now: it runs once, when the rename dialog closes, on a transcript the user may rename
 ///   next, and its model runs in another process (a local server, macOS) that Parley's QoS does not reach. Holding it
@@ -129,7 +135,7 @@ public enum ProcessingPolicy {
         case .recordingChunk:
             guard conditions.isConstrained else { return ProcessingPlan(start: .now, maxConcurrent: nil, qos: base) }
             return ProcessingPlan(start: .now, maxConcurrent: 1, qos: lower(base, .utility))
-        case .recordingFinalize, .fileTranscription, .redetect:
+        case .fileTranscription, .redetect:
             return ProcessingPlan(start: .now, maxConcurrent: nil, qos: conditions.isConstrained ? lower(base, .utility) : base)
         case .libraryIndex, .speakerBackfill:
             if conditions.isHot { return ProcessingPlan(start: .untilCooler, maxConcurrent: nil, qos: .background) }
@@ -143,7 +149,7 @@ public enum ProcessingPolicy {
     /// transcription, user-initiated for a re-detect (the user waits), utility for the rest.
     static func baseQoS(for work: ProcessingWork, configured: DispatchQoS.QoSClass) -> DispatchQoS.QoSClass {
         switch work {
-        case .recordingChunk, .recordingFinalize, .fileTranscription: configured
+        case .recordingChunk, .fileTranscription: configured
         case .redetect: .userInitiated
         case .libraryIndex, .speakerBackfill, .summary: .utility
         }
@@ -170,17 +176,15 @@ public enum ProcessingPolicy {
 public enum ProcessingNotice {
     public static func menuLine(_ snapshot: ProcessingThrottle.Snapshot) -> String? {
         let chunksWaiting = snapshot.waiting[.recordingChunk, default: 0] > 0
-        let deferredNames = [(ProcessingWork.libraryIndex, "the Meetings list"), (.speakerBackfill, "voice learning")]
-            .filter { snapshot.deferred.contains($0.0) }.map(\.1)
-        guard chunksWaiting || !deferredNames.isEmpty else { return nil }
+        let deferred = [
+            (ProcessingWork.libraryIndex, "the Meetings list’s full check waits until it cools down (10 minutes at most)"),
+            (.speakerBackfill, "voice learning waits until it cools down"),
+        ].filter { snapshot.deferred.contains($0.0) }.map(\.1)
+        guard chunksWaiting || !deferred.isEmpty else { return nil }
         let cause = snapshot.conditions.isHot ? "The Mac is hot" : "Low Power Mode"
         var parts: [String] = []
         if chunksWaiting { parts.append("transcribing one part of the recording at a time") }
-        switch deferredNames.count {
-        case 0: break
-        case 1: parts.append("\(deferredNames[0]) updates once it cools down")
-        default: parts.append("\(deferredNames.joined(separator: " and ")) wait until it cools down")
-        }
+        parts += deferred
         return "\(cause): \(parts.joined(separator: "; "))."
     }
 }

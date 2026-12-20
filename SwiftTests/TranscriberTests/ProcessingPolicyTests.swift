@@ -3,7 +3,7 @@ import Testing
 @testable import TranscriberCore
 
 /// The thermal and Low Power policy for Parley's own processing: what may start, how many at once, at what QoS.
-/// Required work (a recording's chunks and finalize, a file transcription, a re-detect) is never deferred; only optional
+/// Required work (a recording's chunks, a file transcription, a re-detect, the summary) is never deferred; only optional
 /// work waits, and only while the Mac is hot.
 @Suite struct ProcessingPolicyTests {
 
@@ -74,6 +74,8 @@ import Testing
         #expect(ProcessingPolicy.plan(for: .recordingChunk, under: conditions, configuredQoS: .background).qos == .background)
         #expect(ProcessingPolicy.plan(for: .fileTranscription, under: conditions, configuredQoS: .userInitiated).qos == .userInitiated)
         #expect(ProcessingPolicy.plan(for: .redetect, under: conditions).qos == .userInitiated)
+        #expect(ProcessingPolicy.plan(for: .redetect, under: conditions).taskPriority == .userInitiated,
+                "a re-detect starts where it always did: user-initiated")
         #expect(ProcessingPolicy.plan(for: .libraryIndex, under: conditions).qos == .utility)
         #expect(ProcessingPolicy.plan(for: .speakerBackfill, under: conditions).qos == .utility)
         #expect(ProcessingPolicy.plan(for: .summary, under: conditions).qos == .utility)
@@ -97,14 +99,14 @@ import Testing
                 "a configured background QoS is the user's and is kept")
     }
 
-    /// The finalize, a file's transcription and a re-detect are capped at utility, never serialised nor deferred.
+    /// A file's transcription (its echo cancellation and far-end lift) and a re-detect are capped at utility, never
+    /// serialised nor deferred.
     @Test(arguments: constrained)
     func otherRequiredWorkIsCappedAtUtility(_ conditions: DeviceConditions) {
-        for work in [ProcessingWork.recordingFinalize, .fileTranscription] {
-            #expect(ProcessingPolicy.plan(for: work, under: conditions, configuredQoS: .userInitiated)
-                    == ProcessingPlan(start: .now, maxConcurrent: nil, qos: .utility))
-        }
+        #expect(ProcessingPolicy.plan(for: .fileTranscription, under: conditions, configuredQoS: .userInitiated)
+                == ProcessingPlan(start: .now, maxConcurrent: nil, qos: .utility))
         #expect(ProcessingPolicy.plan(for: .redetect, under: conditions) == ProcessingPlan(start: .now, maxConcurrent: nil, qos: .utility))
+        #expect(ProcessingPolicy.plan(for: .redetect, under: conditions).taskPriority == .utility)
     }
 
     /// Optional work waits while the Mac is hot, and resumes when it cools.
@@ -135,11 +137,11 @@ import Testing
 
     @Test func requiredAndOptionalWorkAreClassified() {
         #expect(Set(ProcessingWork.allCases.filter(\.isRequired))
-                == [.recordingChunk, .recordingFinalize, .fileTranscription, .redetect, .summary])
+                == [.recordingChunk, .fileTranscription, .redetect, .summary])
     }
 
     @Test func taskPriorityFollowsTheQoS() {
-        #expect(ProcessingPlan(start: .now, maxConcurrent: nil, qos: .userInitiated).taskPriority == .medium)
+        #expect(ProcessingPlan(start: .now, maxConcurrent: nil, qos: .userInitiated).taskPriority == .userInitiated)
         #expect(ProcessingPlan(start: .now, maxConcurrent: nil, qos: .userInteractive).taskPriority == .high)
         #expect(ProcessingPlan(start: .now, maxConcurrent: nil, qos: .utility).taskPriority == .utility)
         #expect(ProcessingPlan(start: .now, maxConcurrent: nil, qos: .background).taskPriority == .background)
@@ -162,11 +164,12 @@ import Testing
 
     @Test func deferredWorkIsSaidUntilTheMacCools() {
         let library = ProcessingThrottle.Snapshot(conditions: DeviceConditions(thermal: .critical), waiting: [:], running: [:], deferred: [.libraryIndex])
-        #expect(ProcessingNotice.menuLine(library) == "The Mac is hot: the Meetings list updates once it cools down.")
+        #expect(ProcessingNotice.menuLine(library)
+                == "The Mac is hot: the Meetings list’s full check waits until it cools down (10 minutes at most).")
         let both = ProcessingThrottle.Snapshot(conditions: DeviceConditions(thermal: .serious, lowPowerMode: true),
                                                waiting: [.recordingChunk: 1], running: [.recordingChunk: 1], deferred: [.libraryIndex, .speakerBackfill])
         #expect(ProcessingNotice.menuLine(both)
-                == "The Mac is hot: transcribing one part of the recording at a time; the Meetings list and voice learning wait until it cools down.")
+                == "The Mac is hot: transcribing one part of the recording at a time; the Meetings list’s full check waits until it cools down (10 minutes at most); voice learning waits until it cools down.")
     }
 }
 
@@ -244,9 +247,47 @@ import Testing
         let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .critical, lowPowerMode: true))
         let chunk = await throttle.acquire(.recordingChunk)
         let redetect = await throttle.acquire(.redetect)
-        let finalize = await throttle.acquire(.recordingFinalize)
+        let file = await throttle.acquire(.fileTranscription)
         #expect(throttle.snapshot.waiting.values.allSatisfy { $0 == 0 })
-        chunk.release(); redetect.release(); finalize.release()
+        chunk.release(); redetect.release(); file.release()
+    }
+
+    /// The one-at-a-time limit is per recording (`group`): a chunk of one recording never waits behind another
+    /// recording's, so a chunk a timed-out Stop left running cannot hold every later recording.
+    @Test func theLimitIsPerGroup() async throws {
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(lowPowerMode: true))
+        let first = UUID(), second = UUID()
+        let stuck = await throttle.acquire(.recordingChunk, group: first)
+        let admitted = ThrottleTestFlag()
+        let other = Task { let slot = await throttle.acquire(.recordingChunk, group: second); admitted.set(); return slot }
+        try await waitUntil { admitted.value }
+        #expect(throttle.snapshot.running[.recordingChunk] == 2)
+        let sameRecording = Task { await throttle.acquire(.recordingChunk, group: first) }
+        try await waitUntil { throttle.snapshot.waiting[.recordingChunk] == 1 }
+        stuck.release()
+        try await self.admitted(sameRecording, by: throttle).release()
+        (await other.value).release()
+    }
+
+    /// The Mac's state is read and applied on one serial queue, in the order the notifications came: the last read wins.
+    @Test func theMacsStateIsFedInOrderFromItsNotifications() async throws {
+        let center = NotificationCenter()
+        let throttle = ProcessingThrottle(conditions: .normal)
+        let state = ThrottleTestBox(DeviceConditions(thermal: .fair))
+        let feed = SystemDeviceConditions.start(feeding: throttle, center: center, read: { state.value })
+        feed.drain()
+        #expect(throttle.conditions == DeviceConditions(thermal: .fair), "read once at start")
+        state.mutate { $0 = DeviceConditions(thermal: .serious) }
+        center.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        state.mutate { $0 = DeviceConditions(thermal: .serious, lowPowerMode: true) }
+        center.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+        feed.drain()
+        #expect(throttle.conditions == DeviceConditions(thermal: .serious, lowPowerMode: true))
+        feed.cancel()
+        state.mutate { $0 = .normal }
+        center.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        feed.drain()
+        #expect(throttle.conditions == DeviceConditions(thermal: .serious, lowPowerMode: true), "a cancelled feed reads nothing")
     }
 
     @Test func aSlotIsReleasedOnce() async throws {

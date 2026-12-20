@@ -39,6 +39,32 @@ struct ThermalChunkProcessingTests {
         try #require(condition(), "the condition never held")
     }
 
+    /// The one-at-a-time limit is per recording: a chunk an earlier recording still holds (its Stop timed out while
+    /// it ran) never makes the next recording's chunks wait, in permanent Low Power Mode too.
+    @Test func aChunkOfOneRecordingNeverWaitsForAnothersChunk() async throws {
+        let first = try makeTempDir(), second = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: first); try? FileManager.default.removeItem(at: second) }
+        try RecoveryFixtures.writeFakeWav(at: first.appendingPathComponent("meeting-0.wav"), seconds: 1)
+        try RecoveryFixtures.writeFakeWav(at: second.appendingPathComponent("call-0.wav"), seconds: 1)
+        let gates = Gates()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(lowPowerMode: true))
+        let earlier = processor(dir: first, engine: GatedEngine(gates: gates), throttle: throttle)
+        let later = processor(dir: second, engine: GatedEngine(gates: gates), throttle: throttle)
+
+        earlier.processChunk(chunk(0, in: first))
+        try await arrived("meeting-0", at: gates)   // held: its Stop has long given up on it
+        later.processChunk(ChunkRotator.FinalizedChunk(index: 0, systemPath: second.appendingPathComponent("call-0.wav").path,
+                                                       micPath: second.appendingPathComponent("call-0_mic.wav").path,
+                                                       startTime: Date(timeIntervalSince1970: 0)))
+        try await arrived("call-0", at: gates)
+        #expect(throttle.snapshot.waiting[.recordingChunk, default: 0] == 0)
+        await gates.open("call-0")
+        await gates.open("meeting-0")
+        await later.awaitAllProcessed()
+        await earlier.awaitAllProcessed()
+        #expect(await later.getSessionState().chunks.map(\.index) == [0])
+    }
+
     /// Hot: the second chunk waits for the first, is announced as waiting, counts in the Stop's bound while it waits, and
     /// is transcribed once the first is done. The hand-over never blocks.
     @Test(arguments: [DeviceConditions(thermal: .serious), DeviceConditions(thermal: .critical), DeviceConditions(lowPowerMode: true)])
