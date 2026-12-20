@@ -489,9 +489,11 @@ private let parakeetLoaded: Set<String> = [
 
     @Test func newFilesOnlyIsUpToDateAndNamesThem() {
         let message = ModelUpdateNotice.message(for: everyStatus[1])
-        #expect(message.hasPrefix("Up to date (aed0274)."))
-        #expect(message.contains("Encoder_v2.mlmodelc"))
-        #expect(message.contains("Parley update"))
+        // No version of Parley loads Encoder_v2 (owner feedback, 0.13.0-beta.1): never promise an update brings it in.
+        #expect(message == "Up to date (aed0274). Hugging Face has added Encoder_v2.mlmodelc, which this version of Parley "
+            + "doesn’t use. Nothing to do.")
+        #expect(!message.contains("Parley update"))
+        #expect(!message.contains("bring"))
         #expect(!ModelUpdateNotice.offersRedownload(for: everyStatus[1]))
     }
 
@@ -514,7 +516,8 @@ private let parakeetLoaded: Set<String> = [
             addedEntries: ["Encoder_v2.mlmodelc", "NOTES.md", "vocab_v4.json"]
         ))
         #expect(message.contains("Encoder_v2.mlmodelc and vocab_v4.json"))
-        #expect(message.contains("bring them in"))
+        #expect(message.hasSuffix("Nothing to do."))
+        #expect(!message.contains("bring"))
         #expect(!message.contains("NOTES.md"))
     }
 

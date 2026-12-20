@@ -197,7 +197,7 @@ public struct MeetingDetailPresentation: Equatable, Sendable {
             changed = false
         }
         return MeetingDetailPresentation(
-            key: record.key, title: record.title,
+            key: record.key, title: LibraryWindowText.shownTitle(record.title),
             date: LibraryWindowText.detailDate(record.startedAt, locale: locale, timeZone: timeZone),
             duration: LibraryWindowText.duration(record.durationSeconds),
             people: record.people.map(\.label).joined(separator: ", "),

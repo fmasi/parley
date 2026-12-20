@@ -34,4 +34,26 @@ import Testing
         finish[1]()
         #expect(!queue.isBusy)
     }
+
+    /// The Meetings window's Summarize is refused for a transcript a rename panel shows, prepares or will show (its
+    /// auto-summary runs when that panel closes): the running item and the waiting ones are asked, a finished one not.
+    @Test func itSaysWhetherAnItemIsRunningOrWaiting() {
+        var finish: [() -> Void] = []
+        let queue = OneAtATimeQueue<Int> { _, done in finish.append(done) }
+        #expect(!queue.contains { $0 == 1 })
+        queue.enqueue(1); queue.enqueue(2)
+        #expect(queue.contains { $0 == 1 }, "running")
+        #expect(queue.contains { $0 == 2 }, "waiting")
+        finish[0]()
+        #expect(!queue.contains { $0 == 1 }, "done")
+        #expect(queue.contains { $0 == 2 })
+        finish[1]()
+        #expect(!queue.contains { $0 == 2 })
+    }
+
+    @Test func anItemThatEndsAtOnceIsNotHeld() {
+        let queue = OneAtATimeQueue<Int> { _, done in done() }
+        queue.enqueue(1)
+        #expect(!queue.contains { $0 == 1 })
+    }
 }
