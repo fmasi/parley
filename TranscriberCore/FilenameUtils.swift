@@ -1,12 +1,21 @@
 import Foundation
 
-/// Removes characters that are unsafe in file names (path separators, colons, null bytes).
+/// Removes characters that are unsafe in file names (path separators, colons, null bytes), then collapses every run of
+/// whitespace to one space and trims the ends: a calendar title "Ana / Ben Check-in" names a recording
+/// "Ana Ben Check-in", never "Ana  Ben Check-in" (owner feedback, 0.13.0-beta.1). Every new name goes through
+/// here — a recording's start, a rename (the late calendar title is one), an import.
 public func sanitizeFilename(_ name: String) -> String {
     var sanitized = name
     for char in ["/", ":", "\0"] {
         sanitized = sanitized.replacingOccurrences(of: char, with: "")
     }
-    return sanitized
+    return collapsingWhitespace(sanitized)
+}
+
+/// `text` with every run of whitespace (line breaks included) made one space, and its ends trimmed. Also how the Meetings
+/// window and the recording picker show a name a file already has: the file keeps it.
+public func collapsingWhitespace(_ text: String) -> String {
+    text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 
 /// The longest a session's id — its files' base name — may be, in UTF-8 bytes (L review 262): every file named from it fits

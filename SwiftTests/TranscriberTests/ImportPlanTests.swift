@@ -50,10 +50,10 @@ import Testing
     }
 
     @Test func noNameEverEndsAsASegmentSuffix() {
-        // Each of these left a base `HHmmss-…` that `stripSegmentSuffix` cut (review item 8).
+        // Each of these left a base `HHmmss-…` that `stripSegmentSuffix` cut (review item 8). One space, never two (gotcha 121).
         for (file, mode, expected) in [("2024.wav", ImportMode.singleStream, "Imported 2024"), ("001.WAV", .singleStream, "Imported 001"),
                                        ("Interview-2 .wav", .singleStream, "Interview 2"), ("101500-2.m4a", .parleyArchive, ""),
-                                       ("101500-call-2-3.m4a", .parleyArchive, "call 2"), ("x-12 -3.wav", .singleStream, "x-12  3")] {
+                                       ("101500-call-2-3.m4a", .parleyArchive, "call 2"), ("x-12 -3.wav", .singleStream, "x-12 3")] {
             #expect(ImportPlan.recordingName(fileName: file, mode: mode) == expected, "\(file)")
             let plan = ImportPlan.make(source: URL(fileURLWithPath: "/x/" + file), recordingRoot: root, now: now, mode: mode, existingNames: [])
             #expect(stripSegmentSuffix(plan.baseName) == plan.baseName, "\(file) → \(plan.baseName)")

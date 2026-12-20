@@ -39,7 +39,12 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
             reconcile: { coordinator.request($0) },
             settled: { await coordinator.settled() },
             isIndexing: { coordinator.isRunning },
-            passesEnded: { coordinator.passesEnded() }))
+            passesEnded: { coordinator.passesEnded() },
+            summaryConfig: { ConfigManager.shared.config },
+            summaries: Self.summaries,
+            isSessionInFlight: { [weak recording] transcript in
+                (recording?.isSessionInFlight(transcript: transcript) ?? true) || RenameWindowController.shared.holds(transcript)
+            }))
         player.onEnded = { [weak model] in model?.playbackEnded() }
         player.onFailed = { [weak model] in model?.playbackFailed() }
         self.model = model
@@ -73,6 +78,16 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         window = newWindow
         Task { await model.open(root: root) }
     }
+
+    /// Summarize / Regenerate (owner feedback, 0.13.0-beta.1): the app's one runner (Core's `MeetingSummaryRunner`), so a
+    /// run outlives the window and stays one at a time. The app adds only `PostRecordingWork` (it defers a crash-protection
+    /// hand-over; a Quit does NOT wait for it, as for the auto-summary) and, after, the index told the day changed.
+    static let summaries = MeetingSummaryRunner(
+        began: { _ in PostRecordingWork.begin() },
+        ended: { transcript in
+            LibraryIndexService.built?.fileChanged(transcript)
+            PostRecordingWork.end()
+        })
 
     /// A capture is about to start (`RecordingCoordinator.onCaptureWillStart`), before the phase says so: playback stops
     /// and the index pauses now, synchronously, before the helper is asked.

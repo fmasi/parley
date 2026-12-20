@@ -871,3 +871,109 @@ struct MeetingSummarizerParticipantsTests {
         #expect(metadata.speakers == [them, you, echo])
     }
 }
+
+/// Regenerate in the Meetings window (owner feedback, 0.13.0-beta.1): the summary it replaces is never lost silently. It is
+/// kept beside the transcript (`SummaryBackup`), and only once the new summary is ready to be written: a failed request
+/// leaves the old summary exactly where it was. The disclosure is stamped as the auto-summary stamps it.
+struct MeetingSummarizerRegenerateTests {
+    private struct Fixed: SummaryProvider {
+        let text: String
+        func summarize(segments: [SummarySegment], metadata: SummaryMetadata) async throws -> String { text }
+    }
+
+    private struct Unreachable: SummaryProvider {
+        func summarize(segments: [SummarySegment], metadata: SummaryMetadata) async throws -> String {
+            throw URLError(.cannotConnectToHost)
+        }
+    }
+
+    private func recording() throws -> (dir: URL, transcript: URL, summary: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("regenerate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let transcript = dir.appendingPathComponent("140000-weekly.json")
+        try TranscriptAssembler.write(TranscriptAssembler.assemble(
+            segments: [LabeledSegment(start: 0, end: 2, speaker: "Alice", text: "Ship it Friday", source: "")], audioPaths: [],
+            outputFormat: "json", language: "en", numSpeakers: nil, diarization: false, dualStream: false), to: transcript)
+        let summary = dir.appendingPathComponent("140000-weekly-summary.md")
+        try "old notes".write(to: summary, atomically: true, encoding: .utf8)
+        return (dir, transcript, summary)
+    }
+
+    private func backups(in dir: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(SummaryBackup.marker) }
+    }
+
+    @Test func regeneratingKeepsThePreviousSummaryBesideTheTranscript() async throws {
+        let (dir, transcript, summary) = try recording()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outcome = await MeetingSummarizer.runSummary(transcriptPath: transcript, provider: Fixed(text: "new notes"),
+                                                         endpoint: "https://api.example.com/v1", keepingPrevious: true)
+        #expect(outcome == .succeeded)
+        #expect(try String(contentsOf: summary, encoding: .utf8).contains("new notes"))
+        let kept = try backups(in: dir)
+        #expect(kept.count == 1)
+        #expect(try String(contentsOf: try #require(kept.first), encoding: .utf8) == "old notes")
+        // Stamped exactly as the auto-summary stamps it: the host it went to, and a summary generated.
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any])
+        let disclosure = try #require((json["metadata"] as? [String: Any])?["disclosure"] as? [String: Any])
+        #expect(disclosure["summary_generated"] as? Bool == true)
+        #expect(disclosure["transcript_transmitted_to"] as? [String] == ["remote (api.example.com)"])
+    }
+
+    @Test func aFailedRegenerateLeavesTheOldSummaryAndNoBackup() async throws {
+        let (dir, transcript, summary) = try recording()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outcome = await MeetingSummarizer.runSummary(transcriptPath: transcript, provider: Unreachable(),
+                                                         endpoint: "http://localhost:1234", keepingPrevious: true)
+        guard case .failed = outcome else {
+            Issue.record("expected a failure, got \(outcome)")
+            return
+        }
+        #expect(try String(contentsOf: summary, encoding: .utf8) == "old notes")
+        #expect(try backups(in: dir).isEmpty)
+    }
+
+    @Test func anOldSummaryThatCannotBeKeptIsNotReplaced() async throws {
+        let (dir, transcript, summary) = try recording()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // An old summary that cannot be read cannot be copied aside: the new one must not replace it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: summary.path)
+        let outcome = await MeetingSummarizer.runSummary(transcriptPath: transcript, provider: Fixed(text: "new notes"),
+                                                         endpoint: "http://localhost:1234", keepingPrevious: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: summary.path)
+        guard case .failed = outcome else {
+            Issue.record("expected a failure, got \(outcome)")
+            return
+        }
+        #expect(try String(contentsOf: summary, encoding: .utf8) == "old notes")
+    }
+
+    /// The backup is made right before the write; a write that then fails leaves the old summary in place, so its copy
+    /// goes (it would only be a stray duplicate).
+    @Test func aWriteThatFailsAfterTheBackupTakesTheBackupAway() async throws {
+        let (dir, transcript, summary) = try recording()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // A summary that is a folder: it copies aside, but nothing can be written over it.
+        try FileManager.default.removeItem(at: summary)
+        try FileManager.default.createDirectory(at: summary, withIntermediateDirectories: false)
+        try "x".write(to: summary.appendingPathComponent("inside"), atomically: true, encoding: .utf8)
+        let outcome = await MeetingSummarizer.runSummary(transcriptPath: transcript, provider: Fixed(text: "new notes"),
+                                                         endpoint: "http://localhost:1234", keepingPrevious: true)
+        guard case .failed = outcome else {
+            Issue.record("expected a failure, got \(outcome)")
+            return
+        }
+        #expect(try backups(in: dir).isEmpty)
+    }
+
+    @Test func theAutoSummaryKeepsNoBackup() async throws {
+        let (dir, transcript, summary) = try recording()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outcome = await MeetingSummarizer.runSummary(transcriptPath: transcript, provider: Fixed(text: "new notes"),
+                                                         endpoint: "http://localhost:1234", keepingPrevious: false)
+        #expect(outcome == .succeeded)
+        #expect(try String(contentsOf: summary, encoding: .utf8).contains("new notes"))
+        #expect(try backups(in: dir).isEmpty)
+    }
+}

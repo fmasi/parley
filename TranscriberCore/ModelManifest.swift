@@ -99,7 +99,7 @@ public enum ManifestUpdateStatus: Equatable, Sendable {
     case upToDate(commitSha: String)
     /// HF has a newer commit, but every entry Parley loads is identical there: re-downloading would
     /// fetch the same bytes. `addedEntries` are the top-level files and folders new since the
-    /// recorded commit, which only a Parley update would load.
+    /// recorded commit, which this version of Parley does not load.
     case loadedFilesUnchanged(localCommitSha: String, remoteCommitSha: String, addedEntries: [String])
     /// One or more entries Parley loads differ (or are gone) at HF's current commit. Re-downloading applies it.
     case updateAvailable(

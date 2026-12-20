@@ -16,7 +16,7 @@ struct LibraryView: View {
         HSplitView {
             listPane
                 .frame(minWidth: 280, idealWidth: 340, maxWidth: 480)
-            MeetingDetailView(model: model, onRename: onRename, onReveal: onReveal)
+            MeetingDetailView(model: model, onRename: onRename, onReveal: onReveal, onOpenSettings: onOpenSettings)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
         .sheet(isPresented: $showingProblems) {
@@ -229,7 +229,7 @@ private struct MeetingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(listing.title).lineLimit(1)
+            Text(LibraryWindowText.shownTitle(listing.title)).lineLimit(1)
             Text("\(date) · \(LibraryWindowText.duration(listing.durationSeconds))")
                 .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             Text(LibraryWindowText.people(listing.people))

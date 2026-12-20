@@ -91,6 +91,15 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Whether a rename panel shows, prepares or will show `transcript` (by its standardized path): the Meetings window's
+    /// Summarize is refused for it meanwhile — a recording's auto-summary runs only when its panel closes, and a re-detect
+    /// or a session rename in the panel rewrites it.
+    func holds(_ transcript: URL) -> Bool {
+        let path = transcript.standardizedFileURL.path
+        if presentedPath?.standardizedFileURL.path == path { return true }
+        return queue.contains { $0.jsonPath.standardizedFileURL.path == path }
+    }
+
     /// A pick waits for a panel still preparing: told once that panel is up (`present`).
     private var inUseNoticePending = false
 
