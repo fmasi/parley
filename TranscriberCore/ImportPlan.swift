@@ -64,13 +64,12 @@ public struct ImportPlan: Sendable, Equatable {
     }
 
     /// A name that no part of Parley stripping a segment suffix (`stripSegmentSuffix`, `-<digits>` at the end) cuts:
-    /// trimmed first (`Interview-2 ` ends in `-2` once trimmed), a trailing `-<digits>` made ` <digits>` (`Interview-2`
+    /// its whitespace runs collapsed and trimmed first (`Interview-2 ` ends in `-2` once trimmed), a trailing `-<digits>` made ` <digits>` (`Interview-2`
     /// → `Interview 2`), and a name of digits only given a word (`2024` → `Imported 2024`), since `HHmmss-2024` would
     /// read as segment 2024 of the bare time. Empty stays empty.
     static func segmentSafe(_ name: String) -> String {
-        var safe = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"-(\d+)$"#, with: " $1", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var safe = collapsingWhitespace(collapsingWhitespace(name)
+            .replacingOccurrences(of: #"-(\d+)$"#, with: " $1", options: .regularExpression))
         if !safe.isEmpty, safe.allSatisfy({ $0.isASCII && $0.isNumber }) { safe = "Imported " + safe }
         return safe
     }

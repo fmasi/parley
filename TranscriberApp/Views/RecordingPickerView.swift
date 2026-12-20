@@ -112,7 +112,8 @@ struct RecordingPickerView: View {
 
     private func row(_ recording: PastRecording) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(recording.name.isEmpty ? "Unnamed recording" : recording.name)
+            // A name from before whitespace was collapsed shows with one space; the file keeps its name.
+            Text(recording.name.isEmpty ? "Unnamed recording" : collapsingWhitespace(recording.name))
                 .foregroundStyle(recording.name.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 .lineLimit(1)
                 .truncationMode(.middle)

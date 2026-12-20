@@ -82,16 +82,24 @@ public struct SummaryDisclosure: Equatable, Sendable {
     /// An unparsable endpoint yields `"remote (unknown)"` — the raw string is never echoed
     /// because it may carry a credential (#134).
     static func classify(endpoint: String) -> (label: String, isRemote: Bool) {
+        let destination = destination(of: endpoint)
+        guard destination.isRemote else { return ("local (\(destination.host ?? ""))", false) }
+        return ("remote (\(destination.host ?? "unknown"))", true)
+    }
+
+    /// The endpoint's host as the stamp names it — plus the port when local — and whether it is remote, by `classify`'s
+    /// rule. `host` is nil only for an endpoint that does not parse (remote: the raw string is never echoed). The Meetings
+    /// window's Summarize says where the transcript goes with it.
+    public static func destination(of endpoint: String) -> (host: String?, isRemote: Bool) {
         guard let components = URLComponents(string: endpoint),
               let host = components.host, !host.isEmpty
         else {
-            return ("remote (unknown)", true)
+            return (nil, true)
         }
         if isLoopbackLiteral(host) {
-            let hostPort = components.port.map { "\(host):\($0)" } ?? host
-            return ("local (\(hostPort))", false)
+            return (components.port.map { "\(host):\($0)" } ?? host, false)
         }
-        return ("remote (\(host))", true)
+        return (host, true)
     }
 
     /// True only for unambiguous loopback literals: `localhost`, `::1`, or a strict IPv4
