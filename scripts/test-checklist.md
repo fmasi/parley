@@ -2351,12 +2351,12 @@ TS-03, TS-04, TS-05 and TS-06 are REQUIRED before relying on this change: it cha
       at the hang-up is not expected (the pause is short, or the output idle): if one appears, note its `seconds`
       and `idle_ticks`. If a `rateDrift` still appears, keep the log lines around it ("RATE DRIFT: declared …
       Output device now reports …Hz") and the `.diag.jsonl`: a changed output rate there means a real rate
-      change, which would leave gotcha 122's explanation of the hang-up wrong.
+      change, which would leave gotcha 123's explanation of the hang-up wrong.
 - [ ] **TS-05 Nothing playing for a while is not padding.** (a) Record, wait 90 s with nothing playing (longer
       than the padder's 60 s cap), then play the clip 2 min, Stop. (b) Record, play the clip 30 s, nothing for
       2 min, the clip 2 min more, Stop. PASS for both: no `excessivePadding` and no `tapIOPause` in the
       `.diag.jsonl` and the notice is not "capture anomalies" (before this change both read "capture anomalies"). In (b) a `padCapExceeded` for the 2-minute gap is
-      expected and unchanged (gotcha 124); the clip after the gap is in time with the mic (clap once near the
+      expected and unchanged (gotcha 125); the clip after the gap is in time with the mic (clap once near the
       speakers after the gap: the clap on both channels lines up).
 - [ ] **TS-06 Real drifts are still caught.** Repeat "Drift healed in seconds (#308)" and "Bluetooth connects
       mid-recording" under Rate integrity above: their PASS conditions are unchanged.

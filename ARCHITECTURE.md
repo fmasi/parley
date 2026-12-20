@@ -126,7 +126,7 @@ the spec (§4 to §6) and `docs/parameters.md`.
   write are each detected and reported.
 - **Which input is the tap's.** The aggregate's clock anchor never has input streams of its own
   (`ClockAnchorPolicy`), so the tap's stream is its only input; `TapInputLayout` refuses any other
-  layout and the IOProc never reads one (gotcha 123).
+  layout and the IOProc never reads one (gotcha 124).
 - **Sleep.** The helper pauses its monitors across sleep (`SleepPauseClock`), from the app's
   message and from its own IOKit observer, so a sleeping Mac is not an alarm and a wake re-arms
   everything. The coordinator records the sleep as a gap in the record.
