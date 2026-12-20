@@ -118,6 +118,8 @@ struct LibraryView: View {
                           action: (LibraryWindowText.show, { showingProblems = true }))
         case .searchUnavailable:
             LibraryNotice(title: nil, message: LibraryWindowText.searchUnavailable)
+        case .fullCheckDeferred:
+            LibraryNotice(symbol: "thermometer.medium", tint: .secondary, title: nil, message: LibraryWindowText.fullCheckDeferred)
         }
     }
 

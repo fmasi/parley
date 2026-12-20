@@ -55,6 +55,9 @@ public enum LibraryWindowText {
     public static let searchUnavailable =
         "Search isn’t available on this Mac (the system database has no full-text search). The list still works."
     public static let searchTookTooLong = "That search took too long. Add words, or use longer ones, to narrow it."
+    /// The full check of the folder waits for a cooler Mac (`LibraryBanner.fullCheckDeferred`).
+    public static let fullCheckDeferred =
+        "The Mac is hot, so the full check of the recordings folder waits (10 minutes at most). New recordings appear; files changed outside Parley may not yet."
 
     // MARK: - Banners
 

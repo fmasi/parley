@@ -11,6 +11,13 @@ public protocol LibraryIndexGating: Sendable {
 /// One reconcile pass, as the coordinator sees it. A seam: its tests drive a fake.
 public protocol LibraryIndexing: Sendable {
     func reconcile(root: URL, scope: LibraryReconcile.Scope) async -> LibraryIndexer.Outcome
+    /// The full check waits for the Mac to cool, since `since`: recorded in the index so the window and an agent say an
+    /// answer may miss changes made outside Parley meanwhile. Cleared by the next full pass that lists.
+    func noteFullCheckDeferred(since: Date) async
+}
+
+extension LibraryIndexing {
+    public func noteFullCheckDeferred(since: Date) async {}
 }
 
 /// Runs one reconcile pass over the recordings folder (#152): list, plan (`LibraryReconcile.plan`), then read what is
@@ -241,6 +248,7 @@ public final class LibraryIndexer: LibraryIndexing {
                         // Only a full pass that listed everything says the library is current, and when it last was.
                         try database.setMeta(.state, LibraryStatus.State.current.rawValue)
                         try database.setMeta(.checkedAt, String(checkedAt.timeIntervalSince1970))
+                        try database.setMeta(.fullCheckDeferredSince, nil)
                     } else if let stateBefore {
                         // A day folder's pass says nothing of the others (#152 PR 5 review): after a full pass where a
                         // folder did not answer, the library stays "not reachable", never "current" because another day
@@ -257,6 +265,20 @@ public final class LibraryIndexer: LibraryIndexing {
             Self.log.error("Library reconcile stopped: the index could not be written (\(outcome.read, privacy: .public) read before)")
             outcome.end = .failed
             return outcome
+        }
+    }
+
+    /// The full check waits for a cooler Mac: kept from its first deferral until a full pass lists everything. Not while
+    /// a recording runs (nothing is written then).
+    public func noteFullCheckDeferred(since: Date) async {
+        guard gate.mayIndex else { return }
+        do {
+            try await index.perform { database in
+                guard try database.meta(.fullCheckDeferredSince) == nil else { return }
+                try database.setMeta(.fullCheckDeferredSince, String(since.timeIntervalSince1970))
+            }
+        } catch {
+            Self.log.error("Library index: could not record that the full check waits for the Mac to cool")
         }
     }
 

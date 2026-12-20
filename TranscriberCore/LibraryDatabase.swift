@@ -622,6 +622,9 @@ public final class LibraryDatabase {
         case checkedAt = "checked_at"
         /// The volume the recordings folder was on when it last listed as the library (`LibraryFolder.volumeIdentity`).
         case rootVolume = "root_volume"
+        /// Since when a full check of the folder has waited for the Mac to cool (`LibraryIndexCoordinator`), seconds
+        /// since 1970; gone once a full pass ran. Changes made outside Parley meanwhile may be missing from the index.
+        case fullCheckDeferredSince = "full_check_deferred_since"
     }
 
     /// Whether the index holds anything a listing could take away: a meeting, a recording it could not read, or a day

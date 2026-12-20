@@ -20,7 +20,12 @@ import Testing
         private var holding = false
         private var mainThreadPasses = 0
         private var passPriorities: [TaskPriority] = []
+        private var deferralNotes: [Date] = []
         var duringPass: (@Sendable () -> Void)?
+
+        /// Every `noteFullCheckDeferred` the coordinator made (what the index records for the window and agents).
+        var deferredNotes: [Date] { lock.withLock { deferralNotes } }
+        func noteFullCheckDeferred(since: Date) async { lock.withLock { deferralNotes.append(since) } }
 
         var passes: [Scope] { lock.withLock { scopes } }
         var roots: [URL] { lock.withLock { passRoots } }
@@ -65,6 +70,27 @@ import Testing
     private func waitUntil(_ condition: @Sendable () -> Bool) async throws {
         for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
         #expect(condition(), "the condition never held")
+    }
+
+    /// The bound on a deferred full check, run out when the test says so.
+    private final class ManualBound: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sleepers: [CheckedContinuation<Void, Never>] = []
+        private var asked: [Duration] = []
+        var requested: [Duration] { lock.withLock { asked } }
+        func sleep(_ duration: Duration) async {
+            await withCheckedContinuation { continuation in lock.withLock { asked.append(duration); sleepers.append(continuation) } }
+        }
+        func runOut() {
+            let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in defer { sleepers = [] }; return sleepers }
+            waiting.forEach { $0.resume() }
+        }
+    }
+
+    private func boundedCoordinator(_ indexer: FakeIndexer, bound: ManualBound, throttle: ProcessingThrottle,
+                                    gate: LibraryIndexGate = LibraryIndexGate(idle: true)) -> LibraryIndexCoordinator {
+        LibraryIndexCoordinator(indexer: indexer, gate: gate, root: FakeLibraryFolder.root, holdBound: .seconds(10),
+                                sleep: { await bound.sleep($0) }, fullCheckBound: .seconds(600), throttle: throttle)
     }
 
     // MARK: - The gate
@@ -215,22 +241,98 @@ import Testing
 
     // MARK: - Thermal and Low Power (ProcessingPolicy)
 
-    /// A hot Mac defers the index: nothing starts, the wait is announced, and the pass runs once the Mac cools.
-    @Test func aHotMacDefersPassesUntilItCools() async throws {
+    /// A hot Mac still reads the day folders it is told about (a stat and a parse: a recording that just finished must
+    /// appear), in the background; only the full check of the whole folder waits.
+    @Test func aHotMacStillReadsTheDayFoldersAskedFor() async {
         let indexer = FakeIndexer()
         let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
         let coordinator = coordinator(indexer, gate: LibraryIndexGate(idle: true), throttle: throttle)
         coordinator.request(.days(["2026-01-05"]))
         await coordinator.settled()
+        #expect(indexer.passes == [.days(["2026-01-05"])])
+        #expect(indexer.priorities == [.background])
+        #expect(throttle.snapshot.deferred.isEmpty)
+        #expect(indexer.deferredNotes.isEmpty)
+    }
+
+    /// A hot Mac defers the full check: nothing starts, the wait is announced and recorded in the index (the window and
+    /// agents say so), day folders asked for meanwhile are still read, and the full check runs once the Mac cools.
+    @Test func aHotMacDefersTheFullCheckUntilItCools() async throws {
+        let indexer = FakeIndexer()
+        let bound = ManualBound()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
+        let coordinator = boundedCoordinator(indexer, bound: bound, throttle: throttle)
+        coordinator.request(.all)
+        await coordinator.settled()
         #expect(indexer.passes.isEmpty)
         #expect(throttle.snapshot.deferred == [.libraryIndex])
-        throttle.update(DeviceConditions(thermal: .critical))
-        await coordinator.settled()
-        #expect(indexer.passes.isEmpty, "hotter is still deferred")
-        throttle.update(DeviceConditions(thermal: .fair))
+        try await waitUntil { indexer.deferredNotes.count == 1 }
+        coordinator.request(.days(["2026-01-05"]))
         try await waitUntil { indexer.passes == [.days(["2026-01-05"])] }
         await coordinator.settled()
+        #expect(throttle.snapshot.deferred == [.libraryIndex], "the full check still waits")
+        throttle.update(DeviceConditions(thermal: .critical))
+        await coordinator.settled()
+        #expect(indexer.passes == [.days(["2026-01-05"])], "hotter is still deferred")
+        throttle.update(DeviceConditions(thermal: .fair))
+        try await waitUntil { indexer.passes == [.days(["2026-01-05"]), .all] }
+        await coordinator.settled()
         #expect(throttle.snapshot.deferred.isEmpty)
+        #expect(indexer.deferredNotes.count == 1, "noted once per deferral")
+    }
+
+    /// The full check waits at most its bound (10 minutes): then it runs, in the background, hot or not.
+    @Test func theFullCheckWaitsAtMostItsBound() async throws {
+        let indexer = FakeIndexer()
+        let bound = ManualBound()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .critical))
+        let coordinator = boundedCoordinator(indexer, bound: bound, throttle: throttle)
+        coordinator.request(.all)
+        try await waitUntil { bound.requested == [.seconds(600)] }
+        #expect(indexer.passes.isEmpty)
+        bound.runOut()
+        try await waitUntil { indexer.passes == [.all] }
+        await coordinator.settled()
+        #expect(indexer.priorities == [.background])
+        #expect(throttle.snapshot.deferred.isEmpty)
+        // A later full check while still hot waits its own bound again.
+        coordinator.request(.all)
+        try await waitUntil { bound.requested.count == 2 }
+        #expect(indexer.passes == [.all])
+        #expect(throttle.snapshot.deferred == [.libraryIndex])
+    }
+
+    /// The return to idle after a recording, while hot: the recording's day folder (its transcript was written while the
+    /// gate was closed) is read at once; only the full reconcile waits.
+    @Test func aRecordingFinishedWhileHotIsReadAtOnce() async throws {
+        let indexer = FakeIndexer()
+        let bound = ManualBound()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
+        let gate = LibraryIndexGate()
+        let coordinator = boundedCoordinator(indexer, bound: bound, throttle: throttle, gate: gate)
+        coordinator.request(.days(["2026-01-05"]))   // the transcript, written while Parley was still transcribing
+        coordinator.setIdle(true)                     // the return to idle asks for everything
+        try await waitUntil { indexer.passes == [.days(["2026-01-05"])] }
+        await coordinator.settled()
+        #expect(throttle.snapshot.deferred == [.libraryIndex])
+    }
+
+    /// A pass that did not finish asks for a full one next: while hot that one waits, the day folder asked for runs.
+    @Test func anUnfinishedPassWhileHotStillReadsTheDayAskedFor() async throws {
+        let indexer = FakeIndexer()
+        indexer.answer(.unreachable)
+        let bound = ManualBound()
+        let throttle = ProcessingThrottle(conditions: DeviceConditions(thermal: .serious))
+        let coordinator = boundedCoordinator(indexer, bound: bound, throttle: throttle)
+        coordinator.request(.days(["2026-01-05"]))
+        try await waitUntil { indexer.passes.count == 1 }
+        await coordinator.settled()
+        coordinator.request(.days(["2026-01-06"]))
+        try await waitUntil { indexer.passes == [.days(["2026-01-05"]), .days(["2026-01-06"])] }
+        await coordinator.settled()
+        #expect(throttle.snapshot.deferred == [.libraryIndex], "the widened full check waits for the Mac to cool")
+        throttle.update(.normal)
+        try await waitUntil { indexer.passes.last == .all }
     }
 
     /// Nothing asked for while hot: nothing is said to wait.
