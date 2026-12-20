@@ -399,13 +399,14 @@ public enum TranscriptRediarizer {
         echoTextThreshold: Double? = nil,
         echoLocalLeadMarginSeconds: Double? = nil,
         speakerPrints: SpeakerPrints? = nil,
+        throttle: ProcessingThrottle = .shared,
         onProgress: (@Sendable (Progress) -> Void)? = nil
     ) async throws -> Outcome {
         try await rediarize(transcript: url, source: source, speakerCount: speakerCount, diarizer: diarizer,
                             speakerAnalysis: speakerAnalysis, speakerPrints: speakerPrints,
                             scratchDirectory: scratchDirectory, freeScratchBytes: freeScratchBytes, echoCanceller: echoCanceller,
                             echoTemporalThreshold: echoTemporalThreshold, echoTextThreshold: echoTextThreshold,
-                            echoLocalLeadMarginSeconds: echoLocalLeadMarginSeconds,
+                            echoLocalLeadMarginSeconds: echoLocalLeadMarginSeconds, throttle: throttle,
                             onProgress: onProgress, rawLabeling: label)
     }
 
@@ -429,6 +430,7 @@ public enum TranscriptRediarizer {
         echoTemporalThreshold: Double? = nil,
         echoTextThreshold: Double? = nil,
         echoLocalLeadMarginSeconds: Double? = nil,
+        throttle: ProcessingThrottle = .shared,
         onProgress: (@Sendable (Progress) -> Void)? = nil,
         rawLabeling: Labeling
     ) async throws -> Outcome {
@@ -510,11 +512,13 @@ public enum TranscriptRediarizer {
             decoded = nil
         } else {
             onProgress?(Progress(phase: .decodingAudio))
+            let decodeSignpost = PerformanceSignposts.begin(PerformanceSignposts.Stage.redetectDecode, count: chunkDurations.count)
+            defer { PerformanceSignposts.end(PerformanceSignposts.Stage.redetectDecode, decodeSignpost) }
             decoded = try await decodeChannelAudio(
                 layout: layout, source: source, chunkDurations: chunkDurations, chunkOffsets: chunkOffsets,
                 hasCaptureGaps: hasCaptureGaps, gapSeconds: gapSeconds, scratchDirectory: scratchDirectory,
                 freeScratchBytes: freeScratchBytes,
-                echoCanceller: wasCancelled ? echoCanceller : nil, echoCancel: &echoCancel,
+                echoCanceller: wasCancelled ? echoCanceller : nil, echoCancel: &echoCancel, throttle: throttle,
                 onProgress: onProgress)
         }
 
@@ -532,6 +536,8 @@ public enum TranscriptRediarizer {
                 if analysis == nil {
                     // A chunked channel always decodes to samples; a miss always decodes.
                     guard case .samples(let samples)? = decoded else { throw RediarizeError.noAudioForChannel(source) }
+                    let prepareSignpost = PerformanceSignposts.begin(PerformanceSignposts.Stage.redetectPrepare)
+                    defer { PerformanceSignposts.end(PerformanceSignposts.Stage.redetectPrepare, prepareSignpost) }
                     let prepared = try await reuse.provider.prepare(
                         audio: samples, speakerCountHint: count,
                         progress: { processed, total in
@@ -549,10 +555,14 @@ public enum TranscriptRediarizer {
                     analysis = prepared
                 }
                 onProgress?(Progress(phase: .regroupingSpeakers))
-                return try await reuse.provider.cluster(analysis!, numSpeakers: count)
+                return try await PerformanceSignposts.interval(PerformanceSignposts.Stage.redetectCluster, count: count) {
+                    try await reuse.provider.cluster(analysis!, numSpeakers: count)
+                }
             }
             // Without an analysis to reuse there is always a decode.
             guard let decoded else { throw RediarizeError.noAudioForChannel(source) }
+            let diarizeSignpost = PerformanceSignposts.begin(PerformanceSignposts.Stage.redetectDiarize, count: count)
+            defer { PerformanceSignposts.end(PerformanceSignposts.Stage.redetectDiarize, diarizeSignpost) }
             switch decoded {
             case .samples(let samples):
                 return try await diarizer.diarize(
@@ -943,10 +953,11 @@ public enum TranscriptRediarizer {
     /// The echo of `mic` cancelled into `output` off the cooperative pool. A cancel of the calling task reaches the
     /// canceller between its blocks (`CancellationError`); the far end's split goes as soon as the canceller is done
     /// reading it.
-    private static func cancelEcho(_ canceller: any MicEchoCancelling, mic: URL, reference: URL, output: URL) async throws {
+    private static func cancelEcho(_ canceller: any MicEchoCancelling, mic: URL, reference: URL, output: URL,
+                                   throttle: ProcessingThrottle) async throws {
         let stop = MicEchoCancelStop()
         _ = try await withTaskCancellationHandler {
-            try await ChunkProcessor.offThePool(qos: .userInitiated) {
+            try await ChunkProcessor.offThePool(qos: throttle.plan(for: .redetect).qos) {
                 try canceller.cancelEcho(micURL: mic, systemURL: reference, outputURL: output, stop: stop,
                                          inputsRead: { try? FileManager.default.removeItem(at: reference) })
             }
@@ -1267,6 +1278,7 @@ public enum TranscriptRediarizer {
         freeScratchBytes: @Sendable (URL) -> Int?,
         echoCanceller: (any MicEchoCancelling)? = nil,
         echoCancel: inout EchoCancelTally,
+        throttle: ProcessingThrottle,
         onProgress: (@Sendable (Progress) -> Void)?
     ) async throws -> DecodedChannelAudio {
         let wantsLocal = source == "local"
@@ -1381,7 +1393,7 @@ public enum TranscriptRediarizer {
                         defer { try? FileManager.default.removeItem(at: cleaned) }
                         echoCancel.attempted += 1
                         do {
-                            try await cancelEcho(echoCanceller, mic: split, reference: reference, output: cleaned)
+                            try await cancelEcho(echoCanceller, mic: split, reference: reference, output: cleaned, throttle: throttle)
                             try? FileManager.default.removeItem(at: reference)
                             // All or nothing: a cleaned mic that cannot be read in full appends nothing.
                             try AudioDecode.appendMono16kHzFloat(contentsOf: cleaned, to: &combined)

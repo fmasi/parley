@@ -25,7 +25,15 @@ public final class ChunkProcessor {
     /// The bound on one session.json write — and on the quota pass after a chunk's archive (#226).
     private nonisolated let writeSeconds: Double
     private nonisolated let wavHeaderSize = 44
-    private nonisolated let taskPriority: TaskPriority
+    /// The thermal and Low Power policy's slots and QoS (`ProcessingThrottle`): hot or in Low Power Mode, one chunk at a
+    /// time — of this recording (`throttleGroup`): a chunk another recording still holds never makes this one's wait.
+    private nonisolated let throttle: ProcessingThrottle
+    private nonisolated let throttleGroup = UUID()
+    /// The QoS a chunk's own off-pool work runs at now: `chunk_processing_qos`, capped at utility while the Mac is hot or
+    /// in Low Power Mode (`ProcessingPolicy`). Read when each piece of work starts.
+    private nonisolated var workQoS: DispatchQoS.QoSClass {
+        throttle.plan(for: .recordingChunk, configuredQoS: config.resolvedQos).qos
+    }
     /// Where an archive-only chunk is split into scratch WAVs (the temp folder; a test's own folder).
     private nonisolated let scratchDirectory: URL
     /// Mic echo cancellation (#342): off, a canceller, or the setting on with no model to run.
@@ -227,9 +235,11 @@ public final class ChunkProcessor {
         scratchDirectory: URL = FileManager.default.temporaryDirectory,
         folderReads: FolderReads = .shared,
         writeSeconds: Double = 30,
-        micEchoCancel: MicEchoCancelSetup = .off
+        micEchoCancel: MicEchoCancelSetup = .off,
+        throttle: ProcessingThrottle = .shared
     ) {
         self.config = config
+        self.throttle = throttle
         self.micEchoCancel = micEchoCancel
         self.outputDirectory = outputDirectory
         self.stateStore = StateStore(sessionState: sessionState, directory: outputDirectory, reads: folderReads, writeSeconds: writeSeconds)
@@ -245,24 +255,22 @@ public final class ChunkProcessor {
         self.speakerPrints = config.speakerMemory == .on && diarizer is any SpeakerEmbedding
             ? SpeakerChunkPrints(session: SpeakerChunkPrints.key(sessionId: sessionState.sessionId, in: outputDirectory)) : nil
         self.scratchDirectory = scratchDirectory
-        self.taskPriority = switch config.resolvedQos {
-        case .userInteractive: .high
-        case .userInitiated: .medium
-        case .background: .background
-        default: .utility
-        }
     }
 
-    /// Process a finalized chunk in the background (non-blocking).
+    /// Process a finalized chunk in the background (non-blocking). Its task's priority is the policy's at hand-over
+    /// (`chunk_processing_qos`, utility at most while hot or in Low Power Mode) and stays so: a change of the conditions
+    /// later reaches its off-pool steps (`workQoS`, read when each starts) and its slot, not the task. A Stop that awaits
+    /// it raises it to the Stop's own priority (Swift's escalation), so the end of a recording is never held back.
     public func processChunk(_ chunk: ChunkRotator.FinalizedChunk) {
-        schedule(chunk, priority: taskPriority)
+        schedule(chunk, priority: throttle.plan(for: .recordingChunk, configuredQoS: config.resolvedQos).taskPriority)
     }
 
     /// Process a chunk and return when it is done. Called once at end-of-recording for the final
     /// chunk, and once per orphan chunk during crash recovery (`ChunkedSessionRecovery`, which
     /// awaits each orphan in turn rather than firing them concurrently). The heavy work (ASR,
     /// diarization, AAC encoding) runs off the main actor. A duplicate of a chunk still being
-    /// processed waits for the original instead of returning early.
+    /// processed waits for the original instead of returning early. It runs at its caller's priority (a Stop's, a
+    /// recovery's), not capped by the policy — the caller waits on it — but takes its slot like any other chunk.
     public nonisolated func processLastChunk(_ chunk: ChunkRotator.FinalizedChunk) async {
         let priority = Task.currentPriority
         let task = await schedule(chunk, priority: priority)
@@ -327,8 +335,15 @@ public final class ChunkProcessor {
         let scheduled = chunk
         let issues = extraIssues
         unfinishedStarts[chunk.index] = chunk.startTime
+        let throttle = throttle, group = throttleGroup
         let task = Task(priority: priority) {
-            await self.processChunkAsync(scheduled, extraIssues: issues)
+            // Hot or in Low Power Mode, one chunk at a time (`ProcessingPolicy`): a chunk waits here for the one
+            // running, never skipped, and still counts in `unfinishedStarts`, which a Stop's bounded wait is scaled by.
+            let slot = await throttle.acquire(.recordingChunk, group: group)
+            await PerformanceSignposts.interval(PerformanceSignposts.Stage.chunk, count: scheduled.index) {
+                await self.processChunkAsync(scheduled, extraIssues: issues)
+            }
+            slot.release()
             self.unfinishedStarts[scheduled.index] = nil
             // Nothing left in flight: the models go until the next chunk (between a call's chunks, or after its last).
             // A reload from the local cache costs under a second against minutes of idle model memory.
@@ -566,6 +581,8 @@ public final class ChunkProcessor {
             archivePath = existingArchive
         } else {
             do {
+                let archiveSignpost = PerformanceSignposts.begin(PerformanceSignposts.Stage.archive, count: chunk.index)
+                defer { PerformanceSignposts.end(PerformanceSignposts.Stage.archive, archiveSignpost) }
                 let archiveResult: AudioArchiveResult
                 if micFileExists {
                     archiveResult = try await AudioArchiver.archive(
@@ -711,8 +728,10 @@ public final class ChunkProcessor {
         guard Self.hasAudioFrames(micURL), Self.hasAudioFrames(systemURL) else { return nil }
         let started = Date()
         do {
-            let lift = try await Self.offThePool(qos: config.resolvedQos) {
-                try FarEndLift.measure(micURL: micURL, systemURL: systemURL)
+            let lift = try await Self.offThePool(qos: workQoS) {
+                try PerformanceSignposts.interval(PerformanceSignposts.Stage.farEndLift) {
+                    try FarEndLift.measure(micURL: micURL, systemURL: systemURL)
+                }
             }
             let elapsed = Date().timeIntervalSince(started)
             let windows = lift.windows ?? []
@@ -752,8 +771,10 @@ public final class ChunkProcessor {
             let output = scratchDirectory.appendingPathComponent("parley-mic-aec-\(chunkIndex)-\(UUID().uuidString).wav")
             let started = Date()
             do {
-                let record = try await Self.offThePool(qos: config.resolvedQos) {
-                    try canceller.cancelEcho(micURL: micURL, systemURL: systemURL, outputURL: output)
+                let record = try await Self.offThePool(qos: workQoS) {
+                    try PerformanceSignposts.interval(PerformanceSignposts.Stage.echoCancel) {
+                        try canceller.cancelEcho(micURL: micURL, systemURL: systemURL, outputURL: output)
+                    }
                 }
                 Logger.transcription.info(
                     "Chunk \(chunkIndex, privacy: .public): mic echo cancelled (\(record.seconds, format: .fixed(precision: 0), privacy: .public) s of audio in \(Date().timeIntervalSince(started), format: .fixed(precision: 1), privacy: .public) s, delay \(Self.decibels(record.delaySamples.map(Double.init), unit: "samples"), privacy: .public), \(Self.decibels(record.erleDB, unit: "dB"), privacy: .public) removed of an echo \(Self.decibels(record.farEndLiftDB, unit: "dB"), privacy: .public) above the mic's floor, \(record.framesReverted, privacy: .public) frames given back to the raw mic)"
@@ -900,7 +921,9 @@ public final class ChunkProcessor {
 
         var segments: [TranscriptSegment]
         do {
-            segments = try await transcriber.transcribe(audioPath: audioPath, language: nil, audioSource: audioSource)
+            segments = try await PerformanceSignposts.interval(PerformanceSignposts.Stage.transcribe) {
+                try await transcriber.transcribe(audioPath: audioPath, language: nil, audioSource: audioSource)
+            }
         } catch {
             Logger.transcription.error("Transcription failed for \(label, privacy: .public): \(error, privacy: .private)")
             return StreamResult(segments: [], speakerDatabase: [:],
@@ -923,8 +946,12 @@ public final class ChunkProcessor {
         if let diarizer, !segments.isEmpty {
             do {
                 // Run diarization + VAD concurrently
-                async let diarizedResult = diarizer.diarize(audioPath: audioPath, numSpeakers: nil)
-                async let speechMapResult = vadSpeechMap.analyze(audioPath: audioPath)
+                async let diarizedResult = PerformanceSignposts.interval(PerformanceSignposts.Stage.diarize) {
+                    try await diarizer.diarize(audioPath: audioPath, numSpeakers: nil)
+                }
+                async let speechMapResult = PerformanceSignposts.interval(PerformanceSignposts.Stage.vad) {
+                    try await vadSpeechMap.analyze(audioPath: audioPath)
+                }
 
                 let diarizationResult = try await diarizedResult
                 // No speech map either way means the quality gate ran without one. A model that is not

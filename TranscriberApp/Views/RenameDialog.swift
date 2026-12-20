@@ -406,7 +406,8 @@ struct RenameDialog: View {
         rediarizeStartedAt = Date()
         stopPlayback()
         let path = jsonPath
-        rediarizeTask = Task {
+        // User-initiated on a cool Mac; utility while it is hot or in Low Power Mode (`ProcessingPolicy`).
+        rediarizeTask = Task(priority: ProcessingThrottle.shared.plan(for: .redetect).taskPriority) {
             do {
                 let outcome = try await TranscriptRediarizer.rediarize(
                     transcript: path,

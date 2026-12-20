@@ -150,6 +150,10 @@ public final class AppState {
     /// set at launch and after a folder change, cleared when the folder is changed or kept on purpose. Shown in the menu.
     public var recordingsFolderSyncWarning: RecordingsFolderSync.Warning?
 
+    /// What Parley's processing holds back while the Mac is hot or in Low Power Mode (`ProcessingNotice`), or nil while
+    /// nothing waits. Informational, shown in the menu; it clears itself when the work starts.
+    public var processingNotice: String?
+
     public var isIdle: Bool {
         if case .idle = phase { return true }
         return false

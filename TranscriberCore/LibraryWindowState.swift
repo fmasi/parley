@@ -88,6 +88,8 @@ public enum LibraryBanner: Equatable, Sendable {
     case unreadable(Int)
     case skipped(Int)
     case searchUnavailable
+    /// The Mac is hot: the full check of the folder waits (at most 10 minutes); changes made outside Parley may be missing.
+    case fullCheckDeferred(since: Date)
 }
 
 /// The meeting selected, and — from a search hit — the line to scroll to and the words to mark in it.
@@ -229,6 +231,11 @@ public enum LibraryWindowState {
         if failures > 0 { banners.append(.unreadable(failures)) }
         if skipped > 0 { banners.append(.skipped(skipped)) }
         if status?.searchAvailable == false { banners.append(.searchUnavailable) }
+        // Not over a folder that is not reachable: that banner says more.
+        if let status, let since = status.fullCheckDeferredSince, status.state != .folderUnreachable, probe != .missing,
+           probe != .notAnswering {
+            banners.append(.fullCheckDeferred(since: since))
+        }
         return banners
     }
 
