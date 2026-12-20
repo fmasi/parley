@@ -282,6 +282,22 @@ import Testing
         #expect(padded >= 27 && padded < 28.5, "forgiven: at most 2.2 s of the 30 (was \(30 - padded) s)")
     }
 
+    /// An idle budget ends with the catch-up: 100 closed ticks bound the idle under 111.1 s, but only the 100 s gap
+    /// is forgiven, and nothing is left over for a stall later on.
+    @Test func anIdleBudgetEndsWithTheCatchUp() {
+        var tap = TapTimeline()
+        tap.playing(seconds: 20)
+        tap.nothingPlays(seconds: 100)
+        tap.playing(seconds: 10)
+        tap.stalls(seconds: 30)
+        tap.playing(seconds: 60)
+        guard case .excessive(_, let padded, _) = tap.fired else {
+            Issue.record("a 30 s stall while something plays is a deficit")
+            return
+        }
+        #expect(padded >= 29.5, "the whole stall counts, none of the idle's slack (was \(padded) s)")
+    }
+
     /// The incident's shape stays caught: a device delivering half while something plays, with the probe reading
     /// "nothing plays" now and then. Each closed tick forgives at most the pad of the append that takes it.
     @Test func halfRateWithIdleBlipsStillFires() {
