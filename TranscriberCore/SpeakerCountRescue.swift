@@ -29,8 +29,7 @@ import Foundation
 /// count short, which the dialog says; keeping a split would invent a speaker, which nothing would
 /// say. The regrouping is used only when the voices that hold, the echo judged again on them, are
 /// more people than the clustering found, it keeps at least as much of the echo in echo voices as
-/// the clustering did, and its echo voices gained no voice's worth of speech that is not the echo
-/// (`judge`).
+/// the clustering did, and its echo voices were handed no person (`judge`).
 public enum SpeakerCountRescue {
     /// Seconds of turns a voice needs to count as a person.
     public static let minimumSpeechSeconds: Double = 20
@@ -64,28 +63,67 @@ public enum SpeakerCountRescue {
     }
 
     /// What the echo check says about a diarization (the mic channel; the remote channel has none).
+    ///
+    /// What it cannot see: the echo of a second remote speaker that matched no line, cut off as a voice
+    /// of its own, is nobody's echo here — neither in `coverage` nor among the lines handed to an echo
+    /// voice — and may hold as a person when it clears the floor and the likeness limit.
     public struct EchoJudgement: Sendable, Equatable {
         /// The clusters judged echo: the other side's voice, not a person.
         public let clusterIDs: Set<String>
         /// How much of the echo the echo voices hold (the mic lines matched to the other side that
         /// fall in an echo cluster). Compared only with another judgement of the same channel.
         public let coverage: Double
-        /// The seconds of mic lines in echo clusters that match nothing on the other side: residue of
-        /// the echo the text check missed, or a person's speech folded into an echo voice. Compared
-        /// only with another judgement of the same channel.
-        ///
-        /// What it cannot see: the echo of a second remote speaker that matched no line, cut off as a
-        /// voice of its own, counts as nobody's echo — neither here nor in `coverage` — and may hold
-        /// as a person when it clears the floor and the likeness limit.
-        public let unmatched: Double
+        /// The channel's lines, each where this diarization places it: the same lines in the same order
+        /// in every judgement of one re-detect, so a line is followed from one diarization to another by
+        /// its place in this list. Empty without a check.
+        public let lines: [Line]
+        /// Seconds of turns per cluster of the diarization judged: what a cluster needs to hold as a person.
+        public let speech: [String: Double]
 
-        public init(clusterIDs: Set<String>, coverage: Double, unmatched: Double = 0) {
+        /// A line of the channel's transcript.
+        public struct Line: Sendable, Equatable {
+            public let seconds: Double
+            /// The line repeats speech of the other side (the check's match: the words, not the cluster, so
+            /// the same in every judgement).
+            public let matched: Bool
+            /// The diarizer's cluster the line falls in; nil when no turn of one covers it (unattributed).
+            public let cluster: String?
+
+            public init(seconds: Double, matched: Bool, cluster: String?) {
+                self.seconds = seconds
+                self.matched = matched
+                self.cluster = cluster
+            }
+        }
+
+        public init(clusterIDs: Set<String>, coverage: Double, lines: [Line] = [], speech: [String: Double] = [:]) {
             self.clusterIDs = clusterIDs
             self.coverage = coverage
-            self.unmatched = unmatched
+            self.lines = lines
+            self.speech = speech
+        }
+
+        /// A judgement of `result`, its turns giving each cluster's speech.
+        public init(of result: DiarizationResult, clusterIDs: Set<String>, coverage: Double, lines: [Line]) {
+            var speech: [String: Double] = [:]
+            for s in result.segments { speech[s.speaker, default: 0] += max(0, s.end - s.start) }
+            self.init(clusterIDs: clusterIDs, coverage: coverage, lines: lines, speech: speech)
         }
 
         public static let none = EchoJudgement(clusterIDs: [], coverage: 0)
+
+        /// Line `i` sits in an echo voice.
+        func isEcho(_ i: Int) -> Bool {
+            guard lines.indices.contains(i), let cluster = lines[i].cluster else { return false }
+            return clusterIDs.contains(cluster)
+        }
+
+        /// Line `i` sits in a voice that holds as a person here: not an echo voice, `floor` seconds of turns.
+        /// Unattributed speech is nobody's.
+        func isPerson(_ i: Int, floor: Double) -> Bool {
+            guard lines.indices.contains(i), let cluster = lines[i].cluster, !clusterIDs.contains(cluster) else { return false }
+            return (speech[cluster] ?? 0) >= floor
+        }
     }
 
     /// A regrouping judged.
@@ -96,6 +134,12 @@ public enum SpeakerCountRescue {
         public let people: Int
         /// The echo check on `held.result`.
         public let echo: EchoJudgement
+        /// Seconds of lines that match nothing on the other side, sat in a person in the clustering or in
+        /// the regrouping, and sit in an echo voice of `held.result` (`handedToEcho`).
+        public let handedToEcho: Double
+        /// Voices of the regrouping that held as people, their lines not the echo, that the merge-back
+        /// folded into an echo voice (`personsFolded`).
+        public let personsFolded: Int
         /// Whether `held.result` replaces the clustering.
         public let adopted: Bool
     }
@@ -124,10 +168,12 @@ public enum SpeakerCountRescue {
     /// counted from that second judgement. Used only for more people than the clustering found, and
     /// only when the echo voices still hold at least as much of the echo as the clustering's did (to
     /// `coverageTolerance`): a regrouping that split the echo voice into pieces the check no longer
-    /// calls echo would hand the other side's speech to a person. Nor when the echo voices gained
-    /// `minimumSpeechSeconds` or more of speech that matches nothing on the other side, against the
-    /// clustering's echo voices or against the regrouping's own before the merge-back: a person
-    /// folded into an echo voice — one who sounds like the other side — would be handed to it.
+    /// calls echo would hand the other side's speech to a person. Nor when the echo voices were handed
+    /// a person: a voice the merge-back folded into one that held as a person, its lines not the echo
+    /// (`personsFolded`), or `minimumSpeechSeconds` or more of lines that match nothing on the other side
+    /// and sat in a person, in the clustering or in the regrouping (`handedToEcho`) — the clusterer may
+    /// put a person in the echo voice itself, and a person who sounds like the other side is folded
+    /// into it.
     public static func judge(_ regrouped: DiarizationResult, clusteringPeople: Int, clusteringEcho: EchoJudgement,
                              judge: (DiarizationResult) -> EchoJudgement) -> Verdict {
         self.judge(regrouped, clusteringPeople: clusteringPeople, clusteringEcho: clusteringEcho, rule: .standard, judge: judge)
@@ -139,13 +185,44 @@ public enum SpeakerCountRescue {
         let held = distinctVoices(in: regrouped, keeping: first.clusterIDs, rule: rule)
         let second = judge(held.result)
         let people = peopleThatHold(in: held.result, keeping: second.clusterIDs, rule: rule)
-        // Speech the echo voices gained that is not the echo, against the clustering's echo voices and
-        // against the regrouping's own (what the merge-back folded in): a voice's worth is a person.
-        let gained = second.unmatched - min(clusteringEcho.unmatched, first.unmatched)
+        let handed = handedToEcho(second, from: [clusteringEcho, first], floor: rule.floor)
+        let folded = personsFolded(first, into: second, floor: rule.floor)
         let adopted = people > clusteringPeople
             && second.coverage >= clusteringEcho.coverage - coverageTolerance
-            && gained < minimumSpeechSeconds
-        return Verdict(held: held, people: people, echo: second, adopted: adopted)
+            && handed < minimumSpeechSeconds
+            && folded == 0
+        return Verdict(held: held, people: people, echo: second, handedToEcho: handed, personsFolded: folded, adopted: adopted)
+    }
+
+    /// The seconds of lines that match nothing on the other side, sat in a person in any of `before`,
+    /// and sit in an echo voice in `after`: a person's speech the echo voices were handed, or the echo's
+    /// own lines the text check missed (residue) that a person held. The two cannot be told apart here,
+    /// so both count. Lines that only move among echo voices and unattributed speech do not, nor lines
+    /// that sat in a voice too short to hold as a person (a piece the merge-back puts back).
+    static func handedToEcho(_ after: EchoJudgement, from before: [EchoJudgement], floor: Double) -> Double {
+        var seconds = 0.0
+        for i in after.lines.indices where !after.lines[i].matched && after.isEcho(i)
+            && before.contains(where: { $0.isPerson(i, floor: floor) }) {
+            seconds += after.lines[i].seconds
+        }
+        return seconds
+    }
+
+    /// The voices that hold as people in `first` and whose lines the echo check would not call echo
+    /// (matched under `EchoDeduplicator.clusterShareThreshold` of their seconds), with lines in an echo
+    /// voice in `second`: a person folded into the other side's voice, however few seconds of lines it
+    /// has. The floor counts turns and a voice may hold fewer seconds of lines than of turns; a voice
+    /// with no line hands the echo nothing. A piece of the echo voice — its lines mostly the echo — goes
+    /// back to it.
+    static func personsFolded(_ first: EchoJudgement, into second: EchoJudgement, floor: Double) -> Int {
+        var seconds: [String: Double] = [:], matched: [String: Double] = [:], folded: Set<String> = []
+        for i in first.lines.indices where first.isPerson(i, floor: floor) {
+            guard let cluster = first.lines[i].cluster else { continue }
+            seconds[cluster, default: 0] += first.lines[i].seconds
+            if first.lines[i].matched { matched[cluster, default: 0] += first.lines[i].seconds }
+            if second.isEcho(i) { folded.insert(cluster) }
+        }
+        return folded.filter { (matched[$0] ?? 0) / (seconds[$0] ?? 0) < EchoDeduplicator.clusterShareThreshold }.count
     }
 
     /// Merge back every voice of `regrouped` that does not hold, until each one left has enough

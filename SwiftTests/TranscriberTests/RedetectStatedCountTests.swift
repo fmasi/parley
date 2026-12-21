@@ -229,50 +229,203 @@ struct SpeakerCountRescueTests {
         #expect(!aLineLess.adopted)
     }
 
+    // MARK: Lines followed from one diarization to another (review round 3)
+
+    /// A line of the channel: where it starts, how long it is, and whether it repeats the other side.
+    struct Said { let start: Double, seconds: Double, matched: Bool }
+
+    /// `count` lines of `seconds`, one after another 1 s apart, from `from`.
+    private func said(from: Double, _ count: Int, of seconds: Double, matched: Bool = false) -> [Said] {
+        (0..<count).map { Said(start: from + Double($0) * (seconds + 1), seconds: seconds, matched: matched) }
+    }
+
+    /// A diarization: per cluster, one turn on each of its lines, `extra` seconds of turn on no line
+    /// (from 10 000 s on, out of every line's way), and its vector.
+    private func diarization(_ clusters: [(String, [Said], extra: Double, [Float]?)]) -> DiarizationResult {
+        var segments: [DiarizedSegment] = [], database: [String: [Float]] = [:]
+        var spare = 10_000.0
+        for (label, lines, extra, vector) in clusters {
+            segments += lines.map { seg($0.start, $0.start + $0.seconds, label) }
+            if extra > 0 { segments.append(seg(spare, spare + extra, label)); spare += extra + 1 }
+            if let vector { database[label] = vector }
+        }
+        return DiarizationResult(segments: segments.sorted { $0.start < $1.start }, speakerDatabase: database)
+    }
+
+    /// The echo check's stand-in on `lines`: each line in the cluster whose turn covers its middle; a
+    /// cluster is echo with 30 s of lines, half of them matched (`EchoDeduplicator`'s share and floor).
+    private func judged(_ r: DiarizationResult, _ lines: [Said]) -> SpeakerCountRescue.EchoJudgement {
+        let placed = lines.map { line -> SpeakerCountRescue.EchoJudgement.Line in
+            let middle = line.start + line.seconds / 2
+            return .init(seconds: line.seconds, matched: line.matched,
+                         cluster: r.segments.first { $0.start <= middle && middle < $0.end }?.speaker)
+        }
+        var seconds: [String: Double] = [:], matched: [String: Double] = [:]
+        for line in placed {
+            guard let c = line.cluster else { continue }
+            seconds[c, default: 0] += line.seconds
+            if line.matched { matched[c, default: 0] += line.seconds }
+        }
+        let echo = Set(seconds.filter { c, total in
+            total >= EchoDeduplicator.clusterMinimumSeconds && (matched[c] ?? 0) / total >= EchoDeduplicator.clusterShareThreshold
+        }.keys)
+        return .init(of: r, clusterIDs: echo, coverage: echo.reduce(0) { $0 + (matched[$1] ?? 0) }, lines: placed)
+    }
+
     /// The clustering found one person (A, B and U together) beside the echo voice E. The regrouping
     /// tells the three apart, but U sounds like E (cosine 0.45) and is folded into it: two people
     /// hold, more than one, and E keeps all of the echo — yet U's 100 s of speech now sits under the
-    /// other side's voice. A person's speech the echo voices gained is a person lost: not used.
+    /// other side's voice. A person handed to the echo voices is a person lost: not used.
     @Test("a voice folded into the echo voice that carries none of the echo is not handed to the other side",
           arguments: [(0.45, false), (0.39, true)])
     func aPersonFoldedIntoTheEchoIsRefused(likeness: Double, adopted: Bool) {
         let u = -Foundation.acos(likeness) * 180 / .pi
-        let r = result([("A", 60, at(90)), ("B", 60, at(180)), ("U", 100, at(u)), ("E", 300, at(0))])
-        // E holds 200 s of the other side's lines; the rest of what it holds is not the echo.
-        func judgement(_ r: DiarizationResult) -> SpeakerCountRescue.EchoJudgement {
-            let seconds = r.segments.filter { $0.speaker == "E" }.reduce(0) { $0 + $1.end - $1.start }
-            return .init(clusterIDs: ["E"], coverage: 200, unmatched: seconds - 200)
-        }
-        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1,
-                                               clusteringEcho: .init(clusterIDs: ["E"], coverage: 200, unmatched: 100),
-                                               judge: judgement)
+        let a = said(from: 0, 6, of: 10), b = said(from: 100, 6, of: 10), uu = said(from: 200, 10, of: 10)
+        let far = said(from: 400, 20, of: 10, matched: true), residue = said(from: 700, 10, of: 10)
+        let lines = a + b + uu + far + residue
+        let clustering = judged(diarization([("P", a + b + uu, extra: 0, at(90)), ("E", far + residue, extra: 0, at(0))]), lines)
+        let r = diarization([("A", a, extra: 0, at(90)), ("B", b, extra: 0, at(180)), ("U", uu, extra: 0, at(u)),
+                             ("E", far + residue, extra: 0, at(0))])
+        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: clustering) { judged($0, lines) }
         #expect(verdict.people == (adopted ? 3 : 2))
+        #expect(verdict.handedToEcho == (adopted ? 0 : 100))
+        #expect(verdict.personsFolded == (adopted ? 0 : 1))
         #expect(verdict.adopted == adopted)
     }
 
-    @Test("the echo voices may gain less than a voice's worth of speech that is not the echo, never a voice's worth")
-    func theEchoGrowthLimit() {
-        let r = result([("S1", 100, at(0)), ("S2", 100, at(90))])
+    /// Review round 3, case (a): the clusterer itself puts a person in the echo voice. The clustering had
+    /// Una with Ana and Cal; K-Means tells Ana and Cal apart, puts Una's 25 s in the echo voice, and the
+    /// echo voice sheds 10 s of its residue to Ana. Its speech that is not the echo grew by 15 s only,
+    /// under a voice's worth — but 25 s of a person's lines are now the other side's. Not used.
+    @Test("the clusterer handing a person to the echo voice is seen line by line, not in sums")
+    func theClustererHandsAPersonToTheEcho() {
+        let ana = said(from: 0, 4, of: 10), cal = said(from: 100, 4, of: 8), una = said(from: 200, 5, of: 5)
+        let far = said(from: 300, 10, of: 5, matched: true), residue = said(from: 400, 1, of: 4), shed = said(from: 500, 2, of: 5)
+        let lines = ana + cal + una + far + residue + shed
+        let clustering = judged(diarization([("P", ana + cal + una, extra: 0, at(90)), ("E", far + residue + shed, extra: 0, at(0))]), lines)
+        #expect(clustering.clusterIDs == ["E"])
+        let r = diarization([("A", ana + shed, extra: 0, at(90)), ("C", cal, extra: 0, at(180)),
+                             ("E", far + residue + una, extra: 0, at(0))])
+        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: clustering) { judged($0, lines) }
+        #expect(verdict.people == 2)
+        #expect(verdict.echo.clusterIDs == ["E"], "the echo voice still judged echo, Una inside")
+        #expect(verdict.echo.coverage == clustering.coverage)
+        #expect(verdict.handedToEcho == 25)
+        #expect(!verdict.adopted)
+        // Una left with Ana: the same regrouping is used.
+        let kept = diarization([("A", ana + shed + una, extra: 0, at(90)), ("C", cal, extra: 0, at(180)),
+                                ("E", far + residue, extra: 0, at(0))])
+        #expect(SpeakerCountRescue.judge(kept, clusteringPeople: 1, clusteringEcho: clustering) { judged($0, lines) }.adopted)
+    }
+
+    /// Review round 3, case (b): on a long call through the speakers the echo voice holds hundreds of
+    /// seconds the text check did not match (residue), and two clusterers place it differently. Lines
+    /// that only move among echo voices and unattributed speech, or through a piece too short to be
+    /// anybody, are nobody handed to the echo.
+    @Test("the echo's own residue moving among echo voices, pieces and unattributed speech is nobody handed to it")
+    func residueMovingAroundTheEchoIsNobody() {
+        let user = said(from: 0, 20, of: 10), ben = said(from: 300, 4, of: 10)
+        let far = said(from: 1_000, 60, of: 10, matched: true), residue = said(from: 2_000, 20, of: 10)
+        let piece1 = said(from: 2_500, 3, of: 5), piece2 = said(from: 2_600, 3, of: 5), loose = said(from: 2_700, 6, of: 5)
+        let lines = user + ben + far + residue + piece1 + piece2 + loose
+        // The clustering: the user (Ben inside), the echo voice in two (each remote speaker's), and 30 s of
+        // residue no turn covers.
+        let clustering = judged(diarization([("U", user + ben, extra: 0, at(90)), ("E1", Array(far[0..<30]) + residue + piece1, extra: 0, at(0)),
+                                             ("E2", Array(far[30..<60]) + piece2, extra: 0, at(10))]), lines)
+        #expect(clustering.clusterIDs == ["E1", "E2"])
+        // K-Means: Ben apart, one echo voice taking the loose residue, and two 15 s pieces of residue the
+        // merge-back puts back into it.
+        let r = diarization([("U", user, extra: 0, at(90)), ("B", ben, extra: 0, at(180)), ("E", far + residue + loose, extra: 0, at(0)),
+                             ("R1", piece1, extra: 0, at(5)), ("R2", piece2, extra: 0, at(-5))])
+        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: clustering) { judged($0, lines) }
+        #expect(verdict.people == 2)
+        #expect(verdict.held.mergedBack == 2)
+        #expect(verdict.handedToEcho == 0, "230 s of residue in echo voices, none of it from a person")
+        #expect(verdict.adopted)
+        // No echo voice in the clustering at all (the echo unattributed): the same.
+        let none = judged(diarization([("U", user + ben, extra: 0, at(90))]), lines)
+        #expect(none.clusterIDs.isEmpty)
+        #expect(SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: none) { judged($0, lines) }.adopted)
+        // What lines cannot tell apart: residue a person's voice held in the clustering is counted when the
+        // regrouping puts it in the echo voice — the regrouping is then not used and the count left short.
+        let blended = judged(diarization([("U", user + ben + loose, extra: 0, at(90)), ("E1", Array(far[0..<30]) + residue + piece1, extra: 0, at(0)),
+                                          ("E2", Array(far[30..<60]) + piece2, extra: 0, at(10))]), lines)
+        let refused = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: blended) { judged($0, lines) }
+        #expect(refused.handedToEcho == 30)
+        #expect(!refused.adopted)
+    }
+
+    @Test("the echo voices may be handed less than a voice's worth of a person's lines, never a voice's worth")
+    func theHandedLimit() {
         let floor = SpeakerCountRescue.minimumSpeechSeconds
-        /// The echo voices' speech that is not the echo: in the clustering, in the regrouping, and in
-        /// what holds of it.
-        func verdict(clustering: Double, first: Double, second: Double) -> SpeakerCountRescue.Verdict {
-            var calls = 0
-            return SpeakerCountRescue.judge(r, clusteringPeople: 1,
-                                            clusteringEcho: .init(clusterIDs: ["E"], coverage: 50, unmatched: clustering)) { _ in
-                calls += 1
-                return .init(clusterIDs: [], coverage: 50, unmatched: calls == 1 ? first : second)
+        let p = SpeakerCountRescue.EchoJudgement.Line.init
+        /// Lines in a person P (100 s of turns), a short voice Q (15 s), an echo voice E, or none; then in
+        /// `after`'s places.
+        func handed(_ before: [String?], _ after: [String?], seconds: Double = 10, matched: Bool = false,
+                    first: [String?]? = nil) -> Double {
+            func judgement(_ places: [String?]) -> SpeakerCountRescue.EchoJudgement {
+                .init(clusterIDs: ["E", "E2"], coverage: 0, lines: places.map { p(seconds, matched, $0) },
+                      speech: ["P": 100, "Q": 15, "E": 300, "E2": 300])
             }
+            return SpeakerCountRescue.handedToEcho(judgement(after), from: [judgement(before), judgement(first ?? before)],
+                                                   floor: floor)
         }
-        #expect(verdict(clustering: 10, first: 10, second: 10).adopted)
-        #expect(verdict(clustering: 10, first: 10, second: 10 + floor - 0.1).adopted)
-        #expect(!verdict(clustering: 10, first: 10, second: 10 + floor).adopted)
-        // A person taken back out of the echo voice.
-        #expect(verdict(clustering: 40, first: 5, second: 5).adopted)
-        // The merge-back folded a voice into the echo voice, though another left it: not used.
-        #expect(!verdict(clustering: 40, first: 5, second: 45).adopted)
-        // The regrouping itself put a voice the clustering kept apart into the echo voice: not used.
-        #expect(!verdict(clustering: 5, first: 45, second: 45).adopted)
+        #expect(handed(["P", "P"], ["E", "E"]) == 20)
+        #expect(handed(["P", "P"], ["E", "P"]) == 10)
+        #expect(handed(["P"], ["E"], seconds: floor - 0.1) == floor - 0.1)
+        #expect(handed(["P", "P"], ["E", "E"], matched: true) == 0, "the echo going where it belongs")
+        #expect(handed(["E", "E"], ["E2", "E2"]) == 0, "from one echo voice to another")
+        #expect(handed([nil, nil], ["E", "E"]) == 0, "unattributed")
+        #expect(handed(["Q", "Q"], ["E", "E"]) == 0, "a voice too short to be anybody")
+        #expect(handed(["E", "E"], ["E", "E"], first: ["P", "P"]) == 20, "a person of the regrouping folded back")
+        #expect(handed(["P", "P"], ["P", "E"], first: ["E", "E"]) == 10, "a person of the clustering")
+        // No check on the clustering (its lines not labelled): only the regrouping's persons count.
+        let first = SpeakerCountRescue.EchoJudgement(clusterIDs: ["E"], coverage: 0, lines: [p(10, false, "P"), p(10, false, "E")],
+                                                     speech: ["P": 100, "E": 300])
+        let after = SpeakerCountRescue.EchoJudgement(clusterIDs: ["E"], coverage: 0, lines: [p(10, false, "E"), p(10, false, "E")],
+                                                     speech: ["E": 300])
+        #expect(SpeakerCountRescue.handedToEcho(after, from: [.none, first], floor: floor) == 10)
+        #expect(SpeakerCountRescue.personsFolded(first, into: .none, floor: floor) == 0)
+        #expect(SpeakerCountRescue.personsFolded(first, into: after, floor: floor) == 1)
+        // Through `judge`: under a voice's worth used, a voice's worth not.
+        let r = result([("S1", 100, at(0)), ("S2", 100, at(90))])
+        func adopted(_ seconds: Double) -> Bool {
+            let before = SpeakerCountRescue.EchoJudgement(clusterIDs: ["E"], coverage: 50, lines: [p(seconds, false, "S1")],
+                                                          speech: ["S1": 100, "E": 300])
+            let after = SpeakerCountRescue.EchoJudgement(clusterIDs: ["E"], coverage: 50, lines: [p(seconds, false, "E")],
+                                                         speech: ["S1": 100, "E": 300])
+            return SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: before) { _ in after }.adopted
+        }
+        #expect(adopted(floor - 0.1))
+        #expect(!adopted(floor))
+    }
+
+    /// Review round 3 (minor): the floor counts turns, the lines are what the transcript shows, and a
+    /// voice may hold 20 s of turns over 15 s of lines. Such a voice that sounds like the echo voice is
+    /// folded into it; when its lines are not the echo it is a person, whatever their seconds.
+    @Test("a voice that holds as a person is not folded into the echo voice for having few seconds of lines",
+          arguments: [(false, false), (true, true)])
+    func aShortSpokenPersonIsNotFoldedIntoTheEcho(linesMatched: Bool, adopted: Bool) {
+        let a = said(from: 0, 6, of: 10), b = said(from: 100, 6, of: 10)
+        let v = said(from: 200, 3, of: 5, matched: linesMatched)
+        let far = said(from: 300, 20, of: 10, matched: true)
+        let lines = a + b + v + far
+        let clustering = judged(diarization([("P", a + b + (linesMatched ? [] : v), extra: 0, at(90)),
+                                             ("E", far + (linesMatched ? v : []), extra: 0, at(0))]), lines)
+        // V: 25 s of turns (15 s of lines, 10 s more on no line), at 0.45 to the echo voice.
+        let r = diarization([("A", a, extra: 0, at(90)), ("B", b, extra: 0, at(180)),
+                             ("V", v, extra: 10, at(-Foundation.acos(0.45) * 180 / .pi)), ("E", far, extra: 0, at(0))])
+        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: clustering) { judged($0, lines) }
+        #expect(verdict.held.mergedBack == 1, "V folded into the echo voice")
+        #expect(verdict.people == 2)
+        #expect(verdict.handedToEcho < SpeakerCountRescue.minimumSpeechSeconds)
+        #expect(verdict.personsFolded == (linesMatched ? 0 : 1))
+        #expect(verdict.adopted == adopted)
+        // The same voice with no line at all hands the echo nothing.
+        let silent = diarization([("A", a, extra: 0, at(90)), ("B", b, extra: 0, at(180)),
+                                  ("V", [], extra: 25, at(-Foundation.acos(0.45) * 180 / .pi)), ("E", far, extra: 0, at(0))])
+        let quiet = SpeakerCountRescue.judge(silent, clusteringPeople: 1, clusteringEcho: clustering) { judged($0, lines) }
+        #expect(quiet.personsFolded == 0)
     }
 
     /// The rules the measurement compares with the one in use (docs/parameters.md, #407).
@@ -672,6 +825,44 @@ struct RedetectStatedCountTests {
             segments: Self.turns(ana, "S1") + Self.turns(ben, "S3") + Self.turns(una, "S4")
                 + Self.turns(voices.far + voices.residue, "S2"),
             speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1), "S3": Self.vector(2), "S4": [0, 0.45, 0, 0, 0.893, 0]])
+        let d = RegroupingDiarizer(upTo: [4: wider], exactly: [4: regrouped])
+        let outcome = try await redetect(t, "local", at: 3, with: d)
+        #expect(d.calls == ["prepare 4", "cluster 4", "exactly 4"])
+        #expect(outcome.speakerCount == 1)
+        #expect(outcome.echoClusters == 1)
+        let after = try read(t).segments
+        let label = { (lines: [Line]) in
+            Set(after.filter { s in s["source"] as? String == "local" && lines.contains { $0.text == s["text"] as? String } }
+                .compactMap { $0["speaker"] as? String })
+        }
+        #expect(label(una) == label(ana), "Una stays with Ana, as the clustering had her")
+        #expect(label(una).isDisjoint(with: label(voices.far)), "Una is not under the echo voice")
+        #expect(after.filter { s in una.contains { $0.text == s["text"] as? String } }.allSatisfy { $0["echo"] as? Bool != true })
+    }
+
+    /// Review round 3, case (a): the clustering had Una with Ana, Ben and Cal beside the echo voice. K-Means
+    /// tells Ana, Ben and Cal apart, puts Una's 25 s in the echo voice itself, and the echo voice sheds 10 s
+    /// of its residue to Ana. The echo voice's speech that is not the echo grew by 15 s only, but Una's
+    /// lines — a person's in the clustering — would be the other side's. Not used: Una stays with Ana.
+    @Test("a person the clusterer itself puts in the echo voice is never handed to the other side")
+    func aPersonTheClustererPutsInTheEchoIsNotAdopted() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let ana = Array(voices.own[0..<5]), ben = Array(voices.own[5..<10])
+        let una = TranscriptRediarizerEchoGuardTests.lines("una", count: 5, offset: 210, length: 5)
+        let shed = TranscriptRediarizerEchoGuardTests.lines("shed", count: 2, offset: 310, length: 5)
+        let cal = TranscriptRediarizerEchoGuardTests.lines("cal", count: 4, offset: 350, length: 8)
+        let segments = voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2")
+            + (una + cal).map { TranscriptRediarizerEchoGuardTests.segment($0, "Local Speaker 1", "local") }
+            + shed.map { TranscriptRediarizerEchoGuardTests.segment($0, "Local Speaker 2", "local") }
+        let (t, cleanup) = try makeRecording(segments: segments)
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(voices.own + una + cal, "S1") + Self.turns(voices.far + voices.residue + shed, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(ana + shed, "S1") + Self.turns(ben, "S3") + Self.turns(cal, "S4")
+                + Self.turns(voices.far + voices.residue + una, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1), "S3": Self.vector(2), "S4": Self.vector(3)])
         let d = RegroupingDiarizer(upTo: [4: wider], exactly: [4: regrouped])
         let outcome = try await redetect(t, "local", at: 3, with: d)
         #expect(d.calls == ["prepare 4", "cluster 4", "exactly 4"])

@@ -678,7 +678,7 @@ public enum TranscriptRediarizer {
                     echo = check(verdict.held.result)
                 } else {
                     Logger.transcription.info(
-                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave \(verdict.people, privacy: .public) that hold, its echo voices \(Int(verdict.echo.coverage), privacy: .public) s of matched speech against \(Int(clusteringEcho.coverage), privacy: .public) s and \(Int(verdict.echo.unmatched), privacy: .public) s of other speech against \(Int(clusteringEcho.unmatched), privacy: .public) s; the clustering's answer stands")
+                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave \(verdict.people, privacy: .public) that hold, its echo voices \(Int(verdict.echo.coverage), privacy: .public) s of matched speech against \(Int(clusteringEcho.coverage), privacy: .public) s, handed \(Int(verdict.handedToEcho), privacy: .public) s of a person's lines and \(verdict.personsFolded, privacy: .public) person(s) folded in; the clustering's answer stands")
                 }
             } catch is CancellationError {
                 // The re-detect's cancel, never a failed try.
@@ -1098,20 +1098,17 @@ public enum TranscriptRediarizer {
         let echoLabels: Set<String>
         /// The same clusters by the diarizer's own IDs — what the count enforcement keeps.
         let clusterIDs: Set<String>
+        /// What the check says, as `SpeakerCountRescue` reads it: the echo clusters, the seconds of matched
+        /// mic speech they hold (every echo-verdict cluster's `matchedSeconds`), and each candidate — its
+        /// seconds, matched or not, the diarizer's cluster it falls in — in the candidates' order.
+        let judgement: SpeakerCountRescue.EchoJudgement
 
         func isInEchoCluster(_ candidate: Int) -> Bool { echoLabels.contains(rawLabels[candidate]) }
     }
 
-    /// What an echo check says, as `SpeakerCountRescue` reads it: the echo clusters, the seconds of
-    /// matched mic speech they hold (every echo-verdict cluster's `matchedSeconds`) and the seconds they
-    /// hold that match nothing on the other side. No check: none.
+    /// What an echo check says, as `SpeakerCountRescue` reads it. No check: none.
     private static func judgement(_ check: EchoCheck?) -> SpeakerCountRescue.EchoJudgement {
-        guard let check else { return .none }
-        let echo = check.result.clusters.filter(\.isEcho)
-        return SpeakerCountRescue.EchoJudgement(
-            clusterIDs: check.clusterIDs,
-            coverage: echo.reduce(0) { $0 + $1.matchedSeconds },
-            unmatched: echo.reduce(0) { $0 + $1.seconds - $1.matchedSeconds })
+        check?.judgement ?? .none
     }
 
     /// Run `EchoDeduplicator` on the mic channel as the diarizer's RAW clusters split it, against
@@ -1155,9 +1152,22 @@ public enum TranscriptRediarizer {
             temporalThreshold: thresholds.temporal, textThreshold: thresholds.text,
             localLeadMarginSeconds: thresholds.lead, coupling: coupling, chunkStarts: chunkStarts)
         let echoLabels = Set(result.clusters.filter(\.isEcho).map(\.label))
-        let clusterIDs = SpeakerAssignment.buildSpeakerMap(from: raw.segments)
-            .filter { echoLabels.contains(labelPrefix(for: "local") + $0.value) }.keys
-        return EchoCheck(result: result, rawLabels: local.map(\.speaker), echoLabels: echoLabels, clusterIDs: Set(clusterIDs))
+        let speakerMap = SpeakerAssignment.buildSpeakerMap(from: raw.segments)
+        let clusterIDs = Set(speakerMap.filter { echoLabels.contains(labelPrefix(for: "local") + $0.value) }.keys)
+        // Each candidate by the diarizer's own cluster, so `SpeakerCountRescue` can follow a line from one
+        // diarization to another; the unattributed label is no cluster.
+        let clusterOfLabel = Dictionary(speakerMap.map { (labelPrefix(for: "local") + $0.value, $0.key) },
+                                        uniquingKeysWith: { first, _ in first })
+        let lines = candidates.indices.map { i in
+            SpeakerCountRescue.EchoJudgement.Line(
+                seconds: max(0, candidates[i].segment.end - candidates[i].segment.start),
+                matched: result.matchedLocal.contains(i), cluster: clusterOfLabel[local[i].speaker])
+        }
+        let judgement = SpeakerCountRescue.EchoJudgement(
+            of: raw, clusterIDs: clusterIDs,
+            coverage: result.clusters.filter(\.isEcho).reduce(0) { $0 + $1.matchedSeconds }, lines: lines)
+        return EchoCheck(result: result, rawLabels: local.map(\.speaker), echoLabels: echoLabels, clusterIDs: clusterIDs,
+                         judgement: judgement)
     }
 
     /// Where each chunk after the first started on the transcript's timeline, for who is late (#252 review):
