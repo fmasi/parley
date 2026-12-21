@@ -31,7 +31,8 @@ import Foundation
 /// more people than the clustering found, it keeps at least as much of the echo in echo voices as
 /// the clustering did, and its echo voices were handed no person (`judge`).
 public enum SpeakerCountRescue {
-    /// Seconds of turns a voice needs to count as a person.
+    /// Seconds of turns a voice needs to count as a person; and the seconds of a person's lines the
+    /// echo voices may not be handed (`handedToEcho`).
     public static let minimumSpeechSeconds: Double = 20
     /// The most a voice's vector may be like another's (cosine) and still be another person.
     public static let maximumSimilarity: Float = 0.4
@@ -169,11 +170,11 @@ public enum SpeakerCountRescue {
     /// only when the echo voices still hold at least as much of the echo as the clustering's did (to
     /// `coverageTolerance`): a regrouping that split the echo voice into pieces the check no longer
     /// calls echo would hand the other side's speech to a person. Nor when the echo voices were handed
-    /// a person: a voice the merge-back folded into one that held as a person, its lines not the echo
-    /// (`personsFolded`), or `minimumSpeechSeconds` or more of lines that match nothing on the other side
-    /// and sat in a person, in the clustering or in the regrouping (`handedToEcho`) — the clusterer may
-    /// put a person in the echo voice itself, and a person who sounds like the other side is folded
-    /// into it.
+    /// a person: a voice that held as a person, its lines not the echo, folded into one by the
+    /// merge-back (`personsFolded`), or `minimumSpeechSeconds` or more of lines that match nothing on the
+    /// other side and sat in a person, in the clustering or in the regrouping (`handedToEcho`) — the
+    /// clusterer may put a person in the echo voice itself, and a person who sounds like the other side
+    /// is folded into it. Each line is followed by its place in `EchoJudgement.lines`, not summed.
     public static func judge(_ regrouped: DiarizationResult, clusteringPeople: Int, clusteringEcho: EchoJudgement,
                              judge: (DiarizationResult) -> EchoJudgement) -> Verdict {
         self.judge(regrouped, clusteringPeople: clusteringPeople, clusteringEcho: clusteringEcho, rule: .standard, judge: judge)

@@ -878,6 +878,39 @@ struct RedetectStatedCountTests {
         #expect(after.filter { s in una.contains { $0.text == s["text"] as? String } }.allSatisfy { $0["echo"] as? Bool != true })
     }
 
+    /// Review round 3 (minor): Vic has 21 s of turns over 15 s of lines — a person by the floor, which
+    /// counts turns. He sounds like the echo voice (cosine 0.45) and the merge-back folds him into it;
+    /// 15 s of lines is under a voice's worth, but he held as a person and his lines are not the echo.
+    /// Not used: Vic stays with Ana, as the clustering had him.
+    @Test("a person with fewer seconds of lines than of turns is not folded into the echo voice and used")
+    func aPersonWithFewLinesFoldedIntoTheEchoIsNotAdopted() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let ana = Array(voices.own[0..<5]), ben = Array(voices.own[5..<10])
+        let vic = TranscriptRediarizerEchoGuardTests.lines("vic", count: 3, offset: 210, length: 5)
+        let vicTurns = vic.map { DiarizedSegment(start: $0.start, end: $0.end + 2, speaker: "S4", qualityScore: 0.9) }
+        let segments = voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2")
+            + vic.map { TranscriptRediarizerEchoGuardTests.segment($0, "Local Speaker 1", "local") }
+        let (t, cleanup) = try makeRecording(segments: segments)
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(voices.own + vic, "S1") + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(ana, "S1") + Self.turns(ben, "S3") + vicTurns + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1), "S3": Self.vector(2), "S4": [0, 0.45, 0, 0, 0.893, 0]])
+        let d = RegroupingDiarizer(upTo: [4: wider], exactly: [4: regrouped])
+        let outcome = try await redetect(t, "local", at: 3, with: d)
+        #expect(d.calls == ["prepare 4", "cluster 4", "exactly 4"])
+        #expect(outcome.speakerCount == 1)
+        let after = try read(t).segments
+        let label = { (lines: [Line]) in
+            Set(after.filter { s in s["source"] as? String == "local" && lines.contains { $0.text == s["text"] as? String } }
+                .compactMap { $0["speaker"] as? String })
+        }
+        #expect(label(vic) == label(ana), "Vic stays with Ana, as the clustering had him")
+        #expect(label(vic).isDisjoint(with: label(voices.far)), "Vic is not under the echo voice")
+    }
+
     /// The clustering found two people (Ana with two of Ben's lines, and the rest of Ben) beside the echo
     /// voice. The regrouping parts Ana and Ben better, but holds the same two people: the echo voice is
     /// nobody, so it is not more people, and the clustering's answer stands.
