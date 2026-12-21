@@ -66,7 +66,11 @@ public enum EchoNotice {
         /// The people a re-detect found on a channel, where one ran: `metadata.speakers_found_<track>`,
         /// or, from a transcript re-detected before #407 (when that key did not exist and the one count
         /// stored was the count found), `speaker_count_<track>`. A found count above the stated one is
-        /// stale (an older build re-detected the channel since) and is not read.
+        /// stale (an older build re-detected the channel since) and is not read. A stale one at or
+        /// under it cannot be told from a current one and is read as current: after a #407 re-detect,
+        /// an older build's re-detect of the same channel leaves the stepper and the shortfall line on
+        /// the earlier count found until the channel is re-detected again. Accepted: only a downgrade
+        /// and a re-detect in it lead there, and the speaker rows still show what is in the transcript.
         public let recordedPeople: [String: Int]
         /// The people a re-detect was asked for on a channel (`speaker_count_<track>`, #407). In a
         /// transcript from before #407 the key held the count found, so it reads as a count met.

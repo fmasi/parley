@@ -2315,9 +2315,11 @@ this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side
 
 - [ ] **RD-01 The call that found 2 of 4 (owner).** Open the 62-minute call from the picker, set "Other
       side" to **4**, press Re-detect. Measure: the outcome line and the line under it; the log's
-      `Diarizer clustering: … numSpeakers=4 forcedByUser=exactly 4` and `Re-diarize: 2 of the stated 4
-      people found — regrouped at exactly 4 voices, N hold as people (M merged back)` or `… gave no more
-      that hold`; in the JSON `speaker_count_remote` and `speakers_found_remote`. Listen to a sample of
+      `Diarizer clustering: … numSpeakers=4 forcedByUser=exactly 4` and either `Re-diarize: 2 of the
+      stated 4 people found — regrouped at exactly 4 voices, N hold as people (M merged back)` or
+      `Re-diarize: 2 of the stated 4 people found — regrouping at exactly 4 voices gave N that hold, its
+      echo voices … the clustering's answer stands`; in the JSON `speaker_count_remote` and
+      `speakers_found_remote`. Listen to a sample of
       every remote row. PASS: either more than 2 speakers, each row's samples one person (the one who
       spoke a few minutes has a row of their own, or is still inside another's row), or 2 with the orange line "Found 2
       distinct voices on this channel, not 4: the others may have spoken too little, or shared a
@@ -2335,8 +2337,8 @@ this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side
       "1 speaker found · 1 echo voice kept separate · …", the orange line "Found 1 distinct voice on
       this channel, not 2: the other may have spoken too little, or shared a microphone.", the echo
       voice still its own row; none of your lines under the echo voice, and none of the other side's
-      under yours (play a sample of each row). The log's regrouping line, if any, says "gave no more
-      that hold".
+      under yours (play a sample of each row). The log's regrouping line, if any, ends "the
+      clustering's answer stands".
 - [ ] **RD-05 This side, only the echo.** A speaker-mode recording in which you stay silent for the
       whole of it (play a podcast through the speakers). Re-detect "This side" at **1**. PASS: no
       speaker row of yours, the echo voice its own row, "Found no voice on this channel but the other

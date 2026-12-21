@@ -256,6 +256,10 @@ public actor FluidAudioDiarizer: ExactCountClustering, SpeakerEmbedding, ModelRe
     /// embeddings. No model pass over the audio. A count under 1 is 1.
     public func cluster(_ prepared: PreparedSpeakerAnalysis, exactly count: Int) async throws -> DiarizationResult {
         guard let analysis = prepared.payload as? PreparedDiarization else { throw ForeignSpeakerAnalysis() }
+        // It loads a manager of its own (`ensureLoaded(key:)`), as a pass does: the scratch lease the launch
+        // sweep respects (`ScratchLease`), as `embed` takes it. The `prepare` that made the analysis took it
+        // already in this process; held again here, the rule does not lean on that.
+        ScratchLease.hold()
         let startTime = ContinuousClock.now
         let result = try await onModels(.pass) {
             try await self.ensureLoaded(key: Self.exactCountKey(count)).cluster(analysis)

@@ -10,22 +10,27 @@ import Foundation
 /// (docs/parameters.md, #407), a piece and a real second voice tend to differ in two ways this
 /// rule reads, though neither separates them cleanly:
 ///
-/// - Speech. Most pieces held under 20 s, two held 27 and 35 s; the real voices recovered held
-///   20 to 42 s. A voice needs `minimumSpeechSeconds` of turns.
+/// - Speech. Most pieces held under 20 s, two held 27 and 36 s; the real voices recovered held
+///   21 to 43 s. A voice needs `minimumSpeechSeconds` of turns.
 /// - Likeness. Pieces of one voice sat at a centroid cosine of 0.21 to 0.95 to each other; two
-///   people at 0.02 to 0.44, a person and the echo at 0.26 or less, and the recovered voices at
+///   people at -0.04 to 0.44, a person and the echo at 0.30 or less, and the recovered voices at
 ///   0.37 or less to every other. A voice must be no more like any other, the echo voices
 ///   included, than `maximumSimilarity`.
 ///
-/// The two pieces that cleared both were stopped by the adoption check below, not the thresholds.
+/// The two pieces that cleared both were not used by luck, not by a rule aimed at them: the 36 s
+/// one because the clustering had already split the same voice (had it found the two people, the
+/// regrouping would have been used and said three), the 27 s one because its echo voices held 5 s
+/// less of the echo. A likeness limit of 0.3, or a 40 s floor above 0.3, stops both and loses five
+/// of the six voices recovered (docs/parameters.md); which to keep is the owner's call.
 ///
 /// What fails either is merged back into the voice it sounds most like — an echo voice included,
 /// so a piece of the other side's voice goes back to it — and every turn keeps a label: nothing is
 /// invented, nothing dropped. The rule leans one way on purpose: merging two real people leaves the
 /// count short, which the dialog says; keeping a split would invent a speaker, which nothing would
 /// say. The regrouping is used only when the voices that hold, the echo judged again on them, are
-/// more people than the clustering found, and it keeps at least as much of the echo in echo voices
-/// as the clustering did (`judge`).
+/// more people than the clustering found, it keeps at least as much of the echo in echo voices as
+/// the clustering did, and its echo voices gained no voice's worth of speech that is not the echo
+/// (`judge`).
 public enum SpeakerCountRescue {
     /// Seconds of turns a voice needs to count as a person.
     public static let minimumSpeechSeconds: Double = 20

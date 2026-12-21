@@ -295,6 +295,12 @@ struct SpeakerCountRescueTests {
         // At 0.25, every rule keeps both; the joint floor does not reach it.
         #expect(people(30, likeness: 0.25, lower) == 2)
         #expect(people(30, likeness: 0.25, joint) == 2)
+        // The lower limit holds against an echo voice too: P, at 0.35 to E, is folded into it.
+        let echo = result([("S1", 100, at(0)), ("E", 100, at(90)), ("P", 30, at(90 + Foundation.acos(0.35) * 180 / .pi))])
+        #expect(SpeakerCountRescue.distinctVoices(in: echo, keeping: ["E"]).people == 2)
+        let folded = SpeakerCountRescue.distinctVoices(in: echo, keeping: ["E"], rule: lower)
+        #expect(folded.people == 1)
+        #expect(speakers(folded.result) == ["S1", "E"])
         // The joint floor is counted in a judgement too.
         let r = result([("S1", 100, at(0)), ("S2", 30, at(Foundation.acos(0.35) * 180 / .pi))])
         #expect(SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: .none) { _ in .none }.adopted)

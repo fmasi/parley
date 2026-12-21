@@ -10,7 +10,7 @@
 #                                                 shared with the speaker-memory calibration)
 #
 # PARLEY_REDETECT_MEETINGS picks the meetings (default ES2004a,IS1009a; each must be in the manifest).
-# Local only, never a CI step: it needs the diarization models and takes about half an hour.
+# Local only, never a CI step: it needs the diarization models and takes about 15 minutes.
 
 set -euo pipefail
 
