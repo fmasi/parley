@@ -119,10 +119,20 @@ struct SpeakerCountRescueTests {
 
     @Test("a voice under the floor goes to the voice it sounds most like, an echo voice included")
     func aFragmentGoesToTheNearestVoiceKeptOrNot() {
-        // F (10 s) at 8 degrees: nearer E (3 degrees off) than S1 (8 degrees off).
-        let r = result([("S1", 200, at(0)), ("E", 100, at(5)), ("F", 10, at(8))])
+        // F (10 s) at 80 degrees: 10 degrees off E, 80 off S1; E and S1 nothing alike.
+        let r = result([("S1", 200, at(0)), ("E", 100, at(90)), ("F", 10, at(80))])
         let held = SpeakerCountRescue.distinctVoices(in: r, keeping: ["E"])
-        #expect(held.result.segments[2].speaker == "E")
+        #expect(held.result.segments.map(\.speaker) == ["S1", "E", "E"])
+        #expect(held.people == 1)
+    }
+
+    @Test("an echo voice is never merged away, whatever its speech or its vector")
+    func anEchoVoiceIsNeverMergedAway() {
+        let blind = SpeakerCountRescue.distinctVoices(in: result([("S1", 40, at(0)), ("E", 100, nil)]), keeping: ["E"])
+        #expect(blind.result.segments.map(\.speaker) == ["S1", "E"])
+        #expect(blind.people == 1)
+        let short = SpeakerCountRescue.distinctVoices(in: result([("S1", 40, at(0)), ("E", 10, at(90))]), keeping: ["E"])
+        #expect(short.result.segments.map(\.speaker) == ["S1", "E"])
     }
 
     @Test("a voice that sounds like an echo voice is folded into it: two people are never told apart from the other side by a guess")
@@ -150,6 +160,10 @@ struct SpeakerCountRescueTests {
         let unknown = SpeakerCountRescue.distinctVoices(in: result([("E", 300, at(0)), ("V", 40, nil)]), keeping: ["E"])
         #expect(unknown.people == 0)
         #expect(speakers(unknown.result) == ["E"])
+        // An echo voice with no vector: the fragment still goes back to it, not left on its own.
+        let echoBlind = SpeakerCountRescue.distinctVoices(in: result([("E", 300, nil), ("F", 6, at(90))]), keeping: ["E"])
+        #expect(echoBlind.people == 0)
+        #expect(speakers(echoBlind.result) == ["E"])
     }
 
     @Test("a regrouping is used only when it holds more people than the clustering found")
@@ -174,6 +188,19 @@ struct SpeakerCountRescueTests {
         #expect(calls == 2)
         #expect(verdict.people == 1)
         #expect(verdict.echo.clusterIDs == ["E", "S2"])
+        #expect(!verdict.adopted)
+    }
+
+    @Test("the echo voice keeps its label when a larger piece of it is merged back, and the piece is not a person")
+    func aLargerPieceOfTheEchoGoesIntoIt() {
+        // P (60 s) is a piece of E (40 s) the first judgement did not call echo; S is a person.
+        let r = result([("E", 40, at(0)), ("P", 60, at(20)), ("S", 100, at(90))])
+        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: .init(clusterIDs: ["E"], coverage: 40)) { r in
+            let ids = Set(r.segments.map(\.speaker)).intersection(["E"])
+            return .init(clusterIDs: ids, coverage: ids.isEmpty ? 0 : 40)
+        }
+        #expect(speakers(verdict.held.result) == ["E", "S"])
+        #expect(verdict.people == 1)
         #expect(!verdict.adopted)
     }
 
