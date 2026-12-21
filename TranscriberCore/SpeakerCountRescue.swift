@@ -31,6 +31,9 @@ public enum SpeakerCountRescue {
     public static let minimumSpeechSeconds: Double = 20
     /// The most a voice's vector may be like another's (cosine) and still be another person.
     public static let maximumSimilarity: Float = 0.4
+    /// How much less of the echo a regrouping's echo voices may hold and still hold as much as the
+    /// clustering's: the same lines summed in another order (no line is this short).
+    public static let coverageTolerance: Double = 0.05
 
     /// A regrouping with its voices that did not hold merged back.
     public struct Held: Sendable {
@@ -48,10 +51,19 @@ public enum SpeakerCountRescue {
         /// How much of the echo the echo voices hold (the mic lines matched to the other side that
         /// fall in an echo cluster). Compared only with another judgement of the same channel.
         public let coverage: Double
+        /// The seconds of mic lines in echo clusters that match nothing on the other side: residue of
+        /// the echo the text check missed, or a person's speech folded into an echo voice. Compared
+        /// only with another judgement of the same channel.
+        ///
+        /// What it cannot see: the echo of a second remote speaker that matched no line, cut off as a
+        /// voice of its own, counts as nobody's echo — neither here nor in `coverage` — and may hold
+        /// as a person when it clears the floor and the likeness limit.
+        public let unmatched: Double
 
-        public init(clusterIDs: Set<String>, coverage: Double) {
+        public init(clusterIDs: Set<String>, coverage: Double, unmatched: Double = 0) {
             self.clusterIDs = clusterIDs
             self.coverage = coverage
+            self.unmatched = unmatched
         }
 
         public static let none = EchoJudgement(clusterIDs: [], coverage: 0)
@@ -87,16 +99,24 @@ public enum SpeakerCountRescue {
     /// The echo is judged on the regrouping (`judge`), the voices that do not hold are merged back
     /// around the echo voices it found, the echo is judged again on what is left, and the people are
     /// counted from that second judgement. Used only for more people than the clustering found, and
-    /// only when the echo voices still hold at least as much of the echo as the clustering's did: a
-    /// regrouping that split the echo voice into pieces the check no longer calls echo would hand
-    /// the other side's speech to a person.
+    /// only when the echo voices still hold at least as much of the echo as the clustering's did (to
+    /// `coverageTolerance`): a regrouping that split the echo voice into pieces the check no longer
+    /// calls echo would hand the other side's speech to a person. Nor when the echo voices gained
+    /// `minimumSpeechSeconds` or more of speech that matches nothing on the other side, against the
+    /// clustering's echo voices or against the regrouping's own before the merge-back: a person
+    /// folded into an echo voice — one who sounds like the other side — would be handed to it.
     public static func judge(_ regrouped: DiarizationResult, clusteringPeople: Int, clusteringEcho: EchoJudgement,
                              judge: (DiarizationResult) -> EchoJudgement) -> Verdict {
         let first = judge(regrouped)
         let held = distinctVoices(in: regrouped, keeping: first.clusterIDs)
         let second = judge(held.result)
         let people = peopleThatHold(in: held.result, keeping: second.clusterIDs)
-        let adopted = people > clusteringPeople && second.coverage >= clusteringEcho.coverage
+        // Speech the echo voices gained that is not the echo, against the clustering's echo voices and
+        // against the regrouping's own (what the merge-back folded in): a voice's worth is a person.
+        let gained = second.unmatched - min(clusteringEcho.unmatched, first.unmatched)
+        let adopted = people > clusteringPeople
+            && second.coverage >= clusteringEcho.coverage - coverageTolerance
+            && gained < minimumSpeechSeconds
         return Verdict(held: held, people: people, echo: second, adopted: adopted)
     }
 

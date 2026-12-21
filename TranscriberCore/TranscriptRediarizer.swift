@@ -678,7 +678,7 @@ public enum TranscriptRediarizer {
                     echo = check(verdict.held.result)
                 } else {
                     Logger.transcription.info(
-                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave \(verdict.people, privacy: .public) that hold, its echo voices \(Int(verdict.echo.coverage), privacy: .public) s of matched speech against \(Int(clusteringEcho.coverage), privacy: .public) s; the clustering's answer stands")
+                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave \(verdict.people, privacy: .public) that hold, its echo voices \(Int(verdict.echo.coverage), privacy: .public) s of matched speech against \(Int(clusteringEcho.coverage), privacy: .public) s and \(Int(verdict.echo.unmatched), privacy: .public) s of other speech against \(Int(clusteringEcho.unmatched), privacy: .public) s; the clustering's answer stands")
                 }
             } catch is CancellationError {
                 // The re-detect's cancel, never a failed try.
@@ -1102,12 +1102,16 @@ public enum TranscriptRediarizer {
         func isInEchoCluster(_ candidate: Int) -> Bool { echoLabels.contains(rawLabels[candidate]) }
     }
 
-    /// What an echo check says, as `SpeakerCountRescue` reads it: the echo clusters, and the seconds of
-    /// matched mic speech they hold (every echo-verdict cluster's `matchedSeconds`). No check: none.
+    /// What an echo check says, as `SpeakerCountRescue` reads it: the echo clusters, the seconds of
+    /// matched mic speech they hold (every echo-verdict cluster's `matchedSeconds`) and the seconds they
+    /// hold that match nothing on the other side. No check: none.
     private static func judgement(_ check: EchoCheck?) -> SpeakerCountRescue.EchoJudgement {
         guard let check else { return .none }
-        let coverage = check.result.clusters.filter(\.isEcho).reduce(0) { $0 + $1.matchedSeconds }
-        return SpeakerCountRescue.EchoJudgement(clusterIDs: check.clusterIDs, coverage: coverage)
+        let echo = check.result.clusters.filter(\.isEcho)
+        return SpeakerCountRescue.EchoJudgement(
+            clusterIDs: check.clusterIDs,
+            coverage: echo.reduce(0) { $0 + $1.matchedSeconds },
+            unmatched: echo.reduce(0) { $0 + $1.seconds - $1.matchedSeconds })
     }
 
     /// Run `EchoDeduplicator` on the mic channel as the diarizer's RAW clusters split it, against
