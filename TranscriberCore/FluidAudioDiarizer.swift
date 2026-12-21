@@ -36,7 +36,7 @@ public enum DiarizationComputeUnits: String, Codable, Equatable, Sendable {
 /// Speaker diarization using FluidAudio's OfflineDiarizerManager.
 /// Uses pyannote segmentation + WeSpeaker embeddings + VBx clustering.
 /// Models must be pre-downloaded via preDownloadModels() during setup.
-public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, ModelReleasing {
+public actor FluidAudioDiarizer: ExactCountClustering, SpeakerEmbedding, ModelReleasing {
     /// Keyed by effective forced speaker count; 0 = unforced (the hot path).
     private var managers: [Int: OfflineDiarizerManager] = [:]
 
@@ -81,14 +81,19 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
     ///   "0 speakers" is not an answer, and pinning clustering to it would be worse than the
     ///   default. `nil` means "no answer given"; the configured/default behaviour applies.
     ///
-    ///   `maxSpeakers` is a target rather than a ceiling in practice: on a speakerphone call with
-    ///   two people on one mic (2026-09-02) the unbounded default produced ONE speaker while
-    ///   `maxSpeakers` of 2/3/4 produced exactly 2/3/4. That is why a user's answer is routed here
-    ///   and not to a `numSpeakers` hint.
+    ///   `maxSpeakers` is a ceiling (FluidAudio 0.18.7's `SpeakerCountConstraints`: min 1, max N; VBx
+    ///   re-clusters only when its count falls outside them). It gave exactly 2/3/4 on a speakerphone call
+    ///   whose unbounded default found ONE speaker (2026-09-02), but a clusterer that finds two voices
+    ///   where four were stated has met "at most four" and stops there (#407). A user's answer is routed
+    ///   here first, so the diarizer's own count stands when it is within it; only a shortfall asks for
+    ///   `exactSpeakerCount`.
+    /// - Parameter exactSpeakerCount: exactly this many voices (`clustering.numSpeakers`: min = max), for
+    ///   a re-detect's regrouping of an analysis that found fewer than stated (#407). Non-positive is no
+    ///   count. When given, `forcedSpeakerCount` is not read.
     /// Segmentation windows per Core ML call. Fixed, not a config key: it changes memory only, never the output.
     public static let segmentationBatchSize = 8
 
-    public nonisolated func makeOfflineConfig(forcedSpeakerCount: Int? = nil) -> OfflineDiarizerConfig {
+    public nonisolated func makeOfflineConfig(forcedSpeakerCount: Int? = nil, exactSpeakerCount: Int? = nil) -> OfflineDiarizerConfig {
         var config = OfflineDiarizerConfig(embeddingExcludeOverlap: excludeOverlap)
         // One speaker at every instant: SpeakerAssignment attributes ASR words by overlap, and echo dedup, the
         // re-detect's label overlap and the speaker-count merge all read the segments as turns. FluidAudio 0.18.2
@@ -102,7 +107,10 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
         if let clusteringThreshold {
             config.clustering.threshold = clusteringThreshold
         }
-        if let forced = forcedSpeakerCount, forced > 0 {
+        if let exact = exactSpeakerCount, exact > 0 {
+            // min = max = exact: VBx's count outside it is re-clustered to it (K-Means on the analysis's embeddings).
+            config.clustering.numSpeakers = exact
+        } else if let forced = forcedSpeakerCount, forced > 0 {
             config.clustering.maxSpeakers = forced
         } else if let maxSpeakers {
             config.clustering.maxSpeakers = maxSpeakers
@@ -239,6 +247,19 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
         let startTime = ContinuousClock.now
         let result = try await onModels(.pass) {
             try await self.ensureLoaded(forcedSpeakerCount: numSpeakers).cluster(analysis)
+        }
+        return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
+    }
+
+    /// FluidAudio's `cluster` of a prepared analysis at exactly `count` voices (#407), on a manager of its
+    /// own (`exactCountKey`): VBx's answer outside [count, count] is re-clustered to `count` from the same
+    /// embeddings. No model pass over the audio.
+    public func cluster(_ prepared: PreparedSpeakerAnalysis, exactly count: Int) async throws -> DiarizationResult {
+        guard let analysis = prepared.payload as? PreparedDiarization else { throw ForeignSpeakerAnalysis() }
+        guard count > 0 else { return try await cluster(prepared, numSpeakers: nil) }
+        let startTime = ContinuousClock.now
+        let result = try await onModels(.pass) {
+            try await self.ensureLoaded(key: Self.exactCountKey(count)).cluster(analysis)
         }
         return Self.makeResult(segments: result.segments, speakerDatabase: result.speakerDatabase, startTime: startTime)
     }
@@ -434,6 +455,14 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
     /// managers' slot, so it is evicted like one of them; never a speaker count.
     static let embeddingSlot = -1
 
+    /// The key of an exact count's manager (#407): below `embeddingSlot`, so never a forced count's
+    /// (positive), the unforced one's (0) or an embedding's. Held in the forced managers' slot like
+    /// them: a re-detect's regrouping replaces the stated count's manager, never sits beside it.
+    static func exactCountKey(_ count: Int) -> Int { embeddingSlot - max(count, 1) }
+
+    /// The exact count a key stands for, nil for any other key.
+    static func exactCount(ofKey key: Int) -> Int? { key < embeddingSlot ? embeddingSlot - key : nil }
+
     private func ensureLoaded(forcedSpeakerCount: Int? = nil) async throws -> OfflineDiarizerManager {
         // Every diarization pass comes through here, and FluidAudio's offline pass maps the channel to a
         // `fluidaudio-streaming-*.raw` in the temp folder: the lease the launch sweep respects (`ScratchLease`).
@@ -445,7 +474,8 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
         return try await ensureLoaded(key: forcedSpeakerCount.map { $0 > 0 ? $0 : 0 } ?? 0)
     }
 
-    /// - Parameter key: a forced speaker count, 0 for the unforced manager, or `embeddingSlot`.
+    /// - Parameter key: a forced speaker count, 0 for the unforced manager, `embeddingSlot`, or an
+    ///   `exactCountKey`.
     private func ensureLoaded(key: Int) async throws -> OfflineDiarizerManager {
         if let mgr = managers[key] {
             if key != 0 { forcedSlots.used(key) }
@@ -481,9 +511,10 @@ public actor FluidAudioDiarizer: SpeakerAnalysisReusing, SpeakerEmbedding, Model
                 "Diarization: excludeOverlap is FALSE — speaker embeddings will blend overlapping voices and are expected to collapse into a single speaker. On a 4-speaker reference meeting it once gave 1 speaker instead of 4 (older FluidAudio, gotcha 108). Remove diarization_exclude_overlap from config.json."
             )
         }
-        let config = makeOfflineConfig(forcedSpeakerCount: key > 0 ? key : nil)
+        let exact = Self.exactCount(ofKey: key)
+        let config = makeOfflineConfig(forcedSpeakerCount: key > 0 ? key : nil, exactSpeakerCount: exact)
         Logger.transcription.info(
-            "Diarizer clustering: threshold=\(self.clusteringThreshold.map { String($0) } ?? "default", privacy: .public) maxSpeakers=\(config.clustering.maxSpeakers.map(String.init) ?? "default", privacy: .public) forcedByUser=\(key > 0 ? String(key) : "no", privacy: .public) excludeOverlap=\(self.excludeOverlap, privacy: .public) computeUnits=\(self.computeUnits.rawValue, privacy: .public)"
+            "Diarizer clustering: threshold=\(self.clusteringThreshold.map { String($0) } ?? "default", privacy: .public) maxSpeakers=\(config.clustering.maxSpeakers.map(String.init) ?? "default", privacy: .public) numSpeakers=\(config.clustering.numSpeakers.map(String.init) ?? "default", privacy: .public) forcedByUser=\(key > 0 ? String(key) : exact.map { "exactly \($0)" } ?? "no", privacy: .public) excludeOverlap=\(self.excludeOverlap, privacy: .public) computeUnits=\(self.computeUnits.rawValue, privacy: .public)"
         )
         // Room first: the evicted manager's models are released before the new ones load.
         if key != 0 {
