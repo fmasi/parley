@@ -2338,7 +2338,9 @@ this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side
       this channel, not 2: the other may have spoken too little, or shared a microphone.", the echo
       voice still its own row; none of your lines under the echo voice, and none of the other side's
       under yours (play a sample of each row). The log's regrouping line, if any, ends "the
-      clustering's answer stands".
+      clustering's answer stands". Note its "handed N s of a person's lines": what moved out of a
+      person's voice into the echo voice, your lines or the echo's own that the check did not match
+      (docs/parameters.md: the measurement cannot see the second kind).
 - [ ] **RD-05 This side, only the echo.** A speaker-mode recording in which you stay silent for the
       whole of it (play a podcast through the speakers). Re-detect "This side" at **1**. PASS: no
       speaker row of yours, the echo voice its own row, "Found no voice on this channel but the other
