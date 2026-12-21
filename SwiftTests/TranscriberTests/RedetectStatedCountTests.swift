@@ -158,6 +158,7 @@ struct RedetectStatedCountTests {
         let upTo: [Int: DiarizationResult]
         let exactly: [Int: DiarizationResult]
         var failExactly = false
+        var cancelExactly = false
         init(upTo: [Int: DiarizationResult], exactly: [Int: DiarizationResult] = [:]) {
             self.upTo = upTo; self.exactly = exactly
         }
@@ -181,6 +182,7 @@ struct RedetectStatedCountTests {
         func cluster(_ prepared: PreparedSpeakerAnalysis, exactly count: Int) async throws -> DiarizationResult {
             note("exactly \(count)")
             if failExactly { throw CocoaError(.featureUnsupported) }
+            if cancelExactly { throw CancellationError() }
             return exactly[count] ?? DiarizationResult(segments: [], speakerDatabase: [:])
         }
     }
@@ -355,6 +357,16 @@ struct RedetectStatedCountTests {
         #expect(outcome.speakerCount == 2 && outcome.statedCount == 4)
     }
 
+    @Test("a cancel during the regrouping is the re-detect's cancel: nothing is written")
+    func aCancelledRegroupingCancelsTheRedetect() async throws {
+        let (t, cleanup) = try makeRecording(segments: Self.remoteSegments); defer { cleanup() }
+        let before = try Data(contentsOf: t)
+        let d = RegroupingDiarizer(upTo: [4: Self.two])
+        d.cancelExactly = true
+        await #expect(throws: CancellationError.self) { _ = try await redetect(t, at: 4, with: d) }
+        #expect(try Data(contentsOf: t) == before)
+    }
+
     /// The mic channel (#265): the echo voice is kept apart and is nobody, so the regrouping asks for
     /// the people stated plus the echo voices the clustering found, and judges the echo again on it.
     @Test("on the mic channel the regrouping makes room for the echo voice and keeps it apart")
@@ -382,6 +394,31 @@ struct RedetectStatedCountTests {
         #expect(anaLabels.count == 1 && benLabels.count == 1 && anaLabels != benLabels)
         #expect(metadata["speaker_count_local"] as? Int == 2)
         #expect(metadata["speakers_found_local"] as? Int == 2)
+    }
+
+    /// The echo voice is the other side's, judged by what it says, not by how it sounds: one whose
+    /// vector is close to a person's on this side is still never merged into them.
+    @Test("an echo voice that sounds like someone on this side is kept apart from them in the regrouping")
+    func anEchoVoiceLikeAPersonIsKeptApart() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let ana = Array(voices.own[0..<5]), ben = Array(voices.own[5..<10])
+        let (t, cleanup) = try makeRecording(segments: voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2"))
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(voices.own, "S1") + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(ana, "S1") + Self.turns(ben, "S3") + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.near(0), "S3": Self.vector(2)])
+        let d = RegroupingDiarizer(upTo: [3: wider], exactly: [3: regrouped])
+        let outcome = try await redetect(t, "local", at: 2, with: d)
+        #expect(outcome.speakerCount == 2)
+        #expect(outcome.echoClusters == 1)
+        let after = try read(t).segments
+        let anaLabels = Set(after.filter { s in ana.contains { $0.text == s["text"] as? String } }.compactMap { $0["speaker"] as? String })
+        #expect(after.filter { s in ana.contains { $0.text == s["text"] as? String } }.allSatisfy { $0["echo"] as? Bool != true },
+                "none of Ana's lines is marked as echo")
+        #expect(anaLabels.count == 1)
     }
 }
 

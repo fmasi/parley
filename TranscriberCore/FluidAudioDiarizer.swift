@@ -253,10 +253,9 @@ public actor FluidAudioDiarizer: ExactCountClustering, SpeakerEmbedding, ModelRe
 
     /// FluidAudio's `cluster` of a prepared analysis at exactly `count` voices (#407), on a manager of its
     /// own (`exactCountKey`): VBx's answer outside [count, count] is re-clustered to `count` from the same
-    /// embeddings. No model pass over the audio.
+    /// embeddings. No model pass over the audio. A count under 1 is 1.
     public func cluster(_ prepared: PreparedSpeakerAnalysis, exactly count: Int) async throws -> DiarizationResult {
         guard let analysis = prepared.payload as? PreparedDiarization else { throw ForeignSpeakerAnalysis() }
-        guard count > 0 else { return try await cluster(prepared, numSpeakers: nil) }
         let startTime = ContinuousClock.now
         let result = try await onModels(.pass) {
             try await self.ensureLoaded(key: Self.exactCountKey(count)).cluster(analysis)

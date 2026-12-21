@@ -677,11 +677,11 @@ public enum TranscriptRediarizer {
                     Logger.transcription.info(
                         "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave no more that hold (\(held.people, privacy: .public)); the clustering's answer stands")
                 }
-            } catch let cancelled as CancellationError {
-                throw cancelled
+            } catch is CancellationError {
+                // The re-detect's cancel, never a failed try.
+                throw CancellationError()
             } catch {
                 // A try: the clustering's answer stands, and the shortfall is said.
-                try Task.checkCancellation()
                 Logger.transcription.error(
                     "Re-diarize: regrouping at exactly \(voices, privacy: .public) voices failed (\(error, privacy: .private)) — the clustering's \(clusteringPeople, privacy: .public) stand")
             }
