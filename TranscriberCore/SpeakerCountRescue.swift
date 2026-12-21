@@ -6,14 +6,18 @@ import Foundation
 /// fewer, the analysis is regrouped at exactly the stated count plus the echo voices it found
 /// (`ExactCountClustering`). That regrouping always gives the count asked for: it finds a voice
 /// the clustering folded into another, or it splits one voice — a person's, or the echo voice of
-/// the other side through the speakers — in two. Measured on AMI mixes (docs/parameters.md, #407),
-/// a split and a real second voice differ in two ways this rule reads:
+/// the other side through the speakers — in two. Measured on AMI mixes and echo mixes
+/// (docs/parameters.md, #407), a piece and a real second voice tend to differ in two ways this
+/// rule reads, though neither separates them cleanly:
 ///
-/// - Speech. The pieces a regrouping cut from one voice held 3 to 18 s; the shortest real voice it
-///   recovered held 21 s. A voice needs `minimumSpeechSeconds` of turns.
-/// - Likeness. The pieces of one voice sat at a centroid cosine of 0.43 to 0.92 to the rest of it
-///   (one 18 s piece at 0.29, which the floor takes); different people at 0.40 and below. A voice
-///   must be no more like any other, the echo voices included, than `maximumSimilarity`.
+/// - Speech. Most pieces held under 20 s, two held 27 and 35 s; the real voices recovered held
+///   20 to 42 s. A voice needs `minimumSpeechSeconds` of turns.
+/// - Likeness. Pieces of one voice sat at a centroid cosine of 0.21 to 0.95 to each other; two
+///   people at 0.02 to 0.44, a person and the echo at 0.26 or less, and the recovered voices at
+///   0.37 or less to every other. A voice must be no more like any other, the echo voices
+///   included, than `maximumSimilarity`.
+///
+/// The two pieces that cleared both were stopped by the adoption check below, not the thresholds.
 ///
 /// What fails either is merged back into the voice it sounds most like — an echo voice included,
 /// so a piece of the other side's voice goes back to it — and every turn keeps a label: nothing is

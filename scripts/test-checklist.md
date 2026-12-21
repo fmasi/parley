@@ -2328,10 +2328,17 @@ this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side
       voices (a two-host podcast). Re-detect it at 4. PASS: 2 rows, the orange shortfall line, no
       third row of fragments; `speakers_found_remote` is 2.
 - [ ] **RD-03 The line comes back.** Close the dialog (Cancel or Save), reopen the recording from
-      Rename Speakers…. PASS: the same orange line under "Other side" before any re-detect, and the
-      stepper reads the count found (2), not 4.
+      Rename Speakers…. PASS: the same line under "Other side" before any re-detect, now in the
+      secondary (grey) colour, not orange, and the stepper reads the count found (2), not 4.
 - [ ] **RD-04 This side, with the echo voice.** A speaker-mode recording (laptop speakers, you
       talking about half the time). Re-detect "This side" at **2** although only you spoke. PASS:
       "1 speaker found · 1 echo voice kept separate · …", the orange line "Found 1 distinct voice on
       this channel, not 2: the other may have spoken too little, or shared a microphone.", the echo
-      voice still its own row; none of your lines under the echo voice.
+      voice still its own row; none of your lines under the echo voice, and none of the other side's
+      under yours (play a sample of each row). The log's regrouping line, if any, says "gave no more
+      that hold".
+- [ ] **RD-05 This side, only the echo.** A speaker-mode recording in which you stay silent for the
+      whole of it (play a podcast through the speakers). Re-detect "This side" at **1**. PASS: no
+      speaker row of yours, the echo voice its own row, "Found no voice on this channel but the other
+      side's echo, not 1: …"; `speakers_found_local` is 0. FAIL: a "Local Speaker" row holding lines
+      of the podcast.

@@ -168,27 +168,31 @@ Fixed, not configurable via `config.json` (set in `FluidAudioDiarizer.makeOfflin
 
 ### Re-detect at a stated count (#407)
 
-Hardcoded in `SpeakerCountRescue` (not `config.json`). When a re-detect finds fewer people than stated, the channel's analysis is regrouped at exactly the stated count (`clustering.numSpeakers`, gotcha 126); a regrouped voice counts as a person only when it clears both:
+Hardcoded in `SpeakerCountRescue` (not `config.json`). When a re-detect finds fewer people than stated, the channel's analysis is regrouped at exactly the stated count plus the echo voices found (`clustering.numSpeakers`, gotcha 126). A regrouped voice counts as a person only when it clears both constants below, and the regrouping is used only when more people hold than the clustering found and its echo voices hold at least as much of the echo as the clustering's (`judge`):
 
 | Constant | Value | Why |
 |----------|-------|-----|
-| `SpeakerCountRescue.minimumSpeechSeconds` | `20` s | Seconds of turns a voice needs. The regrouping's fragments of one voice held 3–18 s; the quiet real voice it recovered held 21 s. The same 20 s speaker memory asks before it recognises anyone. |
-| `SpeakerCountRescue.maximumSimilarity` | `0.4` (cosine) | The most a voice's centroid may be like another's and still be another person. Splits of one voice: 0.45–0.92 (one 18 s fragment at 0.29, caught by the floor); different people: 0.40 and below. |
+| `SpeakerCountRescue.minimumSpeechSeconds` | `20` s | Seconds of turns a voice needs. The real voices the regrouping recovered held 20, 32, 32 and 42 s; the pieces it cut from one voice mostly held under 20 s, but two held 27 and 35 s (margins below). The same 20 s speaker memory asks before it recognises anyone. |
+| `SpeakerCountRescue.maximumSimilarity` | `0.4` (cosine) | The most a voice's centroid may be like another's, an echo voice's included, and still be another person. Between clusters at least 80% one voice: pieces of one voice 0.21–0.95 (four at or under 0.4, holding 2, 2, 17 and 35 s); two people 0.02–0.44; a person and the other side through the speakers −0.07–0.26. The recovered voices sat at 0.37 or less to every other. |
 
-Measured with the real diarizer (FluidAudio 0.18.7, release models, `FluidAudioDiarizer.prepare` → `cluster` at the stated count → `cluster(_:exactly:)` → `distinctVoices`) on synthetic mixes of AMI ES2004a's four headsets, each gated to the frames its speaker dominates (17.5 min; speech per speaker 257 / 253 / 200 / 77 s), 2026-12-21. "Codec" is a 300–3400 Hz band; "laptop mic" a 2.5 kHz resonant low-pass on two voices mixed before it:
+Measured with the real diarizer (FluidAudio 0.18.7, release models) on 2026-12-21, as a re-detect runs it (`prepare`, the clustering at the stated count, one more on the mic channel, `cluster(_:exactly:)`, `SpeakerCountRescue.judge`), with the echo judged by its share and 30 s floor on the ground truth instead of the words. The mixes are of AMI ES2004a's and IS1009a's four headsets, each gated to the frames its speaker dominates (speech per speaker: ES2004a 257 / 252 / 200 / 77 s, IS1009a 418 / 297 / 67 / 55 s). "Call band" is 300–3400 Hz; "laptop mic" a 2.5 kHz resonant low-pass over two voices; a mic channel is this side's headsets plus the two who speak most played through a laptop speaker (call band, reflections at 11, 23 and 41 ms, 120 ms late, −10 dB). `tools/redetect-count/measure.sh` fetches the headsets and runs it again (about 12 minutes; the env-gated `RedetectCountMeasurement` suite), writing the full table with every cluster's purity and every cosine:
 
-| Mix | Stated | Found before | Found after | Regrouping |
-|-----|--------|--------------|-------------|------------|
-| 4 people, clean / codec / one cut to 120 s / two on one laptop mic (5 mixes) | 4 | 4 | 4 | not run |
-| codec, one cut to 60 s, the quietest cut to 30 s and sharing a laptop mic | 4 | **3** | **4** | the 30 s voice back at 21 s (74% pure), cosine ≤ 0.36 to all; 1.5 s |
-| 2 people, clean | 4 | 2 | 2 | 2 splits merged back (cosine 0.82–0.90) |
-| 1 person, clean | 3 | 1 | 1 | a 3 s fragment and a split (0.92) merged back |
-| 3 people, one cut to 120 s | 4 | 3 | 3 | a split (0.91) merged back |
-| 2 people, codec | 4 | 2 | 2 | splits at 0.76 and 0.73 merged back |
-| 1 person, codec | 3 | 1 | 1 | a 45 s split (0.73) and an 18 s one (0.29, under the floor) merged back |
-| 2 people, codec | 3 | 3 | 3 | not run (VBx already over-split: out of scope) |
+| Mix (each meeting) | Stated | Found | What the regrouping did |
+|--------------------|--------|-------|-------------------------|
+| 4 people: clean, two on one laptop mic | 4 | 4 | not run |
+| 4 people, call band (and one cut to 120 s) | 4 | 4 | ES2004a: not run. IS1009a: the clustering found 3; the 4th recovered (33 s, cosine ≤ 0.37) |
+| 4, call band, one cut to 60 s, one to 30 s sharing a laptop mic | 4 | ES2004a 4, IS1009a **3** | ES2004a: the 30 s voice recovered at 21 s. IS1009a: no 4th voice held; the shortfall line |
+| 4, call band, one cut to 25 s | 4 | **3** | no 4th voice held (both meetings); the shortfall line |
+| 2 people, clean or call band | 4 | 2 (ES2004a call band: **3**) | splits merged back. ES2004a call band: the clustering itself over-split (3 of 2) and the regrouping held no more, so it was not used |
+| 1 person, clean or call band | 3 | 1 | splits merged back |
+| 3 people, one cut to 120 s | 4 | 3 | splits merged back |
+| mic: 1 person + the other side | 1 | 1 | ES2004a: not run. IS1009a: the clustering put the person inside an echo voice (0 found); recovered, 43 s |
+| mic: 1 person + the other side | 2 | 1 | not used |
+| mic: the other side only | 1 | 0 | every voice an echo voice; "Found no voice on this channel but the other side's echo" |
+| mic: 2 people (one cut to 30 s) + the other side | 2 | **1** | ES2004a: the 2nd held (25 s) but its echo voices held less of the echo than the clustering's, so it was refused. IS1009a: the 30 s person gave 16 s of turns, under the floor |
+| mic: 2 people + the other side | 3 | 2 | not used |
 
-The margins are one meeting's, and thin at the floor (18 s fragment, 21 s voice): RD-01–RD-04 in scripts/test-checklist.md check them on real calls.
+No run gave more people than there were, and none counted the other side's voice as a person. The margins are thin, and neither constant separates a piece of one voice from a quiet real one: two pieces cleared both, 35 s at 0.33 (ES2004a, 2 people, call band: not used, the clustering had already over-split) and 27 s at 0.38 (ES2004a mic, 1 person stated 2: refused on the echo). A 30 s floor would lose the 20 s voice and still keep the 35 s piece; a 0.3 limit would stop both pieces and lose two of the four recoveries (0.36, 0.37). What stopped them here is the adoption check, not the thresholds. RD-01–RD-05 in scripts/test-checklist.md check real calls.
 
 ## Debugging
 

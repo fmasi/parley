@@ -146,6 +146,10 @@ struct SpeakerCountRescueTests {
         let blind = SpeakerCountRescue.distinctVoices(in: result([("E", 300, at(0)), ("F", 6, nil)]), keeping: ["E"])
         #expect(blind.people == 0)
         #expect(speakers(blind.result) == ["E"])
+        // Enough speech but nothing to compare it with: it cannot be told apart from the echo either.
+        let unknown = SpeakerCountRescue.distinctVoices(in: result([("E", 300, at(0)), ("V", 40, nil)]), keeping: ["E"])
+        #expect(unknown.people == 0)
+        #expect(speakers(unknown.result) == ["E"])
     }
 
     @Test("a regrouping is used only when it holds more people than the clustering found")
