@@ -71,7 +71,7 @@ struct SpeakerCountRescueTests {
         #expect(held.result.segments.map(\.start) == r.segments.map(\.start))
         #expect(held.result.segments[2].speaker == "S1" && held.result.segments[3].speaker == "S2")
         #expect(Set(held.result.speakerDatabase.keys) == ["S1", "S2"])
-        #expect(!SpeakerCountRescue.adopt(held, over: 2))
+        #expect(!SpeakerCountRescue.judge(r, clusteringPeople: 2, clusteringEcho: .none) { _ in .none }.adopted)
     }
 
     @Test("a voice under the floor joins the voice it sounds most like, however distinct")
@@ -104,26 +104,89 @@ struct SpeakerCountRescueTests {
         #expect(zero.people == 2)
     }
 
-    @Test("an echo voice is never merged, never merged into, and is nobody")
+    @Test("an echo voice is never merged away and is nobody; a piece of it goes back into it")
     func keptClustersStayApart() {
-        // E sounds like S1 (5 degrees) but is the other side through the speakers. S3 (10 s) is nearest E.
-        let r = result([("S1", 200, at(0)), ("E", 100, at(5)), ("S2", 100, at(90)), ("S3", 10, at(8))])
+        // E is the other side through the speakers. P (40 s) is a piece of it (5 degrees off); F (10 s)
+        // sits nearer E than either person.
+        let r = result([("S1", 200, at(0)), ("E", 100, at(200)), ("S2", 100, at(90)), ("P", 40, at(205)), ("F", 10, at(190))])
         let held = SpeakerCountRescue.distinctVoices(in: r, keeping: ["E"])
         #expect(held.people == 2)
-        #expect(held.result.segments[1].speaker == "E")
-        #expect(held.result.segments[3].speaker == "S1")
+        #expect(held.mergedBack == 2)
+        #expect(held.result.segments.map(\.speaker) == ["S1", "E", "S2", "E", "E"])
         #expect(held.result.speakerDatabase["E"] != nil)
-        #expect(SpeakerCountRescue.people(in: r, keeping: ["E"]) == 3)
+        #expect(SpeakerCountRescue.people(in: r, keeping: ["E"]) == 4)
+    }
+
+    @Test("a voice under the floor goes to the voice it sounds most like, an echo voice included")
+    func aFragmentGoesToTheNearestVoiceKeptOrNot() {
+        // F (10 s) at 8 degrees: nearer E (3 degrees off) than S1 (8 degrees off).
+        let r = result([("S1", 200, at(0)), ("E", 100, at(5)), ("F", 10, at(8))])
+        let held = SpeakerCountRescue.distinctVoices(in: r, keeping: ["E"])
+        #expect(held.result.segments[2].speaker == "E")
+    }
+
+    @Test("a voice that sounds like an echo voice is folded into it: two people are never told apart from the other side by a guess")
+    func aVoiceLikeTheEchoIsFoldedIntoIt() {
+        let apart = acos(0.39) * 180 / .pi, close = acos(0.41) * 180 / .pi
+        let kept = SpeakerCountRescue.distinctVoices(in: result([("E", 100, at(0)), ("S1", 200, at(apart))]), keeping: ["E"])
+        #expect(kept.people == 1)
+        let folded = SpeakerCountRescue.distinctVoices(in: result([("E", 100, at(0)), ("S1", 200, at(close))]), keeping: ["E"])
+        #expect(folded.people == 0)
+        #expect(speakers(folded.result) == ["E"])
+    }
+
+    @Test("beside only an echo voice, a fragment is nobody: it goes back to the echo voice")
+    func aFragmentBesideOnlyTheEchoIsNobody() {
+        // Case A of the review: the user silent, the mic only hears the other side, and a regrouping
+        // at 2 splits the echo voice into its bulk and a 6 s fragment unlike it.
+        let held = SpeakerCountRescue.distinctVoices(in: result([("E", 300, at(0)), ("F", 6, at(90))]), keeping: ["E"])
+        #expect(held.people == 0)
+        #expect(speakers(held.result) == ["E"])
+        // With no vector to compare, the same.
+        let blind = SpeakerCountRescue.distinctVoices(in: result([("E", 300, at(0)), ("F", 6, nil)]), keeping: ["E"])
+        #expect(blind.people == 0)
+        #expect(speakers(blind.result) == ["E"])
     }
 
     @Test("a regrouping is used only when it holds more people than the clustering found")
     func adoptedOnlyForMorePeople() {
         // S4 is S1 split off; S3 is a quiet voice of its own.
         let r = result([("S1", 200, at(0)), ("S2", 150, at(90)), ("S3", 40, at(200)), ("S4", 50, at(12))])
-        let held = SpeakerCountRescue.distinctVoices(in: r)
-        #expect(held.people == 3)
-        #expect(SpeakerCountRescue.adopt(held, over: 2))
-        #expect(!SpeakerCountRescue.adopt(held, over: 3))
+        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 2, clusteringEcho: .none) { _ in .none }
+        #expect(verdict.people == 3)
+        #expect(verdict.adopted)
+        #expect(!SpeakerCountRescue.judge(r, clusteringPeople: 3, clusteringEcho: .none) { _ in .none }.adopted)
+    }
+
+    @Test("the people are counted from the echo judged on what holds, not on the regrouping")
+    func thePeopleAreCountedFromTheSecondJudgement() {
+        let r = result([("S1", 200, at(0)), ("S2", 100, at(90)), ("E", 150, at(200))])
+        var calls = 0
+        // The regrouping's own clusters: E is echo. What holds of them, judged again: S2 too.
+        let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: .init(clusterIDs: ["X"], coverage: 50)) { _ in
+            calls += 1
+            return calls == 1 ? .init(clusterIDs: ["E"], coverage: 50) : .init(clusterIDs: ["E", "S2"], coverage: 60)
+        }
+        #expect(calls == 2)
+        #expect(verdict.people == 1)
+        #expect(verdict.echo.clusterIDs == ["E", "S2"])
+        #expect(!verdict.adopted)
+    }
+
+    @Test("a regrouping whose echo voices hold less of the echo than the clustering's is not used")
+    func lessEchoIsRefused() {
+        // Three people where the clustering found one, but the echo voice was cut into pieces the check
+        // no longer calls echo: the other side's speech would go to people.
+        let r = result([("S1", 200, at(0)), ("P1", 25, at(90)), ("P2", 29, at(200))])
+        let less = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: .init(clusterIDs: ["E"], coverage: 50)) { _ in
+            .init(clusterIDs: [], coverage: 0)
+        }
+        #expect(less.people == 3)
+        #expect(!less.adopted)
+        let asMuch = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: .init(clusterIDs: ["E"], coverage: 50)) { _ in
+            .init(clusterIDs: [], coverage: 50)
+        }
+        #expect(asMuch.adopted)
     }
 
     @Test("the same regrouping gives the same voices every time")
@@ -137,11 +200,18 @@ struct SpeakerCountRescueTests {
         #expect(first.people == 2)
     }
 
-    @Test func nothingToJudge() {
+    @Test("the floor holds for a voice on its own too")
+    func nothingToJudge() {
         let held = SpeakerCountRescue.distinctVoices(in: DiarizationResult(segments: [], speakerDatabase: [:]))
         #expect(held.people == 0 && held.mergedBack == 0)
-        let one = SpeakerCountRescue.distinctVoices(in: result([("S1", 5, at(0))]))
-        #expect(one.people == 1, "a single voice is a person, however short")
+        // Nowhere to go: it keeps its turns, and is no person.
+        let short = SpeakerCountRescue.distinctVoices(in: result([("S1", 5, at(0))]))
+        #expect(short.people == 0 && short.mergedBack == 0)
+        #expect(short.result.segments.map(\.speaker) == ["S1"])
+        #expect(SpeakerCountRescue.distinctVoices(in: result([("S1", 25, at(0))])).people == 1)
+        // Nor in a verdict.
+        let verdict = SpeakerCountRescue.judge(result([("S1", 5, at(0))]), clusteringPeople: 0, clusteringEcho: .none) { _ in .none }
+        #expect(verdict.people == 0 && !verdict.adopted)
     }
 }
 
@@ -435,10 +505,12 @@ struct RedetectStatedCountTests {
         #expect(Set(echoVoices) == farLabels)
     }
 
-    /// The echo voice is the other side's, judged by what it says, not by how it sounds: one whose
-    /// vector is close to a person's on this side is still never merged into them.
-    @Test("an echo voice that sounds like someone on this side is kept apart from them in the regrouping")
-    func anEchoVoiceLikeAPersonIsKeptApart() async throws {
+    /// A person on this side whose voice sounds like the echo voice cannot be told apart from it by
+    /// how it sounds: they are folded into it, the regrouping then holds no more people than the
+    /// clustering, and the clustering's answer stands with the shortfall said. Never the other way
+    /// round: none of their lines is marked as echo, and the echo voice is never merged into them.
+    @Test("a person who sounds like the echo voice is not told apart from it by a guess: the clustering stands")
+    func aPersonLikeTheEchoVoiceIsNotGuessed() async throws {
         let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
         let ana = Array(voices.own[0..<5]), ben = Array(voices.own[5..<10])
         let (t, cleanup) = try makeRecording(segments: voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2"))
@@ -451,13 +523,123 @@ struct RedetectStatedCountTests {
             speakerDatabase: ["S1": Self.vector(0), "S2": Self.near(0), "S3": Self.vector(2)])
         let d = RegroupingDiarizer(upTo: [3: wider], exactly: [3: regrouped])
         let outcome = try await redetect(t, "local", at: 2, with: d)
-        #expect(outcome.speakerCount == 2)
+        #expect(d.calls == ["prepare 3", "cluster 3", "exactly 3"])
+        #expect(outcome.speakerCount == 1)
         #expect(outcome.echoClusters == 1)
         let after = try read(t).segments
-        let anaLabels = Set(after.filter { s in ana.contains { $0.text == s["text"] as? String } }.compactMap { $0["speaker"] as? String })
-        #expect(after.filter { s in ana.contains { $0.text == s["text"] as? String } }.allSatisfy { $0["echo"] as? Bool != true },
-                "none of Ana's lines is marked as echo")
-        #expect(anaLabels.count == 1)
+        let own = after.filter { s in voices.own.contains { $0.text == s["text"] as? String } }
+        #expect(own.allSatisfy { $0["echo"] as? Bool != true }, "none of Ana's or Ben's lines is marked as echo")
+        #expect(Set(own.compactMap { $0["speaker"] as? String }).count == 1)
+    }
+
+    /// The far side's lines on the mic, nobody of this side speaking: the user was silent, the other
+    /// side came through the speakers.
+    private static func onlyEcho(_ voices: TranscriptRediarizerEchoGuardTests.TwoVoices) -> [[String: Any]] {
+        voices.far.map { TranscriptRediarizerEchoGuardTests.segment($0, "Remote Speaker 1", "remote") }
+            + voices.far.map { TranscriptRediarizerEchoGuardTests.segment($0, "Local Speaker 1", "local") }
+            + voices.residue.map { TranscriptRediarizerEchoGuardTests.segment($0, "Local Speaker 1", "local") }
+    }
+
+    /// Review case A: the mic hears only the other side, re-detected at 1. The clustering finds the
+    /// echo voice and nobody; regrouped at 2, K-Means cuts a 5 s fragment off the echo voice. That
+    /// fragment is no person, whatever it sounds like: it goes back to the echo voice.
+    @Test("a fragment cut off the echo voice is never a person, even when it is the only voice left",
+          arguments: [false, true])
+    func aFragmentOfTheEchoIsNobody(alike: Bool) async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let (t, cleanup) = try makeRecording(segments: Self.onlyEcho(voices)); defer { cleanup() }
+        let wider = DiarizationResult(segments: Self.turns(voices.far + voices.residue, "S1"), speakerDatabase: ["S1": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(Array(voices.far[0..<9]) + voices.residue, "S1") + Self.turns([voices.far[9]], "S2"),
+            speakerDatabase: ["S1": Self.vector(1), "S2": alike ? Self.near(1) : Self.vector(3)])
+        let d = RegroupingDiarizer(upTo: [2: wider], exactly: [2: regrouped])
+        let outcome = try await redetect(t, "local", at: 1, with: d)
+        #expect(d.calls == ["prepare 2", "cluster 2", "exactly 2"])
+        #expect(outcome.speakerCount == 0)
+        let (after, metadata) = try read(t)
+        #expect(metadata["speakers_found_local"] as? Int == 0)
+        #expect(Set(labels(after, "local")).count == 1, "every line of the other side under the echo voice")
+        let shortfall = try #require(EchoNotice.redetectShortfall(outcome))
+        #expect(shortfall.hasPrefix("Found no voice on this channel but the other side's echo"), "\(shortfall)")
+    }
+
+    /// Review case B: one person and the echo voice, re-detected at 2. Regrouped at 3, K-Means cuts
+    /// the echo voice in two: its bulk, still judged echo, and a 20 s piece too short to be judged as
+    /// a cluster, unlike the person but very like the echo voice. The piece goes back to the echo voice.
+    @Test("a piece of the echo voice that sounds like it goes back to it, and no speaker is invented")
+    func aPieceOfTheEchoIsNotAPerson() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let (t, cleanup) = try makeRecording(segments: voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2"))
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(voices.own, "S1") + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(voices.own, "S1") + Self.turns(Array(voices.far[0..<6]) + voices.residue, "S2")
+                + Self.turns(Array(voices.far[6..<10]), "S3"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1), "S3": Self.near(1)])
+        let d = RegroupingDiarizer(upTo: [3: wider], exactly: [3: regrouped])
+        let outcome = try await redetect(t, "local", at: 2, with: d)
+        #expect(d.calls == ["prepare 3", "cluster 3", "exactly 3"])
+        #expect(outcome.speakerCount == 1)
+        let (after, metadata) = try read(t)
+        #expect(metadata["speakers_found_local"] as? Int == 1)
+        let farLabels = Set(after.filter { s in s["source"] as? String == "local" && voices.far.contains { $0.text == s["text"] as? String } }
+            .compactMap { $0["speaker"] as? String })
+        #expect(farLabels.count == 1, "the other side's lines under one voice, the echo voice")
+    }
+
+    /// The regrouping finds the quiet person and cuts a piece off the echo voice; the piece goes back
+    /// to it, and the echo is judged on what holds: every line of the other side is the echo voice's,
+    /// marked echo, and the record names no other voice of this side as matching the other side.
+    @Test("a piece of the echo voice merged back is judged with it, not as the voice it was in the regrouping")
+    func theEchoIsJudgedOnWhatHolds() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let ana = Array(voices.own[0..<5]), ben = Array(voices.own[5..<10])
+        let (t, cleanup) = try makeRecording(segments: voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2"))
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(voices.own, "S1") + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(ana, "S1") + Self.turns(ben, "S2") + Self.turns(Array(voices.far[0..<6]) + voices.residue, "S3")
+                + Self.turns(Array(voices.far[6..<10]), "S4"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(2), "S3": Self.vector(1), "S4": Self.near(1)])
+        let d = RegroupingDiarizer(upTo: [3: wider], exactly: [3: regrouped])
+        let outcome = try await redetect(t, "local", at: 2, with: d)
+        #expect(outcome.speakerCount == 2)
+        #expect(outcome.echoClusters == 1)
+        let (after, metadata) = try read(t)
+        let far = after.filter { s in s["source"] as? String == "local" && voices.far.contains { $0.text == s["text"] as? String } }
+        #expect(Set(far.compactMap { $0["speaker"] as? String }).count == 1)
+        #expect(far.allSatisfy { $0["echo"] as? Bool == true }, "every line of the other side marked echo")
+        let local = (metadata["echo_clusters"] as? [[String: Any]] ?? []).filter { $0["track"] as? String == "local" }
+        #expect(local.filter { $0["verdict"] as? String != "echo" }.allSatisfy { ($0["matched_segments"] as? Int ?? 0) == 0 },
+                "\(local)")
+    }
+
+    /// The echo voice cut into pieces too short to be judged as clusters, each unlike the rest: the
+    /// regrouping counts them as people. Its echo voices hold less of the echo than the clustering's
+    /// did, so it is not used: the other side's speech would have gone to people of this side.
+    @Test("a regrouping that holds less of the echo in echo voices than the clustering did is not used")
+    func lessEchoInEchoVoicesIsRefused() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let (t, cleanup) = try makeRecording(segments: voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2"))
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(voices.own, "S1") + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(voices.own, "S1") + Self.turns(Array(voices.far[0..<5]), "S2")
+                + Self.turns(Array(voices.far[5..<10]) + voices.residue, "S3"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(3), "S3": Self.vector(4)])
+        let d = RegroupingDiarizer(upTo: [3: wider], exactly: [3: regrouped])
+        let outcome = try await redetect(t, "local", at: 2, with: d)
+        #expect(outcome.speakerCount == 1)
+        #expect(outcome.echoClusters == 1)
+        let after = try read(t).segments
+        let far = after.filter { s in s["source"] as? String == "local" && voices.far.contains { $0.text == s["text"] as? String } }
+        #expect(far.allSatisfy { $0["echo"] as? Bool == true }, "the other side's lines are still marked as echo")
     }
 }
 
@@ -515,6 +697,17 @@ struct RedetectStatedCountTests {
     }
 
     /// `speakers_found_<track>` is not a channel: the rename's list of re-detected channels is unchanged.
+    /// A #407 build re-detected at 4 and found 4; an older build then re-detected the channel and
+    /// wrote only `speaker_count_remote`, the 2 it found. The 4 found is stale: more found than the
+    /// count beside it is no record a re-detect writes, so it is not read.
+    @Test("a count found above the count stated is stale and not read")
+    func aStaleFoundCountIsIgnored() {
+        let f = EchoNotice.Findings(metadata: ["speaker_count_remote": 2, "speakers_found_remote": 4])
+        #expect(f.recordedPeople["remote"] == 2)
+        #expect(f.redetectShortfall(on: "remote") == nil)
+        #expect(f.people(on: "remote", rows: ["Remote Speaker 1", "Remote Speaker 2"]) == 2)
+    }
+
     @Test func theFoundCountIsNotAChannel() {
         let channels = TranscriptRenamer.rediarizedChannels(in: ["speaker_count_remote": 4, "speakers_found_remote": 2])
         #expect(channels == ["remote"])
@@ -547,6 +740,28 @@ struct RedetectStatedCountTests {
         #expect(FluidAudioDiarizer.exactCount(ofKey: 4) == nil)
         #expect(FluidAudioDiarizer.exactCount(ofKey: 0) == nil)
         #expect(FluidAudioDiarizer.exactCount(ofKey: FluidAudioDiarizer.embeddingSlot) == nil)
+    }
+
+    /// The regrouping's manager is one more full model stack (#265's bound): held in the forced
+    /// managers' one slot, it goes before a forced count's loads, and a forced count's goes before it.
+    @Test("an exact count's manager is held in the forced managers' slot and evicted like one")
+    func anExactCountsManagerSharesTheForcedSlot() {
+        let exact = FluidAudioDiarizer.exactCountKey(4)
+        var slots = ForcedManagerSlots()
+        #expect(slots.makeRoom(for: 4) == [])
+        slots.loaded(4)
+        // A re-detect at 4 that found fewer: the stated count's manager goes before the regrouping's loads.
+        #expect(slots.makeRoom(for: exact) == [4])
+        slots.loaded(exact)
+        #expect(slots.held == [exact])
+        // The next re-detect: the regrouping's manager goes before the wider pass's loads.
+        #expect(slots.makeRoom(for: 5) == [exact])
+        slots.loaded(5)
+        #expect(slots.held == [5])
+        // An embedding's manager, the same.
+        #expect(slots.makeRoom(for: FluidAudioDiarizer.embeddingSlot) == [5])
+        slots.loaded(FluidAudioDiarizer.embeddingSlot)
+        #expect(slots.makeRoom(for: exact) == [FluidAudioDiarizer.embeddingSlot])
     }
 
     @Test func anotherProvidersAnalysisIsRefused() async {

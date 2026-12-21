@@ -660,22 +660,25 @@ public enum TranscriptRediarizer {
                 onProgress?(Progress(phase: .regroupingSpeakers))
                 let regrouped = try await regrouping.cluster(analysis, exactly: voices)
                 try Task.checkCancellation()
-                // The echo judged again on the regrouping's own clusters, then on what holds of them.
+                // The echo judged on the regrouping's own clusters, then again on what holds of them;
+                // the people counted from that second judgement (`SpeakerCountRescue.judge`).
                 func check(_ result: DiarizationResult) -> EchoCheck? {
                     source == "local"
                         ? echoCheck(on: candidates, raw: result, transcript: rawSegments, labeling: rawLabeling,
                                     thresholds: thresholds, coupling: coupling, chunkStarts: chunkStarts)
                         : nil
                 }
-                let held = SpeakerCountRescue.distinctVoices(in: regrouped, keeping: check(regrouped)?.clusterIDs ?? [])
-                if SpeakerCountRescue.adopt(held, over: clusteringPeople) {
+                let clusteringEcho = Self.judgement(echo)
+                let verdict = SpeakerCountRescue.judge(regrouped, clusteringPeople: clusteringPeople,
+                                                       clusteringEcho: clusteringEcho) { Self.judgement(check($0)) }
+                if verdict.adopted {
                     Logger.transcription.info(
-                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouped at exactly \(voices, privacy: .public) voices, \(held.people, privacy: .public) hold as people (\(held.mergedBack, privacy: .public) merged back)")
-                    raw = held.result
-                    echo = check(held.result)
+                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouped at exactly \(voices, privacy: .public) voices, \(verdict.people, privacy: .public) hold as people (\(verdict.held.mergedBack, privacy: .public) merged back)")
+                    raw = verdict.held.result
+                    echo = check(verdict.held.result)
                 } else {
                     Logger.transcription.info(
-                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave no more that hold (\(held.people, privacy: .public)); the clustering's answer stands")
+                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave \(verdict.people, privacy: .public) that hold, its echo voices \(Int(verdict.echo.coverage), privacy: .public) s of matched speech against \(Int(clusteringEcho.coverage), privacy: .public) s; the clustering's answer stands")
                 }
             } catch is CancellationError {
                 // The re-detect's cancel, never a failed try.
@@ -1097,6 +1100,14 @@ public enum TranscriptRediarizer {
         let clusterIDs: Set<String>
 
         func isInEchoCluster(_ candidate: Int) -> Bool { echoLabels.contains(rawLabels[candidate]) }
+    }
+
+    /// What an echo check says, as `SpeakerCountRescue` reads it: the echo clusters, and the seconds of
+    /// matched mic speech they hold (every echo-verdict cluster's `matchedSeconds`). No check: none.
+    private static func judgement(_ check: EchoCheck?) -> SpeakerCountRescue.EchoJudgement {
+        guard let check else { return .none }
+        let coverage = check.result.clusters.filter(\.isEcho).reduce(0) { $0 + $1.matchedSeconds }
+        return SpeakerCountRescue.EchoJudgement(clusterIDs: check.clusterIDs, coverage: coverage)
     }
 
     /// Run `EchoDeduplicator` on the mic channel as the diarizer's RAW clusters split it, against
