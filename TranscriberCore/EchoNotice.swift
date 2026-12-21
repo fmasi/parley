@@ -65,7 +65,8 @@ public enum EchoNotice {
         public let flaggedLines: Int
         /// The people a re-detect found on a channel, where one ran: `metadata.speakers_found_<track>`,
         /// or, from a transcript re-detected before #407 (when that key did not exist and the one count
-        /// stored was the count found), `speaker_count_<track>`.
+        /// stored was the count found), `speaker_count_<track>`. A found count above the stated one is
+        /// stale (an older build re-detected the channel since) and is not read.
         public let recordedPeople: [String: Int]
         /// The people a re-detect was asked for on a channel (`speaker_count_<track>`, #407). In a
         /// transcript from before #407 the key held the count found, so it reads as a count met.
@@ -135,7 +136,12 @@ public enum EchoNotice {
             for (key, value) in metadata where key.hasPrefix(foundPrefix) && value as? NSNumber != nil {
                 found[String(key.dropFirst(foundPrefix.count))] = Int(number(value))
             }
-            recordedPeople = counted.merging(found) { _, found in found }
+            // More found than stated is no record one re-detect writes: it is a count left by a #407
+            // build before an older build re-detected the channel and wrote only `speaker_count_<track>`
+            // (the count it found). Not read. A stale count at or under the stated one cannot be told
+            // apart from a current one, and reads as current.
+            let current = found.filter { track, value in counted[track].map { value <= $0 } ?? true }
+            recordedPeople = counted.merging(current) { _, found in found }
             statedPeople = counted
             self.names = names
         }

@@ -271,11 +271,12 @@ struct RenameDialog: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        // An earlier re-detect that found fewer people than stated, read back from the transcript (#407).
+                        // An earlier re-detect that found fewer people than stated, read back from the transcript
+                        // (#407): a note on the record, in the secondary colour; orange is for the re-detect just run.
                         if let shortfall = echo.redetectShortfall(on: channel) {
                             Text(shortfall)
                                 .font(.caption)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if let hint = echo.redetectHint(on: channel) {
