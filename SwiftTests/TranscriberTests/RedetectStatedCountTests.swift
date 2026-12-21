@@ -275,6 +275,32 @@ struct SpeakerCountRescueTests {
         #expect(!verdict(clustering: 5, first: 45, second: 45).adopted)
     }
 
+    /// The rules the measurement compares with the one in use (docs/parameters.md, #407).
+    @Test("the rule in use is the constants; a lower limit or a joint floor merges more")
+    func theMeasuredRules() {
+        let standard = SpeakerCountRescue.Rule.standard
+        #expect(standard.floor == SpeakerCountRescue.minimumSpeechSeconds && standard.limit == SpeakerCountRescue.maximumSimilarity)
+        #expect(standard.joint == nil)
+        let lower = SpeakerCountRescue.Rule(limit: 0.3), joint = SpeakerCountRescue.Rule(joint: (likeness: 0.3, floor: 40))
+        func people(_ seconds: Double, likeness: Double, _ rule: SpeakerCountRescue.Rule) -> Int {
+            let r = result([("S1", 100, at(0)), ("S2", seconds, at(Foundation.acos(likeness) * 180 / .pi))])
+            return SpeakerCountRescue.distinctVoices(in: r, keeping: [], rule: rule).people
+        }
+        // 30 s at 0.35: a person under the rule in use, not under the others.
+        #expect(people(30, likeness: 0.35, standard) == 2)
+        #expect(people(30, likeness: 0.35, lower) == 1)
+        #expect(people(30, likeness: 0.35, joint) == 1)
+        // 45 s at 0.35: a person under the joint floor too.
+        #expect(people(45, likeness: 0.35, joint) == 2)
+        // At 0.25, every rule keeps both; the joint floor does not reach it.
+        #expect(people(30, likeness: 0.25, lower) == 2)
+        #expect(people(30, likeness: 0.25, joint) == 2)
+        // The joint floor is counted in a judgement too.
+        let r = result([("S1", 100, at(0)), ("S2", 30, at(Foundation.acos(0.35) * 180 / .pi))])
+        #expect(SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: .none) { _ in .none }.adopted)
+        #expect(!SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: .none, rule: joint) { _ in .none }.adopted)
+    }
+
     @Test("the same regrouping gives the same voices every time")
     func deterministic() {
         // A chain: S2 is like S1 and like S3; S3 is like nobody else.

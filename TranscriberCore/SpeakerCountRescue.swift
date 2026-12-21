@@ -35,6 +35,20 @@ public enum SpeakerCountRescue {
     /// clustering's: the same lines summed in another order (no line is this short).
     public static let coverageTolerance: Double = 0.05
 
+    /// The thresholds a regrouping is judged by. Only `standard` is ever used to judge one; the others
+    /// are what the measurement compares it with (`RedetectCountMeasurement`).
+    struct Rule: Sendable {
+        /// Seconds of turns a voice needs.
+        var floor: Double = minimumSpeechSeconds
+        /// The most a voice may be like another and still be another person.
+        var limit: Float = maximumSimilarity
+        /// A voice more like another than `joint.likeness` (and no more than `limit`) needs
+        /// `joint.floor` seconds instead of `floor`.
+        var joint: (likeness: Float, floor: Double)?
+
+        static let standard = Rule()
+    }
+
     /// A regrouping with its voices that did not hold merged back.
     public struct Held: Sendable {
         public let result: DiarizationResult
@@ -89,9 +103,13 @@ public enum SpeakerCountRescue {
     /// The clusters of `result` that hold as people: not in `keeping`, with at least
     /// `minimumSpeechSeconds` of turns.
     public static func peopleThatHold(in result: DiarizationResult, keeping: Set<String> = []) -> Int {
+        peopleThatHold(in: result, keeping: keeping, rule: .standard)
+    }
+
+    static func peopleThatHold(in result: DiarizationResult, keeping: Set<String>, rule: Rule) -> Int {
         var speech: [String: Double] = [:]
         for s in result.segments where !keeping.contains(s.speaker) { speech[s.speaker, default: 0] += max(0, s.end - s.start) }
-        return speech.values.filter { $0 >= minimumSpeechSeconds }.count
+        return speech.values.filter { $0 >= rule.floor }.count
     }
 
     /// Judge a regrouping against the clustering it would replace.
@@ -107,10 +125,15 @@ public enum SpeakerCountRescue {
     /// folded into an echo voice — one who sounds like the other side — would be handed to it.
     public static func judge(_ regrouped: DiarizationResult, clusteringPeople: Int, clusteringEcho: EchoJudgement,
                              judge: (DiarizationResult) -> EchoJudgement) -> Verdict {
+        self.judge(regrouped, clusteringPeople: clusteringPeople, clusteringEcho: clusteringEcho, rule: .standard, judge: judge)
+    }
+
+    static func judge(_ regrouped: DiarizationResult, clusteringPeople: Int, clusteringEcho: EchoJudgement, rule: Rule,
+                      judge: (DiarizationResult) -> EchoJudgement) -> Verdict {
         let first = judge(regrouped)
-        let held = distinctVoices(in: regrouped, keeping: first.clusterIDs)
+        let held = distinctVoices(in: regrouped, keeping: first.clusterIDs, rule: rule)
         let second = judge(held.result)
-        let people = peopleThatHold(in: held.result, keeping: second.clusterIDs)
+        let people = peopleThatHold(in: held.result, keeping: second.clusterIDs, rule: rule)
         // Speech the echo voices gained that is not the echo, against the clustering's echo voices and
         // against the regrouping's own (what the merge-back folded in): a voice's worth is a person.
         let gained = second.unmatched - min(clusteringEcho.unmatched, first.unmatched)
@@ -135,6 +158,10 @@ public enum SpeakerCountRescue {
     /// - Parameter keeping: clusters that are not people (the echo voices, #243): never merged, never
     ///   counted; a piece of one goes back into it.
     public static func distinctVoices(in regrouped: DiarizationResult, keeping: Set<String> = []) -> Held {
+        distinctVoices(in: regrouped, keeping: keeping, rule: .standard)
+    }
+
+    static func distinctVoices(in regrouped: DiarizationResult, keeping: Set<String>, rule: Rule) -> Held {
         var order: [String] = []
         var speech: [String: Double] = [:]
         for s in regrouped.segments {
@@ -177,9 +204,16 @@ public enum SpeakerCountRescue {
             return others.max(by: less) ?? kept.max(by: less)
         }
 
+        /// The speech `voice` needs: more under a joint rule when it is close to another voice.
+        func floor(_ voice: String) -> Double {
+            guard let joint = rule.joint else { return rule.floor }
+            let likeness = (live + kept).filter { $0 != voice }.compactMap { cosine(voice, $0) }.max() ?? -1
+            return likeness > joint.likeness ? max(rule.floor, joint.floor) : rule.floor
+        }
+
         while true {
             // Too little speech to be told apart: whatever it sounds like, not a person of its own.
-            if let victim = live.filter({ (speech[$0] ?? 0) < minimumSpeechSeconds && !stranded.contains($0) }).min(by: less) {
+            if let victim = live.filter({ (speech[$0] ?? 0) < floor($0) && !stranded.contains($0) }).min(by: less) {
                 if let target = nearest(victim) { merge(victim, into: target) } else { stranded.insert(victim) }
                 continue
             }
@@ -187,7 +221,7 @@ public enum SpeakerCountRescue {
             var piece: (voice: String, echo: String, cosine: Float)?
             for voice in live {
                 for echo in kept {
-                    guard let c = cosine(voice, echo), c > maximumSimilarity else { continue }
+                    guard let c = cosine(voice, echo), c > rule.limit else { continue }
                     if piece == nil || c > piece!.cosine { piece = (voice, echo, c) }
                 }
             }
@@ -204,7 +238,7 @@ public enum SpeakerCountRescue {
             var closest: (String, String, Float)?
             for (i, a) in live.enumerated() {
                 for b in live[(i + 1)...] {
-                    guard let c = cosine(a, b), c > maximumSimilarity else { continue }
+                    guard let c = cosine(a, b), c > rule.limit else { continue }
                     if closest == nil || c > closest!.2 { closest = (a, b, c) }
                 }
             }

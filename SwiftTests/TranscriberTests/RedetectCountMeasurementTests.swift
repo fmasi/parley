@@ -5,9 +5,10 @@ import Testing
 
 /// The measurement behind `SpeakerCountRescue`'s two constants (#407, docs/parameters.md "Re-detect at
 /// a stated count"). Local and env-gated, never a CI job: it needs the AMI headset files of two
-/// meetings (about 240 MB) and the diarization models, and takes about 12 minutes. It fails only on a
-/// wrong answer the regrouping gives: more people than there are, or the other side's voice counted
-/// as a person; the clustering's own over-splits and the near misses are listed, not failed.
+/// meetings (about 240 MB) and the diarization models, and takes about 15 minutes. It fails only on a
+/// wrong answer the regrouping gives under the rule in use: more people than there are, or the other
+/// side's voice counted as a person; the clustering's own over-splits and the near misses are listed,
+/// not failed, and so is what two other rules would have done with the same regroupings (`rules`).
 ///
 ///     bash tools/redetect-count/measure.sh
 ///
@@ -24,6 +25,8 @@ import Testing
 /// through a call's band (300-3400 Hz), some of them cut short (a quiet voice), some on one laptop mic
 /// (a shared microphone). The echo mixes are a mic channel: people of this side, plus the two of the
 /// other side who speak most, each through a laptop speaker (the call's band, three room reflections, 120 ms late, 10 dB down).
+/// Each mix is re-detected at one or more stated counts, from one analysis as the rename dialog keeps
+/// it: at the people there are, and above it — a user who overstates, the clustering at the true count.
 ///
 /// **The flow** is the re-detect's on one channel (`TranscriptRediarizer`): one analysis, clustered at
 /// the stated count as a ceiling (on the mic channel at one more first, that pass kept when it holds an
@@ -31,7 +34,8 @@ import Testing
 /// plus the echo voices and judged by `SpeakerCountRescue.judge`. The echo check is the only stand-in:
 /// a cluster is an echo voice when half its time or more is the other side's voice by the ground truth
 /// and it holds 30 s (`EchoDeduplicator`'s share and floor; the real check reads the words). Its
-/// coverage is the other side's seconds in echo voices.
+/// coverage is the other side's seconds in echo voices, its unmatched seconds the people's (the real
+/// check's also hold the echo's lines whose words it did not match).
 ///
 /// Nothing is written but the table: no audio, no vector.
 @Suite(.serialized, .timeLimit(.minutes(120))) struct RedetectCountMeasurement {
@@ -136,7 +140,7 @@ import Testing
 
     struct Cluster {
         let id: String, seconds: Double, main: Int?, purity: Double
-        let echoShare: Double, echoSeconds: Double
+        let echoShare: Double, echoSeconds: Double, personSeconds: Double
     }
 
     static func clusters(_ r: DiarizationResult, truth: [Int?]) -> [String: Cluster] {
@@ -154,7 +158,7 @@ import Testing
             return (id, Cluster(id: id, seconds: seconds[id] ?? 0, main: best?.key,
                                 purity: total > 0 ? Double(best?.value ?? 0) / Double(total) : 0,
                                 echoShare: total > 0 ? Double(echoFrames) / Double(total) : 0,
-                                echoSeconds: Double(echoFrames) / 10))
+                                echoSeconds: Double(echoFrames) / 10, personSeconds: Double(total - echoFrames) / 10))
         })
     }
 
@@ -164,7 +168,8 @@ import Testing
         let echoVoices = clusters(r, truth: truth).values.filter {
             $0.echoShare >= EchoDeduplicator.clusterShareThreshold && $0.seconds >= EchoDeduplicator.clusterMinimumSeconds
         }
-        return .init(clusterIDs: Set(echoVoices.map(\.id)), coverage: echoVoices.map(\.echoSeconds).reduce(0, +))
+        return .init(clusterIDs: Set(echoVoices.map(\.id)), coverage: echoVoices.map(\.echoSeconds).reduce(0, +),
+                     unmatched: echoVoices.map(\.personSeconds).reduce(0, +))
     }
 
     struct Pair { let cosine: Float, kind: String, smaller: Double }
@@ -204,10 +209,37 @@ import Testing
 
     // MARK: - The run
 
-    /// One mix, made when it is measured (a meeting's mixes together would hold a gigabyte).
+    /// One mix, made when it is measured (a meeting's mixes together would hold a gigabyte), re-detected
+    /// at each stated count.
     struct Variant {
-        let name: String, stated: Int, people: Int, hasEcho: Bool
+        let name: String, stated: [Int], people: Int, hasEcho: Bool
         let make: () -> (audio: [Float], truth: [Int?])
+    }
+
+    /// The rule in use first; the others are only reported.
+    static let rules: [(name: String, rule: SpeakerCountRescue.Rule)] = [
+        ("20 s, 0.4", .standard),
+        ("20 s, 0.3", .init(limit: 0.3)),
+        ("20 s, 0.4, 40 s above 0.3", .init(joint: (likeness: 0.3, floor: 40))),
+    ]
+
+    /// What one rule did with every regrouping.
+    struct Tally {
+        var regroupings = 0, adopted = 0, leftShort = 0, overstatedAtTrue = 0
+        var wrong: [String] = [], recovered: [String] = [], overstatedAdopted: [String] = []
+    }
+
+    /// What is wrong with a verdict's people, by the ground truth: more than there are, a voice split
+    /// in two that holds as two, or the other side's voice as a person. Nil when nothing is.
+    static func wrong(_ verdict: SpeakerCountRescue.Verdict, people: Int, truth: [Int?]) -> String? {
+        let held = clusters(verdict.held.result, truth: truth).values.filter {
+            !verdict.echo.clusterIDs.contains($0.id) && $0.seconds >= SpeakerCountRescue.minimumSpeechSeconds
+        }
+        if verdict.people > people { return "\(verdict.people) people of \(people)" }
+        let labels = held.filter { $0.purity >= pure }.compactMap(\.main)
+        if Set(labels).count < labels.count { return "a voice split in two holds as two" }
+        if held.contains(where: { isEcho($0.main) && $0.purity >= pure }) { return "the other side's voice as a person" }
+        return nil
     }
 
     @Test(.enabled(if: RedetectCountMeasurement.directory != nil, "PARLEY_REDETECT_MEASUREMENT is not set"))
@@ -216,13 +248,14 @@ import Testing
         let results = dir.appendingPathComponent("results")
         try FileManager.default.createDirectory(at: results, withIntermediateDirectories: true)
         var lines: [String] = [
-            "| Meeting | Mix | Stated | People | Clustering | Regrouped at | Held | Result |",
-            "|---|---|---|---|---|---|---|---|",
+            "| Meeting | Mix | Stated | People | Clustering | Regrouped at | Held | Result | " + Self.rules.dropFirst().map(\.name).joined(separator: " | ") + " |",
+            "|---|---|---|---|---|---|---|---|" + Self.rules.dropFirst().map { _ in "---|" }.joined(),
         ]
         var detail: [String] = []
         var allPairs: [Pair] = []
         var recoveredSeconds: [Double] = []
         var failures: [String] = [], risks: [String] = [], overSplit: [String] = []
+        var tallies = Self.rules.map { _ in Tally() }
         let diarizer = FluidAudioDiarizer()
 
         for meeting in Self.meetings {
@@ -247,7 +280,7 @@ import Testing
             let band = Self.callBand
             /// A channel of these voices (headset, seconds kept), rendered as `render` mixes them; the truth
             /// is which voice each frame holds.
-            func channel(_ name: String, stated: Int, people: Int, _ voices: [(Int, Double?)],
+            func channel(_ name: String, stated: [Int], people: Int, _ voices: [(Int, Double?)],
                          _ render: @escaping ([[Float]]) -> [Float] = { Self.mix($0) }) -> Variant {
                 Variant(name: name, stated: stated, people: people, hasEcho: false) {
                     let audio = voices.map { voice($0.0, keep: $0.1) }
@@ -255,7 +288,7 @@ import Testing
                 }
             }
             /// A mic channel: these people of this side, and the two who speak most through the speakers.
-            func micChannel(_ name: String, stated: Int, local: [(Int, Double?)]) -> Variant {
+            func micChannel(_ name: String, stated: [Int], local: [(Int, Double?)]) -> Variant {
                 Variant(name: name, stated: stated, people: local.count, hasEcho: true) {
                     let own = local.map { voice($0.0, keep: $0.1) }
                     let far = [s0, s1].map { (label: Self.echo + $0, audio: Self.throughTheSpeakers(voice($0))) }
@@ -264,94 +297,127 @@ import Testing
                 }
             }
             let all: [(Int, Double?)] = [(s0, nil), (s1, nil), (s2, nil), (s3, nil)]
+            let three: [(Int, Double?)] = [(s0, nil), (s1, nil), (s2, nil)]
             let variants: [Variant] = [
-                channel("4 people", stated: 4, people: 4, all),
-                channel("4, call band", stated: 4, people: 4, all) { band(Self.mix($0)) },
-                channel("4, call band, one 120 s", stated: 4, people: 4, [(s0, nil), (s1, nil), (s2, 120), (s3, nil)]) { band(Self.mix($0)) },
-                channel("4, call band, one 60 s, one 30 s sharing a laptop mic", stated: 4, people: 4,
+                channel("4 people", stated: [4, 5, 6], people: 4, all),
+                channel("4, call band", stated: [4, 5, 6], people: 4, all) { band(Self.mix($0)) },
+                channel("4, call band, one 120 s", stated: [4], people: 4, [(s0, nil), (s1, nil), (s2, 120), (s3, nil)]) { band(Self.mix($0)) },
+                channel("4, call band, one 60 s, one 30 s sharing a laptop mic", stated: [4], people: 4,
                         [(s0, nil), (s1, nil), (s3, 30), (s2, 60)]) { v in
                     band(Self.mix([v[0], Self.laptopMic(Self.mix([v[1], v[2]])), v[3]]))
                 },
-                channel("4, two sharing a laptop mic", stated: 4, people: 4, all) { v in
+                channel("4, two sharing a laptop mic", stated: [4], people: 4, all) { v in
                     Self.mix([v[0], v[1], Self.laptopMic(Self.mix([v[2], v[3]]))])
                 },
-                channel("4, call band, one 25 s", stated: 4, people: 4, [(s0, nil), (s1, nil), (s2, nil), (s3, 25)]) { band(Self.mix($0)) },
-                channel("2 people, stated 4", stated: 4, people: 2, [(s0, nil), (s1, nil)]),
-                channel("2, call band, stated 4", stated: 4, people: 2, [(s2, nil), (s3, nil)]) { band(Self.mix($0)) },
-                channel("1 person, stated 3", stated: 3, people: 1, [(s0, nil)]),
-                channel("1, call band, stated 3", stated: 3, people: 1, [(s1, nil)]) { band(Self.mix($0)) },
-                channel("3, one 120 s, stated 4", stated: 4, people: 3, [(s0, nil), (s1, nil), (s2, 120)]),
-                micChannel("mic: 1 person + echo, stated 1", stated: 1, local: [(s2, nil)]),
-                micChannel("mic: 1 person + echo, stated 2", stated: 2, local: [(s2, nil)]),
-                micChannel("mic: echo only, stated 1", stated: 1, local: []),
-                micChannel("mic: 2 people (one 30 s) + echo, stated 2", stated: 2, local: [(s2, nil), (s3, 30)]),
-                micChannel("mic: 2 people + echo, stated 3", stated: 3, local: [(s2, nil), (s3, nil)]),
+                channel("4, call band, one 25 s", stated: [4], people: 4, [(s0, nil), (s1, nil), (s2, nil), (s3, 25)]) { band(Self.mix($0)) },
+                channel("3 people", stated: [4, 5], people: 3, three),
+                channel("3, call band", stated: [4, 5], people: 3, three) { band(Self.mix($0)) },
+                channel("3, one 120 s", stated: [4], people: 3, [(s0, nil), (s1, nil), (s2, 120)]),
+                channel("2 people", stated: [3, 4], people: 2, [(s0, nil), (s1, nil)]),
+                channel("2, call band", stated: [3, 4], people: 2, [(s2, nil), (s3, nil)]) { band(Self.mix($0)) },
+                channel("1 person", stated: [2, 3], people: 1, [(s0, nil)]),
+                channel("1, call band", stated: [2, 3], people: 1, [(s1, nil)]) { band(Self.mix($0)) },
+                micChannel("mic: 1 person + echo", stated: [1, 2, 3], local: [(s2, nil)]),
+                micChannel("mic: echo only", stated: [1], local: []),
+                micChannel("mic: 2 people (one 30 s) + echo", stated: [2], local: [(s2, nil), (s3, 30)]),
+                micChannel("mic: 2 people + echo", stated: [3, 4], local: [(s2, nil), (s3, nil)]),
             ]
 
             for v in variants {
                 let (audio, vTruth) = v.make()
-                let prepared = try await diarizer.prepare(audio: audio, speakerCountHint: v.hasEcho ? v.stated + 1 : v.stated, progress: nil)
-                var raw: DiarizationResult
-                var echo = SpeakerCountRescue.EchoJudgement.none
-                var widerHeldEcho = false
-                if v.hasEcho {
-                    let wider = try await diarizer.cluster(prepared, numSpeakers: v.stated + 1)
-                    echo = Self.echoJudgement(wider, truth: vTruth, hasEcho: true)
-                    raw = wider
-                    widerHeldEcho = !echo.clusterIDs.isEmpty
-                } else {
-                    raw = DiarizationResult(segments: [], speakerDatabase: [:])
-                }
-                if !widerHeldEcho {
-                    raw = try await diarizer.cluster(prepared, numSpeakers: v.stated)
-                    echo = Self.echoJudgement(raw, truth: vTruth, hasEcho: v.hasEcho)
-                }
-                let before = SpeakerCountRescue.people(in: raw, keeping: echo.clusterIDs)
-                detail.append("\(meeting) \(v.name): clustering \(Self.describe(raw, truth: vTruth, echoVoices: echo.clusterIDs))")
-                var regroupedAt = "-", heldText = "-", result = before
-                var final = raw, finalEcho = echo
-                if before < v.stated {
-                    let voices = v.stated + echo.clusterIDs.count
-                    let start = ContinuousClock.now
-                    let regrouped = try await diarizer.cluster(prepared, exactly: voices)
-                    let took = ContinuousClock.now - start
-                    allPairs += Self.pairs(regrouped, truth: vTruth)
-                    let verdict = SpeakerCountRescue.judge(regrouped, clusteringPeople: before, clusteringEcho: echo) {
-                        Self.echoJudgement($0, truth: vTruth, hasEcho: v.hasEcho)
+                // One analysis per mix, as the rename dialog keeps it across counts (#341).
+                let hint = (v.stated.first ?? 1) + (v.hasEcho ? 1 : 0)
+                let prepared = try await diarizer.prepare(audio: audio, speakerCountHint: hint, progress: nil)
+                for stated in v.stated {
+                    let run = "\(meeting) \(v.name), stated \(stated)"
+                    var raw: DiarizationResult
+                    var echo = SpeakerCountRescue.EchoJudgement.none
+                    var widerHeldEcho = false
+                    if v.hasEcho {
+                        let wider = try await diarizer.cluster(prepared, numSpeakers: stated + 1)
+                        echo = Self.echoJudgement(wider, truth: vTruth, hasEcho: true)
+                        raw = wider
+                        widerHeldEcho = !echo.clusterIDs.isEmpty
+                    } else {
+                        raw = DiarizationResult(segments: [], speakerDatabase: [:])
                     }
-                    regroupedAt = "\(voices) (\(String(format: "%.1f", Double(took.components.attoseconds) / 1e18 + Double(took.components.seconds))) s)"
-                    heldText = "\(verdict.people)\(verdict.adopted ? "" : ", not used")"
-                    detail.append("\(meeting) \(v.name): regrouped at \(voices) \(Self.describe(regrouped, truth: vTruth, echoVoices: []))")
-                    detail.append("\(meeting) \(v.name): held \(Self.describe(verdict.held.result, truth: vTruth, echoVoices: verdict.echo.clusterIDs))")
-                    detail.append("\(meeting) \(v.name): cosines " + Self.pairs(regrouped, truth: vTruth)
-                        .map { "\($0.kind) \(String(format: "%.2f", $0.cosine)) (smaller \(Int($0.smaller)) s)" }.joined(separator: "; "))
-                    // What holds, scored: a voice split in two kept as two people, a cluster of
-                    // several voices kept as one person — the regrouping's own wrong answers.
-                    let heldPeople = Self.clusters(verdict.held.result, truth: vTruth).values.filter {
-                        !verdict.echo.clusterIDs.contains($0.id) && $0.seconds >= SpeakerCountRescue.minimumSpeechSeconds
+                    if !widerHeldEcho {
+                        raw = try await diarizer.cluster(prepared, numSpeakers: stated)
+                        echo = Self.echoJudgement(raw, truth: vTruth, hasEcho: v.hasEcho)
                     }
-                    let labels = heldPeople.filter { $0.purity >= Self.pure }.compactMap(\.main)
-                    if Set(labels).count < labels.count { risks.append("\(meeting) \(v.name): a voice split in two holds as two\(verdict.adopted ? "" : " (not used)")") }
-                    for c in heldPeople where c.purity < 0.6 {
-                        risks.append("\(meeting) \(v.name): \(c.id) holds, \(Int(c.seconds)) s, only \(Int(c.purity * 100))% one voice\(verdict.adopted ? "" : " (not used)")")
+                    let before = SpeakerCountRescue.people(in: raw, keeping: echo.clusterIDs)
+                    detail.append("\(run): clustering \(Self.describe(raw, truth: vTruth, echoVoices: echo.clusterIDs))")
+                    var regroupedAt = "-", heldText = "-", result = before
+                    var others = Self.rules.dropFirst().map { _ in "-" }
+                    var final = raw, finalEcho = echo
+                    if before < stated {
+                        let voices = stated + echo.clusterIDs.count
+                        let start = ContinuousClock.now
+                        let regrouped = try await diarizer.cluster(prepared, exactly: voices)
+                        let took = ContinuousClock.now - start
+                        allPairs += Self.pairs(regrouped, truth: vTruth)
+                        regroupedAt = "\(voices) (\(String(format: "%.1f", Double(took.components.attoseconds) / 1e18 + Double(took.components.seconds))) s)"
+                        detail.append("\(run): regrouped at \(voices) \(Self.describe(regrouped, truth: vTruth, echoVoices: []))")
+                        detail.append("\(run): cosines " + Self.pairs(regrouped, truth: vTruth)
+                            .map { "\($0.kind) \(String(format: "%.2f", $0.cosine)) (smaller \(Int($0.smaller.rounded())) s)" }.joined(separator: "; "))
+                        for (index, entry) in Self.rules.enumerated() {
+                            let verdict = SpeakerCountRescue.judge(regrouped, clusteringPeople: before, clusteringEcho: echo, rule: entry.rule) {
+                                Self.echoJudgement($0, truth: vTruth, hasEcho: v.hasEcho)
+                            }
+                            let text = "\(verdict.people)\(verdict.adopted ? "" : ", not used")"
+                            var tally = tallies[index]
+                            tally.regroupings += 1
+                            let problem = Self.wrong(verdict, people: v.people, truth: vTruth)
+                            if verdict.adopted {
+                                tally.adopted += 1
+                                if let problem { tally.wrong.append("\(run): \(problem)") }
+                                else if verdict.people > before { tally.recovered.append(run) }
+                            }
+                            if before < v.people && !(verdict.adopted && problem == nil && verdict.people > before) { tally.leftShort += 1 }
+                            if stated > v.people && before == v.people {
+                                tally.overstatedAtTrue += 1
+                                if verdict.adopted { tally.overstatedAdopted.append(run) }
+                            }
+                            tallies[index] = tally
+                            guard index == 0 else {
+                                others[index - 1] = text
+                                if verdict.adopted {
+                                    detail.append("\(run): under \(entry.name), used: \(Self.describe(verdict.held.result, truth: vTruth, echoVoices: verdict.echo.clusterIDs))")
+                                }
+                                continue
+                            }
+                            heldText = text
+                            detail.append("\(run): held \(Self.describe(verdict.held.result, truth: vTruth, echoVoices: verdict.echo.clusterIDs))")
+                            // What holds, scored: a voice split in two kept as two people, a cluster of
+                            // several voices kept as one person — the regrouping's own wrong answers.
+                            let heldPeople = Self.clusters(verdict.held.result, truth: vTruth).values.filter {
+                                !verdict.echo.clusterIDs.contains($0.id) && $0.seconds >= SpeakerCountRescue.minimumSpeechSeconds
+                            }
+                            let labels = heldPeople.filter { $0.purity >= Self.pure }.compactMap(\.main)
+                            if Set(labels).count < labels.count { risks.append("\(run): a voice split in two holds as two\(verdict.adopted ? "" : " (not used)")") }
+                            for c in heldPeople where c.purity < 0.6 {
+                                risks.append("\(run): \(c.id) holds, \(Int(c.seconds.rounded())) s, only \(Int(c.purity * 100))% one voice\(verdict.adopted ? "" : " (not used)")")
+                            }
+                            if verdict.adopted {
+                                result = verdict.people; final = verdict.held.result; finalEcho = verdict.echo
+                                let known = Set(Self.clusters(raw, truth: vTruth).values.filter { !echo.clusterIDs.contains($0.id) }.compactMap(\.main))
+                                recoveredSeconds += Self.clusters(final, truth: vTruth).values
+                                    .filter { !finalEcho.clusterIDs.contains($0.id) && $0.main.map { !known.contains($0) && !Self.isEcho($0) } == true }
+                                    .map(\.seconds)
+                                if let problem { failures.append("\(run): the regrouping gave \(problem)") }
+                            }
+                        }
                     }
-                    if verdict.adopted {
-                        result = verdict.people; final = verdict.held.result; finalEcho = verdict.echo
-                        let known = Set(Self.clusters(raw, truth: vTruth).values.filter { !echo.clusterIDs.contains($0.id) }.compactMap(\.main))
-                        recoveredSeconds += Self.clusters(final, truth: vTruth).values
-                            .filter { !finalEcho.clusterIDs.contains($0.id) && $0.main.map { !known.contains($0) && !Self.isEcho($0) } == true }
-                            .map(\.seconds)
-                        if result > v.people { failures.append("\(meeting) \(v.name): the regrouping gave \(result) people, there are \(v.people)") }
+                    if before > v.people { overSplit.append("\(run): the clustering itself found \(before) of \(v.people)") }
+                    // The other side's voice counted as a person, whoever did it.
+                    let echoAsPerson = Self.clusters(final, truth: vTruth).values.contains {
+                        !finalEcho.clusterIDs.contains($0.id) && Self.isEcho($0.main) && $0.purity >= Self.pure
+                            && $0.seconds >= SpeakerCountRescue.minimumSpeechSeconds
                     }
+                    if echoAsPerson { failures.append("\(run): the other side's voice counted as a person") }
+                    lines.append("| \(meeting) | \(v.name) | \(stated) | \(v.people) | \(before) | \(regroupedAt) | \(heldText) | \(result) | "
+                        + others.joined(separator: " | ") + " |")
                 }
-                if before > v.people { overSplit.append("\(meeting) \(v.name): the clustering itself found \(before) of \(v.people)") }
-                // The other side's voice counted as a person, whoever did it.
-                let echoAsPerson = Self.clusters(final, truth: vTruth).values.contains {
-                    !finalEcho.clusterIDs.contains($0.id) && Self.isEcho($0.main) && $0.purity >= Self.pure
-                        && $0.seconds >= SpeakerCountRescue.minimumSpeechSeconds
-                }
-                if echoAsPerson { failures.append("\(meeting) \(v.name): the other side's voice counted as a person") }
-                lines.append("| \(meeting) | \(v.name) | \(v.stated) | \(v.people) | \(before) | \(regroupedAt) | \(heldText) | \(result) |")
             }
         }
 
@@ -361,19 +427,26 @@ import Testing
             return "\(String(format: "%.2f", lo)) to \(String(format: "%.2f", hi)) (\(c.count) pairs)"
         }
         let unlikeSplits = allPairs.filter { $0.kind == "same voice" && $0.cosine <= SpeakerCountRescue.maximumSimilarity }
-        let summary = [
+        var summary = [
             "",
             "Cosine between a regrouping's clusters (each at least \(Int(Self.pure * 100))% one voice):",
-            "- pieces of one voice: \(range("same voice")); at or under \(SpeakerCountRescue.maximumSimilarity): \(unlikeSplits.isEmpty ? "none" : unlikeSplits.map { "\(String(format: "%.2f", $0.cosine)) with \(Int($0.smaller)) s" }.joined(separator: ", ")) (the floor is \(Int(SpeakerCountRescue.minimumSpeechSeconds)) s)",
+            "- pieces of one voice: \(range("same voice")); at or under \(SpeakerCountRescue.maximumSimilarity): \(unlikeSplits.isEmpty ? "none" : unlikeSplits.map { "\(String(format: "%.2f", $0.cosine)) with \(Int($0.smaller.rounded())) s" }.joined(separator: ", ")) (the floor is \(Int(SpeakerCountRescue.minimumSpeechSeconds)) s)",
             "- two people: \(range("two people"))",
             "- a person and the other side's voice: \(range("person and echo"))",
             "- two of the other side's voices: \(range("two echo voices"))",
             "- either cluster mixed: \(range("mixed"))",
-            "Voices the regrouping found that the clustering had not: \(recoveredSeconds.isEmpty ? "none" : recoveredSeconds.sorted().map { "\(Int($0)) s" }.joined(separator: ", "))",
+            "Voices the regrouping found that the clustering had not: \(recoveredSeconds.isEmpty ? "none" : recoveredSeconds.sorted().map { "\(Int($0.rounded())) s" }.joined(separator: ", "))",
             "What held but is wrong: \(risks.isEmpty ? "none" : risks.joined(separator: "; "))",
             "The clustering's own over-splits (no regrouping runs): \(overSplit.isEmpty ? "none" : overSplit.joined(separator: "; "))",
             "Wrong answers from the regrouping: \(failures.isEmpty ? "none" : failures.joined(separator: "; "))",
+            "",
+            "The rules on the same regroupings:",
         ]
+        for (entry, t) in zip(Self.rules, tallies) {
+            summary.append("- \(entry.name): \(t.regroupings) regroupings, \(t.adopted) used; wrong when used: \(t.wrong.isEmpty ? "none" : t.wrong.joined(separator: "; ")); "
+                + "a voice recovered in \(t.recovered.count) (\(t.recovered.joined(separator: "; "))); left short of the people there are: \(t.leftShort); "
+                + "overstated with the clustering at the true count: \(t.overstatedAtTrue), a regrouping used in \(t.overstatedAdopted.count)\(t.overstatedAdopted.isEmpty ? "" : " (\(t.overstatedAdopted.joined(separator: "; ")))")")
+        }
         let text = (lines + summary + ["", "Detail:"] + detail).joined(separator: "\n") + "\n"
         print(text)
         try text.write(to: results.appendingPathComponent("redetect-count.md"), atomically: true, encoding: .utf8)
