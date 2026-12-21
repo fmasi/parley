@@ -398,6 +398,29 @@ struct SpeakerCountRescueTests {
         }
         #expect(adopted(floor - 0.1))
         #expect(!adopted(floor))
+        // A person of the regrouping only (the clustering left its lines unattributed), half its words
+        // repeated by the other side (it leads, so the check keeps it a person), its lines then folded
+        // into the echo voice: not a fold the count sees (its lines are half the echo's), but handed.
+        func adoptedFromTheRegrouping(_ seconds: Double) -> Bool {
+            let clustering = SpeakerCountRescue.EchoJudgement(clusterIDs: ["E"], coverage: 50,
+                                                              lines: [p(seconds, false, nil), p(seconds, true, nil)],
+                                                              speech: ["E": 300])
+            let first = SpeakerCountRescue.EchoJudgement(clusterIDs: ["E"], coverage: 50,
+                                                         lines: [p(seconds, false, "S1"), p(seconds, true, "S1")],
+                                                         speech: ["S1": 100, "E": 300])
+            let second = SpeakerCountRescue.EchoJudgement(clusterIDs: ["E"], coverage: 50,
+                                                          lines: [p(seconds, false, "E"), p(seconds, true, "E")],
+                                                          speech: ["S2": 100, "E": 300])
+            var judged = 0
+            let verdict = SpeakerCountRescue.judge(r, clusteringPeople: 1, clusteringEcho: clustering) { _ in
+                judged += 1
+                return judged == 1 ? first : second
+            }
+            #expect(verdict.personsFolded == 0)
+            return verdict.adopted
+        }
+        #expect(adoptedFromTheRegrouping(floor - 0.1))
+        #expect(!adoptedFromTheRegrouping(floor))
     }
 
     /// Review round 3 (minor): the floor counts turns, the lines are what the transcript shows, and a
