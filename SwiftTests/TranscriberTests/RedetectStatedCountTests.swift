@@ -687,6 +687,37 @@ struct RedetectStatedCountTests {
         #expect(after.filter { s in una.contains { $0.text == s["text"] as? String } }.allSatisfy { $0["echo"] as? Bool != true })
     }
 
+    /// The clustering found two people (Ana with two of Ben's lines, and the rest of Ben) beside the echo
+    /// voice. The regrouping parts Ana and Ben better, but holds the same two people: the echo voice is
+    /// nobody, so it is not more people, and the clustering's answer stands.
+    @Test("the echo voice is not counted among the people a regrouping must add")
+    func theEchoVoiceIsNotAPersonTheRegroupingAdds() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        let ana = Array(voices.own[0..<5]), ben = Array(voices.own[5..<10])
+        let (t, cleanup) = try makeRecording(segments: voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2"))
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(ana + ben[0..<2], "S1") + Self.turns(Array(ben[2..<5]), "S3")
+                + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1), "S3": Self.vector(2)])
+        // Ana in two (the smaller part under the floor, merged back), Ben whole, the echo voice as it was.
+        let regrouped = DiarizationResult(
+            segments: Self.turns(Array(ana[0..<3]), "S1") + Self.turns(Array(ana[3..<5]), "S4") + Self.turns(ben, "S3")
+                + Self.turns(voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1), "S3": Self.vector(2), "S4": Self.near(0)])
+        let d = RegroupingDiarizer(upTo: [4: wider], exactly: [4: regrouped])
+        let outcome = try await redetect(t, "local", at: 3, with: d)
+        #expect(d.calls == ["prepare 4", "cluster 4", "exactly 4"])
+        #expect(outcome.speakerCount == 2)
+        #expect(outcome.echoClusters == 1)
+        let after = try read(t).segments
+        let label = { (lines: [Line]) in
+            Set(after.filter { s in s["source"] as? String == "local" && lines.contains { $0.text == s["text"] as? String } }
+                .compactMap { $0["speaker"] as? String })
+        }
+        #expect(label(Array(ben[0..<2])) == label(ana), "the clustering's answer: Ben's first two lines with Ana")
+    }
+
     /// The far side's lines on the mic, nobody of this side speaking: the user was silent, the other
     /// side came through the speakers.
     private static func onlyEcho(_ voices: TranscriptRediarizerEchoGuardTests.TwoVoices) -> [[String: Any]] {
