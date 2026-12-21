@@ -34,8 +34,10 @@ import Testing
 /// plus the echo voices and judged by `SpeakerCountRescue.judge`. The echo check is the only stand-in:
 /// a cluster is an echo voice when half its time or more is the other side's voice by the ground truth
 /// and it holds 30 s (`EchoDeduplicator`'s share and floor; the real check reads the words). Its
-/// coverage is the other side's seconds in echo voices, its unmatched seconds the people's (the real
-/// check's also hold the echo's lines whose words it did not match).
+/// coverage is the other side's seconds in echo voices; its lines are the voiced 100 ms frames, matched
+/// when they are the other side's. So the stand-in has no residue: on a real call the check misses some
+/// of the echo's lines, and those can move from a person into an echo voice, which the rule counts as a
+/// person handed to it (docs/parameters.md). What it measures here is people's speech handed to the echo.
 ///
 /// Nothing is written but the table: no audio, no vector.
 @Suite(.serialized, .timeLimit(.minutes(120))) struct RedetectCountMeasurement {
@@ -140,7 +142,7 @@ import Testing
 
     struct Cluster {
         let id: String, seconds: Double, main: Int?, purity: Double
-        let echoShare: Double, echoSeconds: Double, personSeconds: Double
+        let echoShare: Double, echoSeconds: Double
     }
 
     static func clusters(_ r: DiarizationResult, truth: [Int?]) -> [String: Cluster] {
@@ -158,18 +160,29 @@ import Testing
             return (id, Cluster(id: id, seconds: seconds[id] ?? 0, main: best?.key,
                                 purity: total > 0 ? Double(best?.value ?? 0) / Double(total) : 0,
                                 echoShare: total > 0 ? Double(echoFrames) / Double(total) : 0,
-                                echoSeconds: Double(echoFrames) / 10, personSeconds: Double(total - echoFrames) / 10))
+                                echoSeconds: Double(echoFrames) / 10))
         })
     }
 
-    /// The echo check's stand-in: half the time or more the other side's, and 30 s.
+    /// The echo check's stand-in: half the time or more the other side's, and 30 s. Its lines are the
+    /// voiced 100 ms frames, each in the cluster whose turn covers it first, matched when the ground truth
+    /// says it is the other side's: every frame of the echo matches, so there is no residue to move.
     static func echoJudgement(_ r: DiarizationResult, truth: [Int?], hasEcho: Bool) -> SpeakerCountRescue.EchoJudgement {
         guard hasEcho else { return .none }
         let echoVoices = clusters(r, truth: truth).values.filter {
             $0.echoShare >= EchoDeduplicator.clusterShareThreshold && $0.seconds >= EchoDeduplicator.clusterMinimumSeconds
         }
-        return .init(clusterIDs: Set(echoVoices.map(\.id)), coverage: echoVoices.map(\.echoSeconds).reduce(0, +),
-                     unmatched: echoVoices.map(\.personSeconds).reduce(0, +))
+        var cover = [String?](repeating: nil, count: truth.count)
+        for s in r.segments {
+            let a = max(0, Int(s.start * 10)), b = min(truth.count, Int(s.end * 10))
+            if a < b { for i in a..<b where cover[i] == nil { cover[i] = s.speaker } }
+        }
+        let lines = truth.indices.compactMap { i -> SpeakerCountRescue.EchoJudgement.Line? in
+            guard let t = truth[i] else { return nil }
+            return .init(seconds: 0.1, matched: isEcho(t), cluster: cover[i])
+        }
+        return .init(of: r, clusterIDs: Set(echoVoices.map(\.id)), coverage: echoVoices.map(\.echoSeconds).reduce(0, +),
+                     lines: lines)
     }
 
     struct Pair { let cosine: Float, kind: String, smaller: Double }
