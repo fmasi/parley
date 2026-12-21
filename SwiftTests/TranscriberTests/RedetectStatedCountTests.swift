@@ -379,10 +379,11 @@ struct RedetectStatedCountTests {
         let wider = DiarizationResult(
             segments: Self.turns(voices.own, "S1") + Self.turns(voices.far + voices.residue, "S2"),
             speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
-        // Regrouped at exactly 3: the two people and the echo voice.
+        // Regrouped at exactly 3: the two people and the echo voice, under another label than before
+        // (a clustering's labels are positional): the echo is judged again on the regrouping.
         let regrouped = DiarizationResult(
-            segments: Self.turns(ana, "S1") + Self.turns(ben, "S3") + Self.turns(voices.far + voices.residue, "S2"),
-            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1), "S3": Self.vector(2)])
+            segments: Self.turns(ana, "S1") + Self.turns(ben, "S2") + Self.turns(voices.far + voices.residue, "S3"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(2), "S3": Self.vector(1)])
         let d = RegroupingDiarizer(upTo: [3: wider], exactly: [3: regrouped])
         let outcome = try await redetect(t, "local", at: 2, with: d)
         #expect(d.calls == ["prepare 3", "cluster 3", "exactly 3"])
@@ -394,6 +395,44 @@ struct RedetectStatedCountTests {
         #expect(anaLabels.count == 1 && benLabels.count == 1 && anaLabels != benLabels)
         #expect(metadata["speaker_count_local"] as? Int == 2)
         #expect(metadata["speakers_found_local"] as? Int == 2)
+    }
+
+    /// The clustering folded a quiet person into the echo voice (Ben's lines under it): the regrouping
+    /// takes them back out, and the echo is judged again on it — the clustering's verdicts were about
+    /// clusters that no longer exist, and would have left Ben's lines under the echo voice.
+    @Test("a person the clustering folded into the echo voice comes back out")
+    func aPersonFoldedIntoTheEchoVoiceComesBack() async throws {
+        let voices = TranscriptRediarizerEchoGuardTests.TwoVoices()
+        // Ben speaks last, after the echo voice's last line: a verdict carried over from the clustering
+        // would follow its old cluster's last line and name Ben's label as the echo voice.
+        let late = Line(start: 230, end: 238, text: TranscriptRediarizerEchoGuardTests.words("late", 8))
+        let ana = Array(voices.own[0..<7]), ben = Array(voices.own[7..<10]) + [late]
+        let segments = voices.segments(own: "Local Speaker 1", bleed: "Local Speaker 2")
+            + [TranscriptRediarizerEchoGuardTests.segment(late, "Local Speaker 1", "local")]
+        let (t, cleanup) = try makeRecording(segments: segments)
+        defer { cleanup() }
+        let wider = DiarizationResult(
+            segments: Self.turns(ana, "S1") + Self.turns(ben + voices.far + voices.residue, "S2"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(1)])
+        let regrouped = DiarizationResult(
+            segments: Self.turns(ana, "S1") + Self.turns(ben, "S2") + Self.turns(voices.far + voices.residue, "S3"),
+            speakerDatabase: ["S1": Self.vector(0), "S2": Self.vector(2), "S3": Self.vector(1)])
+        let d = RegroupingDiarizer(upTo: [3: wider], exactly: [3: regrouped])
+        let outcome = try await redetect(t, "local", at: 2, with: d)
+        #expect(d.calls == ["prepare 3", "cluster 3", "exactly 3"])
+        #expect(outcome.speakerCount == 2)
+        #expect(outcome.echoClusters == 1)
+        let after = try read(t).segments
+        let benLines = after.filter { s in ben.contains { $0.text == s["text"] as? String } }
+        let farLabels = Set(after.filter { s in s["source"] as? String == "local" && voices.far.contains { $0.text == s["text"] as? String } }
+            .compactMap { $0["speaker"] as? String })
+        #expect(Set(benLines.compactMap { $0["speaker"] as? String }).isDisjoint(with: farLabels), "Ben is not under the echo voice")
+        #expect(benLines.allSatisfy { $0["echo"] as? Bool != true })
+        // The record names the far side's voice as the echo voice, not Ben's.
+        let echoVoices = (try read(t).metadata["echo_clusters"] as? [[String: Any]] ?? [])
+            .filter { $0["track"] as? String == "local" && $0["verdict"] as? String == "echo" }
+            .compactMap { $0["label"] as? String }
+        #expect(Set(echoVoices) == farLabels)
     }
 
     /// The echo voice is the other side's, judged by what it says, not by how it sounds: one whose

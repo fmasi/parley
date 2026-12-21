@@ -9,7 +9,7 @@ import Foundation
 /// this is the part that tells the person looking at the dialog what they are looking at.
 ///
 /// Everything here is built from what the transcript's metadata already records (`echo_clusters`,
-/// `echo_segments_flagged`, `speaker_count_<track>`, `speaker_names`): nothing is recomputed from
+/// `echo_segments_flagged`, `speaker_count_<track>`, `speakers_found_<track>`, `speaker_names`): nothing is recomputed from
 /// the segments, which are read only for the labels the remote lines carry (to name a renamed
 /// remote speaker, #270), and only `Findings.read(transcriptAt:)` touches a file.
 ///
@@ -67,8 +67,8 @@ public enum EchoNotice {
         /// or, from a transcript re-detected before #407 (when that key did not exist and the one count
         /// stored was the count found), `speaker_count_<track>`.
         public let recordedPeople: [String: Int]
-        /// The people a re-detect was asked for on a channel (`speaker_count_<track>`), only where the
-        /// transcript also says what it found (#407): before that, the key held the count found.
+        /// The people a re-detect was asked for on a channel (`speaker_count_<track>`, #407). In a
+        /// transcript from before #407 the key held the count found, so it reads as a count met.
         public let statedPeople: [String: Int]
         /// `metadata.speaker_names`: the name each label was given, as each rename recorded it.
         let names: [String: String]
@@ -136,7 +136,7 @@ public enum EchoNotice {
                 found[String(key.dropFirst(foundPrefix.count))] = Int(number(value))
             }
             recordedPeople = counted.merging(found) { _, found in found }
-            statedPeople = counted.filter { found[$0.key] != nil }
+            statedPeople = counted
             self.names = names
         }
 
@@ -195,11 +195,12 @@ public enum EchoNotice {
         /// How many PEOPLE the speaker-count stepper offers for a channel: its rows that are neither
         /// an echo voice nor the channel's unattributed label ("Remote Unknown"). A stated count is a
         /// count of people (`SpeakerCountEnforcer` keeps an echo cluster out of it, and the stored
-        /// `speaker_count_<track>` leaves the unattributed label out), so pre-filling the number of
-        /// rows would ask for one speaker too many (#244, #360).
+        /// count found leaves the unattributed label out), so pre-filling the number of rows would ask
+        /// for one speaker too many (#244, #360).
         ///
-        /// Never below what a re-detect recorded in `speaker_count_<track>` — the rows leave out a
-        /// speaker with only a few lines — and never below 1, the least the stepper can ask for.
+        /// Never below the people a re-detect found (`recordedPeople`; never the count it was asked
+        /// for, #407) — the rows leave out a speaker with only a few lines — and never below 1, the
+        /// least the stepper can ask for.
         ///
         /// - Parameter rows: the labels of the channel's speaker rows.
         public func people(on track: String, rows: [String]) -> Int {
