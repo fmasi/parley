@@ -259,6 +259,17 @@ public enum TranscriptRediarizer {
         /// time, so their raw mic was diarized. Recorded in the transcript (`echo_cancel_failed`, and
         /// `mic_echo_cancel.redetect`) and said in the dialog; no voice print is made from such a decode. 0 otherwise.
         public var echoCancelFallbacks = 0
+
+        /// This outcome once the user kept one voice it refused as a separate speaker (`RedetectCandidates`):
+        /// one more person found, so the shortfall under the row says what the transcript now holds.
+        public func keepingOneMoreVoice() -> Outcome {
+            var out = Outcome(speakerCount: speakerCount + 1, segmentsRelabeled: segmentsRelabeled, echoClusters: echoClusters,
+                              echoFlagged: echoFlagged, labelOverlap: labelOverlap)
+            out.statedCount = statedCount
+            out.printsMade = printsMade
+            out.echoCancelFallbacks = echoCancelFallbacks
+            return out
+        }
     }
 
     /// What a re-detect does for speaker memory (#68): the channel's old prints are dropped from the
