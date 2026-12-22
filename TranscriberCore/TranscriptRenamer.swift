@@ -159,25 +159,34 @@ public enum TranscriptRenamer {
     /// first, against every other unflagged line — and located the same way. `lines` are the lines'
     /// indices in `json["segments"]`; a flagged or textless one is never a sample.
     public static func samples(ofLines lines: Set<Int>, json: [String: Any], maxSamples: Int) -> [SpeakerSample] {
-        guard let segments = json["segments"] as? [[String: Any]] else { return [] }
+        samples(ofGroups: [lines], json: json, maxSamples: maxSamples).first ?? []
+    }
+
+    /// `samples(ofLines:)` for several groups of one transcript, its audio layout worked out once (the
+    /// chunk lengths can mean reading each archive's header).
+    public static func samples(ofGroups groups: [Set<Int>], json: [String: Any], maxSamples: Int) -> [[SpeakerSample]] {
+        guard !groups.isEmpty else { return [] }
+        guard let segments = json["segments"] as? [[String: Any]] else { return groups.map { _ in [] } }
         let metadata = json["metadata"] as? [String: Any]
         let layout = SpeakerSampleLocator.classify(
             audioPaths: (metadata?["audio_paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) })
         let chunkDurations = SpeakerSampleLocator.durations(for: layout, cached: metadata?["chunk_durations"] as? [Double])
         // A speaker id no label can be: the group is ranked as one voice among the others.
         let group = "\u{0}group"
-        var all: [SpeakerSampleSelector.Candidate] = []
-        for (i, seg) in segments.enumerated() where !TranscriptAssembler.isFlagged(seg) {
-            guard let speaker = seg["speaker"] as? String, let text = seg["text"] as? String,
-                  let start = seg["start"] as? Double, let end = seg["end"] as? Double else { continue }
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { continue }
-            all.append(SpeakerSampleSelector.Candidate(
-                speaker: lines.contains(i) ? group : speaker, start: start, end: end,
-                source: seg["source"] as? String ?? "remote", text: trimmed))
+        return groups.map { lines in
+            var all: [SpeakerSampleSelector.Candidate] = []
+            for (i, seg) in segments.enumerated() where !TranscriptAssembler.isFlagged(seg) {
+                guard let speaker = seg["speaker"] as? String, let text = seg["text"] as? String,
+                      let start = seg["start"] as? Double, let end = seg["end"] as? Double else { continue }
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { continue }
+                all.append(SpeakerSampleSelector.Candidate(
+                    speaker: lines.contains(i) ? group : speaker, start: start, end: end,
+                    source: seg["source"] as? String ?? "remote", text: trimmed))
+            }
+            return samples(ranked: SpeakerSampleSelector.rank(speaker: group, allSegments: all), max: maxSamples,
+                           layout: layout, chunkDurations: chunkDurations, chunkOffsets: metadata?["chunk_offsets"] as? [Double])
         }
-        return samples(ranked: SpeakerSampleSelector.rank(speaker: group, allSegments: all), max: maxSamples,
-                       layout: layout, chunkDurations: chunkDurations, chunkOffsets: metadata?["chunk_offsets"] as? [Double])
     }
 
     /// The first `max` ranked lines that resolve to playable audio; with none, text only.

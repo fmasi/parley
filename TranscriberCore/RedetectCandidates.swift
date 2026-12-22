@@ -106,7 +106,8 @@ public enum RedetectCandidates {
         case noLines
         /// A line is flagged, nobody's, or sits in an echo voice.
         case notAPersonsLine
-        /// The lines are every line of the label they are in: keeping them apart would only rename it.
+        /// The lines are every line of a label they touch (with `alsoTaken`): keeping them apart would rename
+        /// that speaker away, not find another.
         case wholeVoice
     }
 
@@ -116,8 +117,10 @@ public enum RedetectCandidates {
     ///   - lines: the lines the voice would take, by their start and end.
     ///   - segments: the transcript's segments as written.
     ///   - echoLabels: the channel's echo voices, by the labels their lines carry.
+    ///   - alsoTaken: lines earlier candidates of the same re-detect would take: together they must leave
+    ///     every label a line, or the user could empty one by keeping both.
     static func make(id: Int, lines: [RedetectCandidate.Span], likeness: Float, in segments: [[String: Any]],
-                     track: String, echoLabels: Set<String>) -> Result<RedetectCandidate, Refused> {
+                     track: String, echoLabels: Set<String>, alsoTaken: Set<Int> = []) -> Result<RedetectCandidate, Refused> {
         guard let found = locate(lines, in: segments, track: track) else { return .failure(.noLines) }
         let notAPerson: Set<String> = [SpeakerAssignment.unattributedLabel(source: track), SpeakerAssignment.unknownSpeaker]
         var perLabel: [String: Double] = [:]
@@ -127,17 +130,33 @@ public enum RedetectCandidates {
             perLabel[label, default: 0] += seconds(of: segments[i])
         }
         guard let into = perLabel.max(by: { ($0.value, $1.key) < ($1.value, $0.key) })?.key else { return .failure(.noLines) }
-        // Lines of the label left behind: without one the voice is the whole label.
-        let taken = Set(found)
-        let left = segments.indices.contains { i in
-            !taken.contains(i) && segments[i]["source"] as? String == track && !TranscriptAssembler.isFlagged(segments[i])
-                && segments[i]["speaker"] as? String == into
-        }
-        guard left else { return .failure(.wholeVoice) }
+        // Every label the lines touch keeps an unflagged line: without one, keeping them apart erases a speaker.
+        guard emptied(by: Set(found).union(alsoTaken), labels: Set(perLabel.keys), in: segments, track: track) == nil
+        else { return .failure(.wholeVoice) }
         let spans = found.sorted { seconds(start: segments[$0]) < seconds(start: segments[$1]) }
             .map { RedetectCandidate.Span(start: segments[$0]["start"] as? Double ?? 0, end: segments[$0]["end"] as? Double ?? 0) }
         return .success(RedetectCandidate(id: id, lines: spans, seconds: perLabel.values.reduce(0, +), foldsInto: into,
                                           likeness: Double(likeness)))
+    }
+
+    /// The first label (by name) of `labels` that has no unflagged line on the channel outside `taken`.
+    static func emptied(by taken: Set<Int>, labels: Set<String>, in segments: [[String: Any]], track: String) -> String? {
+        var left = Set<String>()
+        for i in segments.indices where !taken.contains(i) && segments[i]["source"] as? String == track
+            && !TranscriptAssembler.isFlagged(segments[i]) {
+            if let label = segments[i]["speaker"] as? String, labels.contains(label) { left.insert(label) }
+        }
+        return labels.subtracting(left).sorted().first
+    }
+
+    /// The people labels of a channel: labels of its unflagged lines, not nobody's and not an echo voice.
+    static func peopleLabels(in segments: [[String: Any]], track: String, echoLabels: Set<String>) -> Set<String> {
+        let notAPerson: Set<String> = [SpeakerAssignment.unattributedLabel(source: track), SpeakerAssignment.unknownSpeaker]
+        return Set(segments.compactMap { seg -> String? in
+            guard seg["source"] as? String == track, !TranscriptAssembler.isFlagged(seg),
+                  let label = seg["speaker"] as? String, !notAPerson.contains(label), !echoLabels.contains(label) else { return nil }
+            return label
+        })
     }
 
     /// Each span's one line on the channel; nil when a span matches no line or more than one, or two
@@ -171,6 +190,9 @@ public enum RedetectCandidates {
         case kept(label: String)
         /// The transcript changed since the re-detect: nothing moved, the candidate is gone.
         case stale
+        /// Keeping it would leave this label (a speaker's row: its name after a Save) no line, as another
+        /// voice kept from the same label took the rest: nothing moved, the candidate is gone.
+        case wouldEmpty(label: String)
         /// No such candidate on record (answered already, or a re-detect since).
         case gone
     }
@@ -193,25 +215,33 @@ public enum RedetectCandidates {
     }
 
     /// `json` with candidate `id` of `track` kept as a separate speaker, or taken out when it can no
-    /// longer be (`.stale`). Pure: see the type's documentation for what a keep changes.
-    public static func keeping(_ id: Int, track: String, in json: [String: Any]) -> (json: [String: Any], result: KeepResult) {
+    /// longer be (`.stale`, `.wouldEmpty`). Pure: see the type's documentation for what a keep changes.
+    /// `lines` are the lines the offer showed: ids restart at each re-detect, so a candidate on record
+    /// with other lines is another candidate (`.gone`).
+    public static func keeping(_ id: Int, lines offered: [RedetectCandidate.Span], track: String,
+                               in json: [String: Any]) -> (json: [String: Any], result: KeepResult) {
         var json = json
         var metadata = json["metadata"] as? [String: Any] ?? [:]
         var candidates = read(metadata, track: track)
-        guard let candidate = candidates.first(where: { $0.id == id }) else { return (json, .gone) }
+        guard let candidate = candidates.first(where: { $0.id == id && $0.lines == offered }) else { return (json, .gone) }
         candidates.removeAll { $0.id == id }
         write(candidates, track: track, into: &metadata)
         var segments = json["segments"] as? [[String: Any]] ?? []
         let findings = EchoNotice.Findings(json: json)
         let echoLabels = Set(segments.compactMap { $0["speaker"] as? String }
             .filter { findings.voice(forRow: $0)?.track == track })
-        guard case .success = make(id: id, lines: candidate.lines, likeness: Float(candidate.likeness), in: segments,
-                                   track: track, echoLabels: echoLabels),
-              let lines = locate(candidate.lines, in: segments, track: track)
-        else {
+        let made = make(id: id, lines: candidate.lines, likeness: Float(candidate.likeness), in: segments,
+                        track: track, echoLabels: echoLabels)
+        guard case .success = made, let lines = locate(candidate.lines, in: segments, track: track) else {
             json["metadata"] = metadata
+            if case .failure(.wholeVoice) = made, let found = locate(candidate.lines, in: segments, track: track),
+               let label = emptied(by: Set(found), labels: Set(found.compactMap { segments[$0]["speaker"] as? String }),
+                                   in: segments, track: track) {
+                return (json, .wouldEmpty(label: label))
+            }
             return (json, .stale)
         }
+        let peopleBefore = peopleLabels(in: segments, track: track, echoLabels: echoLabels).count
         let label = newLabel(track: track, json: json)
         let before = SpeakerNameCarryOver.votingLines(in: segments, source: track, excluding: echoLabels)
         for i in lines { segments[i]["speaker"] = label }
@@ -222,8 +252,18 @@ public enum RedetectCandidates {
                 old: before, new: SpeakerNameCarryOver.votingLines(in: segments, source: track, excluding: echoLabels))
             metadata = TranscriptRediarizer.remappingMatchedRemote(in: metadata, overlap: overlap)
         }
+        // The people found change by the people labels the move made (one: every label it touched keeps a
+        // line). Counted as a difference, not recounted: two rows saved under one name are one label but
+        // were found as two.
         let foundKey = TranscriptRediarizer.speakersFoundKey(track)
-        if let found = (metadata[foundKey] as? NSNumber)?.intValue { metadata[foundKey] = found + 1 }
+        let added = peopleLabels(in: segments, track: track, echoLabels: echoLabels).count - peopleBefore
+        if let found = (metadata[foundKey] as? NSNumber)?.intValue {
+            let now = found + added
+            metadata[foundKey] = now
+            // A Keep says who was there: the people stated are never fewer than the people kept.
+            let statedKey = "speaker_count_\(track)"
+            if let stated = (metadata[statedKey] as? NSNumber)?.intValue, now > stated { metadata[statedKey] = now }
+        }
         // The channel's prints were made under labels whose lines just changed (#68): stale until made again.
         if SpeakerRecognitionRecord.reference(in: metadata) != nil {
             SpeakerRecognitionRecord.setStale(true, track: track, in: &metadata)
@@ -232,26 +272,28 @@ public enum RedetectCandidates {
         return (json, .kept(label: label))
     }
 
-    /// `json` with candidate `id` of `track` left merged: taken off the record, nothing else touched.
-    public static func declining(_ id: Int, track: String, in json: [String: Any]) -> [String: Any] {
+    /// `json` with candidate `id` of `track` (the one with these lines) left merged: taken off the record,
+    /// nothing else touched.
+    public static func declining(_ id: Int, lines: [RedetectCandidate.Span], track: String, in json: [String: Any]) -> [String: Any] {
         var json = json
         var metadata = json["metadata"] as? [String: Any] ?? [:]
-        write(read(metadata, track: track).filter { $0.id != id }, track: track, into: &metadata)
+        write(read(metadata, track: track).filter { !($0.id == id && $0.lines == lines) }, track: track, into: &metadata)
         json["metadata"] = metadata
         return json
     }
 
     /// Keep a candidate as a separate speaker in the transcript on disk, under its write lock.
     /// Synchronous file I/O: call it off the main actor.
-    public static func keep(_ id: Int, track: String, transcript url: URL) throws -> KeepResult {
+    public static func keep(_ id: Int, lines: [RedetectCandidate.Span], track: String, transcript url: URL) throws -> KeepResult {
         try TranscriptWrites.exclusive(url) {
             let json = try readJSON(url)
-            let (out, result) = keeping(id, track: track, in: json)
+            let (out, result) = keeping(id, lines: lines, track: track, in: json)
             if result != .gone { try writeJSON(out, to: url) }
             let word: String
             switch result {
             case .kept: word = "kept"
             case .stale: word = "stale, dropped"
+            case .wouldEmpty: word = "would empty a speaker, dropped"
             case .gone: word = "not on record"
             }
             Logger.transcription.info("Re-detect candidate on \(track, privacy: .public): \(word, privacy: .public)")
@@ -260,11 +302,12 @@ public enum RedetectCandidates {
     }
 
     /// Leave a candidate merged in the transcript on disk, under its write lock. Synchronous file I/O.
-    public static func decline(_ id: Int, track: String, transcript url: URL) throws {
+    public static func decline(_ id: Int, lines: [RedetectCandidate.Span], track: String, transcript url: URL) throws {
         try TranscriptWrites.exclusive(url) {
             let json = try readJSON(url)
-            guard read(json["metadata"] as? [String: Any] ?? [:], track: track).contains(where: { $0.id == id }) else { return }
-            try writeJSON(declining(id, track: track, in: json), to: url)
+            guard read(json["metadata"] as? [String: Any] ?? [:], track: track)
+                .contains(where: { $0.id == id && $0.lines == lines }) else { return }
+            try writeJSON(declining(id, lines: lines, track: track, in: json), to: url)
         }
     }
 
@@ -297,17 +340,22 @@ public enum RedetectCandidates {
     public static func offers(json: [String: Any], maxSamples: Int = 3) -> [String: [Offer]] {
         let metadata = json["metadata"] as? [String: Any] ?? [:]
         let segments = json["segments"] as? [[String: Any]] ?? []
-        var out: [String: [Offer]] = [:]
+        var found: [(track: String, candidate: RedetectCandidate, mostlyIn: String, lines: Set<Int>)] = []
         for track in ["local", "remote"] {
             for candidate in read(metadata, track: track) {
                 guard let lines = locate(candidate.lines, in: segments, track: track) else { continue }
                 var perLabel: [String: Double] = [:]
                 for i in lines { if let label = segments[i]["speaker"] as? String { perLabel[label, default: 0] += seconds(of: segments[i]) } }
                 guard let mostly = perLabel.max(by: { ($0.value, $1.key) < ($1.value, $0.key) })?.key else { continue }
-                out[track, default: []].append(Offer(
-                    track: track, candidate: candidate, mostlyIn: mostly,
-                    samples: TranscriptRenamer.samples(ofLines: Set(lines), json: json, maxSamples: maxSamples)))
+                found.append((track, candidate, mostly, Set(lines)))
             }
+        }
+        // The transcript's audio layout is worked out once for every candidate, not once each.
+        let samples = TranscriptRenamer.samples(ofGroups: found.map(\.lines), json: json, maxSamples: maxSamples)
+        var out: [String: [Offer]] = [:]
+        for (entry, samples) in zip(found, samples) {
+            out[entry.track, default: []].append(Offer(track: entry.track, candidate: entry.candidate,
+                                                       mostlyIn: entry.mostlyIn, samples: samples))
         }
         return out
     }
@@ -327,5 +375,10 @@ public enum RedetectCandidates {
     public static let declineTitle = "Leave merged"
 
     /// Said when a Keep found the transcript changed since the re-detect.
+    /// A Keep refused because another voice kept from the same speaker took the rest of their lines.
+    public static func wouldEmptyNotice(name: String) -> String {
+        "Keeping that voice apart would leave no lines for \(name), so it was not split. Re-detect the channel to look again."
+    }
+
     public static let staleNotice = "This transcript changed since the re-detect, so that voice was not split. Re-detect the channel to look again."
 }

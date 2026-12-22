@@ -275,7 +275,7 @@ struct RedetectCandidatesTests {
     @Test("keep: the lines go to the next free label, the rest untouched, one more found, the candidate answered")
     func keep() throws {
         let other = candidate(2, [0], into: "Remote Speaker 1")
-        let (out, result) = RedetectCandidates.keeping(1, track: "remote", in: json(candidates: [candidate(), other]))
+        let (out, result) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: json(candidates: [candidate(), other]))
         #expect(result == .kept(label: "Remote Speaker 3"))
         let segs = try #require(out["segments"] as? [[String: Any]])
         #expect(segs.map { $0["speaker"] as? String } == ["Remote Speaker 1", "Remote Speaker 1", "Remote Speaker 3",
@@ -304,7 +304,7 @@ struct RedetectCandidatesTests {
             return s
         }
         let (out, result) = RedetectCandidates.keeping(
-            1, track: "remote", in: json(candidates: [candidate()], segments: renamed,
+            1, lines: spans([2, 3]), track: "remote", in: json(candidates: [candidate()], segments: renamed,
                                          metadata: ["speaker_names": ["Remote Speaker 1": "Ana"]]))
         #expect(result == .kept(label: "Remote Speaker 3"))
         let segs = try #require(out["segments"] as? [[String: Any]])
@@ -315,12 +315,12 @@ struct RedetectCandidatesTests {
     @Test("keep marks the channel's voice prints stale when the recording has any; none, no record made")
     func keepMarksPrintsStale() throws {
         let ref = UUID().uuidString
-        let (with, _) = RedetectCandidates.keeping(1, track: "remote", in: json(
+        let (with, _) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: json(
             candidates: [candidate()], metadata: ["speaker_recognition": ["ref": ref]]))
         let record = try #require((with["metadata"] as? [String: Any])?["speaker_recognition"] as? [String: Any])
         #expect(record["stale_tracks"] as? [String] == ["remote"])
         #expect(record["ref"] as? String == ref)
-        let (without, _) = RedetectCandidates.keeping(1, track: "remote", in: json(candidates: [candidate()]))
+        let (without, _) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: json(candidates: [candidate()]))
         #expect((without["metadata"] as? [String: Any])?["speaker_recognition"] == nil)
     }
 
@@ -330,16 +330,16 @@ struct RedetectCandidatesTests {
         // RS2 keeps all its speech and its key.
         let echo: [[String: Any]] = [["track": "local", "label": "Local Speaker 2", "verdict": "echo",
                                       "matched_remote": ["Remote Speaker 1": 12.0, "Remote Speaker 2": 4.0]]]
-        let (out, _) = RedetectCandidates.keeping(1, track: "remote", in: json(
+        let (out, _) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: json(
             candidates: [candidate()], metadata: ["echo_clusters": echo, "echo_matched_remote_current": true]))
         let entry = try #require(((out["metadata"] as? [String: Any])?["echo_clusters"] as? [[String: Any]])?.first)
         #expect(entry["matched_remote"] as? [String: Double] == ["Remote Speaker 2": 4.0])
         // A keep that takes a quarter: RS1 keeps 3 of 4 lines, more than half and nobody else a quarter.
-        let (small, _) = RedetectCandidates.keeping(1, track: "remote", in: json(
+        let (small, _) = RedetectCandidates.keeping(1, lines: spans([3]), track: "remote", in: json(
             candidates: [candidate(1, [3])], metadata: ["echo_clusters": echo, "echo_matched_remote_current": true]))
         let kept = try #require(((small["metadata"] as? [String: Any])?["echo_clusters"] as? [[String: Any]])?.first)
         #expect(kept["matched_remote"] as? [String: Double] == ["Remote Speaker 2": 4.0])
-        let (tiny, _) = RedetectCandidates.keeping(1, track: "remote", in: json(
+        let (tiny, _) = RedetectCandidates.keeping(1, lines: spans([3]), track: "remote", in: json(
             candidates: [candidate(1, [3])],
             segments: (0..<8).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
                 + [line(80, 90, "Remote Speaker 2")],
@@ -356,7 +356,7 @@ struct RedetectCandidatesTests {
         flagged[3]["echo"] = true
         for s in [moved, flagged] {
             let input = json(candidates: [candidate()], segments: s)
-            let (out, result) = RedetectCandidates.keeping(1, track: "remote", in: input)
+            let (out, result) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: input)
             #expect(result == .stale)
             #expect((out["segments"] as? [[String: Any]])?.map { $0["speaker"] as? String } == s.map { $0["speaker"] as? String })
             let metadata = try #require(out["metadata"] as? [String: Any])
@@ -371,15 +371,15 @@ struct RedetectCandidatesTests {
         var metadata: [String: Any] = ["echo_clusters": [["track": "local", "label": "Local Speaker 2", "verdict": "echo"]]]
         RedetectCandidates.write([RedetectCandidate(id: 1, lines: spans([1, 2]), seconds: 20, foldsInto: "Local Speaker 1", likeness: 0.5)],
                                  track: "local", into: &metadata)
-        let (_, result) = RedetectCandidates.keeping(1, track: "local", in: ["segments": mic, "metadata": metadata])
+        let (_, result) = RedetectCandidates.keeping(1, lines: spans([1, 2]), track: "local", in: ["segments": mic, "metadata": metadata])
         #expect(result == .stale)
     }
 
     @Test("a candidate not on record is gone; leave merged takes only that one out")
     func goneAndDecline() throws {
         let input = json(candidates: [candidate(1), candidate(2, [0])])
-        #expect(RedetectCandidates.keeping(9, track: "remote", in: input).result == .gone)
-        let out = RedetectCandidates.declining(1, track: "remote", in: input)
+        #expect(RedetectCandidates.keeping(9, lines: spans([2, 3]), track: "remote", in: input).result == .gone)
+        let out = RedetectCandidates.declining(1, lines: spans([2, 3]), track: "remote", in: input)
         let metadata = try #require(out["metadata"] as? [String: Any])
         #expect(RedetectCandidates.read(metadata, track: "remote").map(\.id) == [2])
         #expect((out["segments"] as? [[String: Any]])?.count == 6)
@@ -407,20 +407,148 @@ struct RedetectCandidatesTests {
         #expect(RedetectCandidates.declineTitle == "Leave merged")
     }
 
-    @Test("keep and leave merged on disk go through the transcript's lock and write once")
+    @Test("keep and leave merged on disk go through the transcript's lock and write once; nothing on record, no write")
     func onDisk() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("candidates-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("t.json")
         try JSONSerialization.data(withJSONObject: json(candidates: [candidate(), candidate(2, [0])])).write(to: url)
-        #expect(try RedetectCandidates.keep(1, track: "remote", transcript: url) == .kept(label: "Remote Speaker 3"))
-        try RedetectCandidates.decline(2, track: "remote", transcript: url)
+        // Every `TranscriptWrites.exclusive` on this file is told after its lock is released.
+        let seen = LockedBox(0)
+        let token = TranscriptWrites.addObserver { written in if written == url { seen.with { $0 += 1 } } }
+        defer { TranscriptWrites.removeObserver(token) }
+        func modified() throws -> Date? { try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date }
+        #expect(try RedetectCandidates.keep(1, lines: spans([2, 3]), track: "remote", transcript: url) == .kept(label: "Remote Speaker 3"))
+        #expect(seen.value == 1)
+        try RedetectCandidates.decline(2, lines: spans([0]), track: "remote", transcript: url)
+        #expect(seen.value == 2)
         let written = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let metadata = try #require(written["metadata"] as? [String: Any])
         #expect(metadata["redetect_candidates_remote"] == nil)
         #expect(metadata["speakers_found_remote"] as? Int == 3)
-        #expect(try RedetectCandidates.keep(1, track: "remote", transcript: url) == .gone)
+        // Gone: asked under the lock, nothing written.
+        let before = try modified()
+        let bytes = try Data(contentsOf: url)
+        #expect(try RedetectCandidates.keep(1, lines: spans([2, 3]), track: "remote", transcript: url) == .gone)
+        try RedetectCandidates.decline(2, lines: spans([0]), track: "remote", transcript: url)
+        #expect(seen.value == 4)
+        #expect(try Data(contentsOf: url) == bytes && (try modified()) == before)
+    }
+
+    // MARK: Review fixes
+
+    @Test("lines taking part of one speaker and all of another are not another voice: keeping them would erase a speaker")
+    func takingAllOfAnotherLabelIsNotOffered() throws {
+        // RS1 30 s (lines 0-2), RS2 20 s... lines 1-5 take two of RS1's and every line of RS2's.
+        let segs = (0..<3).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
+            + (3..<6).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 2") }
+        let big = RedetectCandidate(id: 1, lines: spans([1, 2, 3, 4, 5]), seconds: 50, foldsInto: "Remote Speaker 2", likeness: 0.6)
+        #expect(RedetectCandidates.make(id: 1, lines: big.lines, likeness: 0.6, in: segs, track: "remote", echoLabels: [])
+                == .failure(.wholeVoice))
+        // On record anyway (an older build's): the keep refuses, names who would be left with nothing, moves nothing.
+        let (out, result) = RedetectCandidates.keeping(1, lines: big.lines, track: "remote", in: json(candidates: [big], segments: segs))
+        #expect(result == .wouldEmpty(label: "Remote Speaker 2"))
+        #expect((out["segments"] as? [[String: Any]])?.map { $0["speaker"] as? String } == segs.map { $0["speaker"] as? String })
+        #expect((out["metadata"] as? [String: Any])?["speakers_found_remote"] as? Int == 2)
+        #expect((out["metadata"] as? [String: Any])?["redetect_candidates_remote"] == nil)
+    }
+
+    @Test("two voices from one speaker that together take all of it: the second is not offered, and its keep says why")
+    func twoThatTogetherEmptyALabel() throws {
+        // RS1 holds lines 0-3. One candidate takes 0-1, another 2-3: each alone leaves lines, both leave none.
+        #expect(RedetectCandidates.make(id: 2, lines: spans([2, 3]), likeness: 0.6, in: segments, track: "remote",
+                                        echoLabels: [], alsoTaken: [0, 1]) == .failure(.wholeVoice))
+        #expect((try? RedetectCandidates.make(id: 2, lines: spans([2, 3]), likeness: 0.6, in: segments, track: "remote",
+                                              echoLabels: [], alsoTaken: [0]).get()) != nil)
+        let first = candidate(1, [0, 1]), second = candidate(2, [2, 3])
+        let (afterFirst, kept) = RedetectCandidates.keeping(1, lines: first.lines, track: "remote",
+                                                            in: json(candidates: [first, second]))
+        #expect(kept == .kept(label: "Remote Speaker 3"))
+        let (_, refused) = RedetectCandidates.keeping(2, lines: second.lines, track: "remote", in: afterFirst)
+        #expect(refused == .wouldEmpty(label: "Remote Speaker 1"))
+        #expect(RedetectCandidates.wouldEmptyNotice(name: "Ana").contains("no lines for Ana"))
+    }
+
+    @Test("a candidate on record with other lines under the same number is another one: gone, nothing moves")
+    func idsRestartSoLinesMustMatch() throws {
+        // The dialog offered #1 = lines 2-3; a re-detect since wrote another #1 = line 0.
+        let input = json(candidates: [candidate(1, [0])])
+        let (out, result) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: input)
+        #expect(result == .gone)
+        #expect(RedetectCandidates.read(out["metadata"] as? [String: Any] ?? [:], track: "remote").map(\.lines) == [spans([0])])
+        let declined = RedetectCandidates.declining(1, lines: spans([2, 3]), track: "remote", in: input)
+        #expect(RedetectCandidates.read(declined["metadata"] as? [String: Any] ?? [:], track: "remote").count == 1)
+    }
+
+    @Test("a keep past the people stated raises the stated count: the user's keep says who was there")
+    func keepPastTheStatedCount() throws {
+        let (out, _) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: json(
+            candidates: [candidate()], metadata: ["speaker_count_remote": 2, "speakers_found_remote": 2]))
+        let metadata = try #require(out["metadata"] as? [String: Any])
+        #expect(metadata["speakers_found_remote"] as? Int == 3)
+        #expect(metadata["speaker_count_remote"] as? Int == 3)
+        let outcome = TranscriptRediarizer.Outcome(speakerCount: 2, segmentsRelabeled: 0, echoClusters: 0, echoFlagged: 0)
+        var stated = outcome
+        stated.statedCount = 2
+        #expect(stated.keepingOneMoreVoice().statedCount == 3)
+        stated.statedCount = 4
+        #expect(stated.keepingOneMoreVoice().statedCount == 4)
+    }
+
+    @Test("found counts the people the move made, not one more: two rows saved under one name stay as found")
+    func foundCountsThePeopleMade() throws {
+        // Saved: RS1 and RS2 both named Ana: one label on the lines, two people found.
+        var named = segments
+        for i in 0..<6 { named[i]["speaker"] = "Ana" }
+        let (out, result) = RedetectCandidates.keeping(1, lines: spans([2, 3]), track: "remote", in: json(
+            candidates: [candidate(1, [2, 3], into: "Ana")], segments: named,
+            metadata: ["speaker_names": ["Remote Speaker 1": "Ana", "Remote Speaker 2": "Ana"]]))
+        #expect(result == .kept(label: "Remote Speaker 3"))
+        #expect((out["metadata"] as? [String: Any])?["speakers_found_remote"] as? Int == 3)
+    }
+
+    @Test("keep after a Save: names on the lines, the new label free of them, matched_remote follows the speech")
+    func keepAfterASave() throws {
+        // Saved: RS1 = Ana (lines 0-3), RS2 = Ben (lines 4-5); the echo record still keys the pipeline labels.
+        var named = segments
+        for i in 0..<4 { named[i]["speaker"] = "Ana" }
+        for i in 4..<6 { named[i]["speaker"] = "Ben" }
+        let echo: [[String: Any]] = [["track": "local", "label": "Local Speaker 2", "verdict": "echo",
+                                      "matched_remote": ["Remote Speaker 1": 12.0, "Remote Speaker 2": 4.0]]]
+        let (out, result) = RedetectCandidates.keeping(1, lines: spans([3]), track: "remote", in: json(
+            candidates: [candidate(1, [3], into: "Ana")], segments: named,
+            metadata: ["speaker_names": ["Remote Speaker 1": "Ana", "Remote Speaker 2": "Ben"],
+                       "echo_clusters": echo, "echo_matched_remote_current": true]))
+        #expect(result == .kept(label: "Remote Speaker 3"))
+        let segs = try #require(out["segments"] as? [[String: Any]])
+        #expect(segs.map { $0["speaker"] as? String } == ["Ana", "Ana", "Ana", "Remote Speaker 3", "Ben", "Ben"])
+        let metadata = try #require(out["metadata"] as? [String: Any])
+        #expect(metadata["speaker_names"] as? [String: String] == ["Remote Speaker 1": "Ana", "Remote Speaker 2": "Ben"])
+        // As a re-detect does (#270): each quote follows its speaker's lines, under the label they carry now (the
+        // name). Ben keeps all of his; the new voice took a quarter of Ana's, so hers has no clear successor.
+        let entry = try #require((metadata["echo_clusters"] as? [[String: Any]])?.first)
+        #expect(entry["matched_remote"] as? [String: Double] == ["Ben": 4.0])
+        // Ana keeping more than three quarters: her quote follows her name.
+        var longer = named
+        longer.insert(contentsOf: (6..<10).map { line(Double($0) * 10, Double($0) * 10 + 10, "Ana") }, at: 4)
+        let (more, _) = RedetectCandidates.keeping(1, lines: spans([3]), track: "remote", in: json(
+            candidates: [candidate(1, [3], into: "Ana")], segments: longer,
+            metadata: ["speaker_names": ["Remote Speaker 1": "Ana", "Remote Speaker 2": "Ben"],
+                       "echo_clusters": echo, "echo_matched_remote_current": true]))
+        let follows = try #require(((more["metadata"] as? [String: Any])?["echo_clusters"] as? [[String: Any]])?.first)
+        #expect(follows["matched_remote"] as? [String: Double] == ["Ana": 12.0, "Ben": 4.0])
+        #expect(metadata["speakers_found_remote"] as? Int == 3)
+    }
+
+    @Test("offers work the audio layout out once for every candidate: each its own samples")
+    func offersSampleEachGroup() throws {
+        let groups = TranscriptRenamer.samples(ofGroups: [[2, 3], [0], []], json: json(candidates: []), maxSamples: 3)
+        #expect(groups.count == 3)
+        #expect(Set(groups[0].map(\.text)) == ["w20 words here", "w30 words here"])
+        #expect(groups[1].map(\.text) == ["w0 words here"])
+        #expect(groups[2].isEmpty)
+        #expect(TranscriptRenamer.samples(ofGroups: [], json: json(candidates: []), maxSamples: 3).isEmpty)
     }
 }
 
@@ -453,6 +581,11 @@ struct RedetectCandidatesFlowTests {
         let transcript = dir.appendingPathComponent("t.json")
         try JSONSerialization.data(withJSONObject: ["metadata": metadata, "segments": segments]).write(to: transcript)
         return (transcript, { try? FileManager.default.removeItem(at: dir) })
+    }
+
+    /// The lines candidate `id` of the remote channel has on record, as the dialog's offer carries them.
+    private func lines(_ t: URL, _ id: Int) throws -> [RedetectCandidate.Span] {
+        try #require(RedetectCandidates.read(try read(t).metadata, track: "remote").first { $0.id == id }).lines
     }
 
     private func read(_ t: URL) throws -> (segments: [[String: Any]], metadata: [String: Any]) {
@@ -510,8 +643,8 @@ struct RedetectCandidatesFlowTests {
         let (t, cleanup) = try makeRecording(segments: Self.remote.map { TranscriptRediarizerEchoGuardTests.segment($0, "Remote Speaker 1", "remote") })
         defer { cleanup() }
         _ = try await redetect(t, at: 4, with: Self.theCall)
-        #expect(try RedetectCandidates.keep(1, track: "remote", transcript: t) == .kept(label: "Remote Speaker 3"))
-        #expect(try RedetectCandidates.keep(2, track: "remote", transcript: t) == .kept(label: "Remote Speaker 4"))
+        #expect(try RedetectCandidates.keep(1, lines: lines(t, 1), track: "remote", transcript: t) == .kept(label: "Remote Speaker 3"))
+        #expect(try RedetectCandidates.keep(2, lines: lines(t, 2), track: "remote", transcript: t) == .kept(label: "Remote Speaker 4"))
         let (segments, metadata) = try read(t)
         let remote = labels(segments, "remote")
         #expect(Set(remote).count == 4)
@@ -563,7 +696,7 @@ struct RedetectCandidatesFlowTests {
         _ = try await redetect(t, "local", at: 2, with: Fake(upTo: [3: wider], exactly: [3: regrouped]))
         let candidate = try #require(RedetectCandidates.read(try read(t).metadata, track: "local").first)
         #expect(candidate.lines.map(\.start) == ben.map(\.start))
-        #expect(try RedetectCandidates.keep(candidate.id, track: "local", transcript: t) == .kept(label: "Local Speaker 3"))
+        #expect(try RedetectCandidates.keep(candidate.id, lines: candidate.lines, track: "local", transcript: t) == .kept(label: "Local Speaker 3"))
         let after = try read(t).segments
         let farLines = after.filter { s in s["source"] as? String == "local" && voices.far.contains { $0.start == s["start"] as? Double } }
         #expect(!farLines.contains { $0["speaker"] as? String == "Local Speaker 3" })

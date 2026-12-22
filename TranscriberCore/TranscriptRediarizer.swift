@@ -265,7 +265,8 @@ public enum TranscriptRediarizer {
         public func keepingOneMoreVoice() -> Outcome {
             var out = Outcome(speakerCount: speakerCount + 1, segmentsRelabeled: segmentsRelabeled, echoClusters: echoClusters,
                               echoFlagged: echoFlagged, labelOverlap: labelOverlap)
-            out.statedCount = statedCount
+            // A Keep says who was there: never more people found than stated (`RedetectCandidates.keeping`).
+            out.statedCount = statedCount.map { max($0, speakerCount + 1) }
             out.printsMade = printsMade
             out.echoCancelFallbacks = echoCancelFallbacks
             return out
@@ -1140,6 +1141,8 @@ public enum TranscriptRediarizer {
         labeling: Labeling, in segments: [[String: Any]], source: String, echoLabels: Set<String>
     ) -> [RedetectCandidate] {
         var offered: [RedetectCandidate] = []
+        // The lines the candidates already offered would take: two kept together must not empty a speaker.
+        var taken = Set<Int>()
         for refusal in regrouping.verdict.candidates {
             let apart = SpeakerCountRescue.restoring(refusal, in: regrouping.verdict.held, from: regrouping.result)
             let labeled = labeling(pool, apart).labeled
@@ -1148,8 +1151,10 @@ public enum TranscriptRediarizer {
             let lines = pool.indices.filter { labeled[$0].speaker == label }
                 .map { RedetectCandidate.Span(start: pool[$0].start, end: pool[$0].end) }
             switch RedetectCandidates.make(id: offered.count + 1, lines: lines, likeness: refusal.cosine, in: segments,
-                                           track: source, echoLabels: echoLabels) {
-            case .success(let candidate): offered.append(candidate)
+                                           track: source, echoLabels: echoLabels, alsoTaken: taken) {
+            case .success(let candidate):
+                offered.append(candidate)
+                taken.formUnion(RedetectCandidates.locate(candidate.lines, in: segments, track: source) ?? [])
             case .failure(let why):
                 Logger.transcription.info("Re-diarize: a voice refused for likeness is not offered (\(why.rawValue, privacy: .public))")
             }

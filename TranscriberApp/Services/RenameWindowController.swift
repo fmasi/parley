@@ -41,6 +41,8 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// Names in the panel's fields a close would lose (#359), those on a channel a re-detect rewrote. Closing the
     /// window asks first. Reported by the dialog.
     private var unsavedNames: [String] = []
+    /// An answer to a refused voice is being written (#407 follow-up): the close button waits for it.
+    private var answeringCandidate = false
 
     /// The app's rename panels, one at a time (L review 90): a recovery pass that salvages several recordings
     /// presents each transcript in turn, and a rename asked for from the menu waits for the one on screen —
@@ -199,6 +201,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
         self.onDismissCallback = onDismiss
         self.presentedPath = jsonPath
         self.unsavedNames = []
+        self.answeringCandidate = false
 
         let closePanel = { [weak self] in
             Logger.state.debug("Panel closed: RenameSpeakers")
@@ -251,7 +254,8 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 }
                 closePanel()
             },
-            onUnsavedNamesChange: { [weak self] names in self?.unsavedNames = names }
+            onUnsavedNamesChange: { [weak self] names in self?.unsavedNames = names },
+            onAnsweringChange: { [weak self] answering in self?.answeringCandidate = answering }
         )
 
         let hostingView = NSHostingView(rootView: dialog)
@@ -349,7 +353,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// The window's close button: kept names not yet saved are asked about first (#359). Save and
     /// Cancel close the panel with `close()`, which does not come through here.
     nonisolated func windowShouldClose(_ sender: NSWindow) -> Bool {
-        MainActor.assumeIsolated { RenameDialog.confirmDiscard(names: unsavedNames) }
+        MainActor.assumeIsolated { !answeringCandidate && RenameDialog.confirmDiscard(names: unsavedNames) }
     }
 
     nonisolated func windowWillClose(_ notification: Notification) {

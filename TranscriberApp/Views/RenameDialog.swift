@@ -113,6 +113,8 @@ struct RenameDialog: View {
     /// The names a close would lose, each time they change (#359): the window asks before a close
     /// throws them away.
     let onUnsavedNamesChange: ([String]) -> Void
+    /// An answer to a refused voice is being written: the window's close button waits for it.
+    let onAnsweringChange: (Bool) -> Void
     /// Why Re-detect can't run now (`RedetectAvailability`): nil when it can. Read in `body`, so a recording starting
     /// while the dialog is open disables the button and stops a Re-detect already running.
     let redetectBlockedReason: @MainActor () -> String?
@@ -129,7 +131,8 @@ struct RenameDialog: View {
         redetectBlockedReason: @escaping @MainActor () -> String? = { nil },
         onSave: @escaping @MainActor ([String: String], String?, URL) async -> RenameSaveOutcome,
         onCancel: @escaping (_ transcriptRewritten: Bool) -> Void = { _ in },
-        onUnsavedNamesChange: @escaping ([String]) -> Void = { _ in }
+        onUnsavedNamesChange: @escaping ([String]) -> Void = { _ in },
+        onAnsweringChange: @escaping (Bool) -> Void = { _ in }
     ) {
         self._jsonPath = State(initialValue: jsonPath)
         self.allowsSessionRename = allowsSessionRename
@@ -143,6 +146,7 @@ struct RenameDialog: View {
         self.onSave = onSave
         self.onCancel = onCancel
         self.onUnsavedNamesChange = onUnsavedNamesChange
+        self.onAnsweringChange = onAnsweringChange
         self.redetectBlockedReason = redetectBlockedReason
     }
 
@@ -668,15 +672,15 @@ struct RenameDialog: View {
         stopPlayback()
         rediarizeError = nil
         answeringCandidate = offer.id
-        let path = jsonPath, channel = offer.track, id = offer.candidate.id
+        let path = jsonPath, channel = offer.track, id = offer.candidate.id, lines = offer.candidate.lines
         Task {
             let written: Result<RedetectCandidates.KeepResult?, Error> = await Task.detached(priority: .userInitiated) {
                 do {
                     guard keep else {
-                        try RedetectCandidates.decline(id, track: channel, transcript: path)
+                        try RedetectCandidates.decline(id, lines: lines, track: channel, transcript: path)
                         return .success(nil)
                     }
-                    return .success(try RedetectCandidates.keep(id, track: channel, transcript: path))
+                    return .success(try RedetectCandidates.keep(id, lines: lines, track: channel, transcript: path))
                 } catch {
                     return .failure(error)
                 }
@@ -693,6 +697,9 @@ struct RenameDialog: View {
                 return
             case .success(.some(let result)):
                 if result == .stale { rediarizeError = RedetectCandidates.staleNotice }
+                if case .wouldEmpty(let label) = result {
+                    rediarizeError = RedetectCandidates.wouldEmptyNotice(name: shownName(of: label))
+                }
                 if case .kept = result {
                     // The transcript's lines changed: a Cancel brings its text files along.
                     transcriptRewritten = true
@@ -804,7 +811,9 @@ struct RenameDialog: View {
                 }
                     .keyboardShortcut(.cancelAction)
                     // Not while a Save renames the session's files (#357): the panel closes when it is done.
-                    .disabled(saving)
+                    // Not while an answer to a refused voice is written (#407 follow-up): its reload would land
+                    // on a dismissed dialog, and a Cancel would rewrite the text files under it.
+                    .disabled(saving || answeringCandidate != nil)
                 Button("Save") {
                     var mapping: [String: String] = [:]
                     for speaker in speakers {
@@ -841,6 +850,9 @@ struct RenameDialog: View {
         .padding(20)
         .frame(width: 400)
         .modifier(GlassBackgroundModifier(cornerRadius: 12))
+        .onChange(of: answeringCandidate) { _, answering in
+            onAnsweringChange(answering != nil)
+        }
         .onChange(of: unsavedNames) { _, names in
             onUnsavedNamesChange(names)
         }
