@@ -651,14 +651,17 @@ public enum TranscriptRediarizer {
         // that analysis: without it the regrouping would be a whole second pass, and the shortfall is
         // said instead (`speakers_found_<track>`, `Outcome.statedCount`).
         let clusteringPeople = SpeakerCountRescue.people(in: raw, keeping: echo?.clusterIDs ?? [])
+        // The regrouping and its verdict, when one ran: the voices it refused for likeness alone are
+        // offered to the user once the channel is written (`RedetectCandidates`).
+        var regrouping: (result: DiarizationResult, verdict: SpeakerCountRescue.Verdict)?
         if clusteringPeople < speakerCount, let reuse, let analysis,
-           let regrouping = reuse.provider as? any ExactCountClustering {
+           let regrouper = reuse.provider as? any ExactCountClustering {
             // The echo voices the clustering kept apart are nobody: room for them on top of the people.
             let voices = speakerCount + (echo?.clusterIDs.count ?? 0)
             do {
                 try Task.checkCancellation()
                 onProgress?(Progress(phase: .regroupingSpeakers))
-                let regrouped = try await regrouping.cluster(analysis, exactly: voices)
+                let regrouped = try await regrouper.cluster(analysis, exactly: voices)
                 try Task.checkCancellation()
                 // The echo judged on the regrouping's own clusters, then again on what holds of them;
                 // the people counted from that second judgement (`SpeakerCountRescue.judge`).
@@ -671,6 +674,7 @@ public enum TranscriptRediarizer {
                 let clusteringEcho = Self.judgement(echo)
                 let verdict = SpeakerCountRescue.judge(regrouped, clusteringPeople: clusteringPeople,
                                                        clusteringEcho: clusteringEcho) { Self.judgement(check($0)) }
+                regrouping = (regrouped, verdict)
                 if verdict.adopted {
                     Logger.transcription.info(
                         "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouped at exactly \(voices, privacy: .public) voices, \(verdict.people, privacy: .public) hold as people (\(verdict.held.mergedBack, privacy: .public) merged back)")
@@ -787,6 +791,14 @@ public enum TranscriptRediarizer {
         let overlap = SpeakerNameCarryOver.Overlap(
             old: SpeakerNameCarryOver.votingLines(in: rawSegments, source: source),
             new: SpeakerNameCarryOver.votingLines(in: segments, source: source, excluding: echoClusters))
+        // The voices the regrouping refused for likeness alone, each as the lines it would take on the
+        // channel just written: offered to the user, never adopted (`RedetectCandidates`). Replaces what an
+        // earlier re-detect of the channel offered.
+        let offered = regrouping.map { regrouping in
+            Self.candidates(of: regrouping, pool: candidates.filter { !$0.wasEcho }.map(\.segment), labeling: rawLabeling,
+                            in: segments, source: source, echoLabels: echoClusters)
+        } ?? []
+        RedetectCandidates.write(offered, track: source, into: &metadata)
         // The remote speakers the echo record quotes were renumbered (#270). Read the names it
         // resolves through before they are cleared below.
         if source == "remote" { metadata = remappingMatchedRemote(in: metadata, overlap: overlap) }
@@ -1104,6 +1116,37 @@ public enum TranscriptRediarizer {
         let judgement: SpeakerCountRescue.EchoJudgement
 
         func isInEchoCluster(_ candidate: Int) -> Bool { echoLabels.contains(rawLabels[candidate]) }
+    }
+
+    /// The candidates a regrouping's refused voices make on the channel as written (#407 follow-up).
+    ///
+    /// Each refused voice is kept apart in the regrouping (`SpeakerCountRescue.restoring`) and the channel's
+    /// unflagged lines labelled against that: the lines that land in the voice are the lines it would take.
+    /// What `RedetectCandidates.make` refuses is not offered: a line flagged, nobody's or in an echo voice,
+    /// or every line of the label it sits in. nil labels (labelling not one line in, one out) offer nothing.
+    private static func candidates(
+        of regrouping: (result: DiarizationResult, verdict: SpeakerCountRescue.Verdict), pool: [TranscriptSegment],
+        labeling: Labeling, in segments: [[String: Any]], source: String, echoLabels: Set<String>
+    ) -> [RedetectCandidate] {
+        var offered: [RedetectCandidate] = []
+        for refusal in regrouping.verdict.candidates {
+            let apart = SpeakerCountRescue.restoring(refusal, in: regrouping.verdict.held, from: regrouping.result)
+            let labeled = labeling(pool, apart).labeled
+            guard labeled.count == pool.count,
+                  let label = SpeakerAssignment.buildSpeakerMap(from: apart.segments)[refusal.voice] else { continue }
+            let lines = pool.indices.filter { labeled[$0].speaker == label }
+                .map { RedetectCandidate.Span(start: pool[$0].start, end: pool[$0].end) }
+            switch RedetectCandidates.make(id: offered.count + 1, lines: lines, likeness: refusal.cosine, in: segments,
+                                           track: source, echoLabels: echoLabels) {
+            case .success(let candidate): offered.append(candidate)
+            case .failure(let why):
+                Logger.transcription.info("Re-diarize: a voice refused for likeness is not offered (\(String(describing: why), privacy: .public))")
+            }
+        }
+        if !offered.isEmpty {
+            Logger.transcription.info("Re-diarize: \(offered.count, privacy: .public) voice(s) refused for likeness offered to keep apart")
+        }
+        return offered
     }
 
     /// What an echo check says, as `SpeakerCountRescue` reads it. No check: none.

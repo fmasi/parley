@@ -61,6 +61,30 @@ public enum SpeakerCountRescue {
         public let people: Int
         /// Clusters merged back into another.
         public let mergedBack: Int
+        /// The voices merged back for likeness alone (#407 follow-up): each had enough speech to be a
+        /// person and was folded into another voice only because the two were more alike than the limit.
+        /// What the rename dialog may offer the user to keep apart (`Verdict.candidates`). In merge order.
+        public var refused: [Refusal] = []
+    }
+
+    /// A voice with enough speech that the merge-back folded into another for being too like it.
+    ///
+    /// On a real call two people sat at a cosine of 0.91 and 0.52 to the person they were split from and
+    /// the likeness limit folded both back; on AMI the same limit kept 40 overstated counts from inventing
+    /// people. No limit tells these apart, so the limit stays and the person who was there decides: the
+    /// rename dialog offers the voice, never adopts it (`RedetectCandidates`). Numbers and cluster ids only.
+    public struct Refusal: Sendable, Equatable {
+        /// The regrouping's cluster that was folded.
+        public let voice: String
+        /// The regrouping's clusters whose turns this voice held when it was folded: its own, and the
+        /// pieces too short to hold that went into it first. Never a cluster of an earlier refusal.
+        public let members: Set<String>
+        /// The voice it went into, as it stands once every merge is done.
+        public let into: String
+        /// The likeness that folded it: its vector against the voice it was merged with.
+        public let cosine: Float
+        /// Seconds of turns `members` hold in the regrouping.
+        public let speech: Double
     }
 
     /// What the echo check says about a diarization (the mic channel; the remote channel has none).
@@ -143,6 +167,12 @@ public enum SpeakerCountRescue {
         public let personsFolded: Int
         /// Whether `held.result` replaces the clustering.
         public let adopted: Bool
+        /// The voices refused for likeness alone that the user may be offered to keep apart
+        /// (`Held.refused`), with every echo rule kept: none when the regrouping failed an echo rule
+        /// (`judge`), none that folds into an echo voice, and none that, kept apart, would be judged
+        /// echo, would leave less of the echo in echo voices than the clustering's, or would hand the
+        /// echo voices a person's lines. Never adopted here.
+        public var candidates: [Refusal] = []
     }
 
     /// The clusters of `result` that are people: every cluster with a turn, less the `keeping` ones.
@@ -188,11 +218,37 @@ public enum SpeakerCountRescue {
         let people = peopleThatHold(in: held.result, keeping: second.clusterIDs, rule: rule)
         let handed = handedToEcho(second, from: [clusteringEcho, first], floor: rule.floor)
         let folded = personsFolded(first, into: second, floor: rule.floor)
-        let adopted = people > clusteringPeople
-            && second.coverage >= clusteringEcho.coverage - coverageTolerance
+        let echoHolds = second.coverage >= clusteringEcho.coverage - coverageTolerance
             && handed < minimumSpeechSeconds
             && folded == 0
-        return Verdict(held: held, people: people, echo: second, handedToEcho: handed, personsFolded: folded, adopted: adopted)
+        let adopted = people > clusteringPeople && echoHolds
+        var verdict = Verdict(held: held, people: people, echo: second, handedToEcho: handed, personsFolded: folded, adopted: adopted)
+        // A regrouping that failed an echo rule offers nothing: its voices are not judged one by one.
+        guard echoHolds else { return verdict }
+        verdict.candidates = held.refused.filter { refusal in
+            // Into the other side's voice: a person is never offered out of the echo.
+            guard !first.clusterIDs.contains(refusal.into), !second.clusterIDs.contains(refusal.into) else { return false }
+            // Kept apart, the echo judged again: not echo itself, the echo voices holding as much as the
+            // clustering's, and handed no person.
+            let apart = judge(restoring(refusal, in: held, from: regrouped))
+            return !apart.clusterIDs.contains(refusal.voice)
+                && apart.coverage >= clusteringEcho.coverage - coverageTolerance
+                && handedToEcho(apart, from: [clusteringEcho, first], floor: rule.floor) < minimumSpeechSeconds
+        }
+        return verdict
+    }
+
+    /// `held.result` with one refused voice kept apart: the turns of its `members` carry its id again,
+    /// every other turn as the merge-back left it. `held` must be `regrouped`'s, turn for turn.
+    public static func restoring(_ refusal: Refusal, in held: Held, from regrouped: DiarizationResult) -> DiarizationResult {
+        guard held.result.segments.count == regrouped.segments.count else { return held.result }
+        let segments = zip(regrouped.segments, held.result.segments).map { original, now -> DiarizedSegment in
+            guard refusal.members.contains(original.speaker) else { return now }
+            return DiarizedSegment(start: now.start, end: now.end, speaker: refusal.voice, qualityScore: now.qualityScore)
+        }
+        var database = held.result.speakerDatabase
+        database[refusal.voice] = regrouped.speakerDatabase[refusal.voice]
+        return DiarizationResult(segments: segments, speakerDatabase: database)
     }
 
     /// The seconds of lines that match nothing on the other side, sat in a person in any of `before`,
@@ -258,6 +314,9 @@ public enum SpeakerCountRescue {
         let vectors = regrouped.speakerDatabase.filter { _, v in v.contains { $0 != 0 } }
         var resolved = Dictionary(uniqueKeysWithValues: order.map { ($0, $0) })
         var stranded: Set<String> = []
+        // The regrouping's clusters each voice holds now, and the voices folded for likeness alone.
+        var members = Dictionary(uniqueKeysWithValues: order.map { ($0, Set([$0])) })
+        var refusals: [(voice: String, members: Set<String>, cosine: Float)] = []
 
         func less(_ a: String, _ b: String) -> Bool {
             let da = speech[a] ?? 0, db = speech[b] ?? 0
@@ -273,6 +332,7 @@ public enum SpeakerCountRescue {
         }
         func merge(_ victim: String, into target: String) {
             for (original, current) in resolved where current == victim { resolved[original] = target }
+            members[target, default: []].formUnion(members[victim] ?? [])
             speech[target, default: 0] += speech[victim] ?? 0
             speech[victim] = nil
             live.removeAll { $0 == victim }
@@ -325,19 +385,32 @@ public enum SpeakerCountRescue {
                     if closest == nil || c > closest!.2 { closest = (a, b, c) }
                 }
             }
-            guard let (a, b, _) = closest else { break }
-            if less(a, b) { merge(a, into: b) } else { merge(b, into: a) }
+            guard let (a, b, c) = closest else { break }
+            let (victim, target) = less(a, b) ? (a, b) : (b, a)
+            // Enough speech, folded for likeness alone: kept as a refusal the user may answer. Its own
+            // turns only — a cluster an earlier refusal holds stays that refusal's.
+            let earlier = refusals.reduce(into: Set<String>()) { $0.formUnion($1.members) }
+            refusals.append((victim, (members[victim] ?? [victim]).subtracting(earlier), c))
+            merge(victim, into: target)
         }
 
         let people = live.filter { !stranded.contains($0) }.count
         let merged = Set(resolved.filter { $0.key != $0.value }.keys)
         guard !merged.isEmpty else { return Held(result: regrouped, people: people, mergedBack: 0) }
+        // Turns are counted in the regrouping as it came: a refusal's speech is its own members'.
+        var own: [String: Double] = [:]
+        for s in regrouped.segments { own[s.speaker, default: 0] += max(0, s.end - s.start) }
+        let refused = refusals.compactMap { r -> Refusal? in
+            let seconds = r.members.reduce(0) { $0 + (own[$1] ?? 0) }
+            guard seconds >= rule.floor, r.members.contains(r.voice), let into = resolved[r.voice] else { return nil }
+            return Refusal(voice: r.voice, members: r.members, into: into, cosine: r.cosine, speech: seconds)
+        }
         let segments = regrouped.segments.map { seg -> DiarizedSegment in
             guard let target = resolved[seg.speaker], target != seg.speaker else { return seg }
             return DiarizedSegment(start: seg.start, end: seg.end, speaker: target, qualityScore: seg.qualityScore)
         }
         return Held(result: DiarizationResult(segments: segments,
                                               speakerDatabase: regrouped.speakerDatabase.filter { !merged.contains($0.key) }),
-                    people: people, mergedBack: merged.count)
+                    people: people, mergedBack: merged.count, refused: refused)
     }
 }

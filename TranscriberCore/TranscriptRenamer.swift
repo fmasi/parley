@@ -148,35 +148,69 @@ public enum TranscriptRenamer {
             // Isolated speech first, then longest — a sample exists to let a human recognise ONE
             // voice, and the longest segment is very often the one they were talked over in.
             let ranked = SpeakerSampleSelector.rank(speaker: speaker, allSegments: allCandidates)
-
-            var samples: [SpeakerSample] = []
-            for candidate in ranked where samples.count < maxSamplesPerSpeaker {
-                guard let hit = SpeakerSampleLocator.locate(
-                    source: candidate.source,
-                    start: candidate.start,
-                    end: candidate.end,
-                    layout: layout,
-                    chunkDurations: chunkDurations,
-                    chunkOffsets: chunkOffsets
-                ) else { continue }
-                samples.append(SpeakerSample(
-                    text: candidate.text,
-                    audioFile: hit.url,
-                    start: hit.start,
-                    end: hit.end,
-                    isLocal: hit.isLocal
-                ))
-            }
-
-            // No playable audio at all: still offer the speaker for renaming, with sample text only.
-            if samples.isEmpty {
-                samples = ranked.prefix(maxSamplesPerSpeaker).map {
-                    SpeakerSample(text: $0.text, audioFile: nil, start: 0, end: 0, isLocal: $0.source == "local")
-                }
-            }
-
-            return RenameableSpeaker(id: speaker, samples: samples)
+            return RenameableSpeaker(id: speaker, samples: samples(
+                ranked: ranked, max: maxSamplesPerSpeaker, layout: layout,
+                chunkDurations: chunkDurations, chunkOffsets: chunkOffsets))
         }
+    }
+
+    /// Samples of a group of lines that no label names yet: a voice a re-detect could not tell apart
+    /// for sure (`RedetectCandidates`, #407 follow-up). Ranked as a speaker's are — isolated speech
+    /// first, against every other unflagged line — and located the same way. `lines` are the lines'
+    /// indices in `json["segments"]`; a flagged or textless one is never a sample.
+    public static func samples(ofLines lines: Set<Int>, json: [String: Any], maxSamples: Int) -> [SpeakerSample] {
+        guard let segments = json["segments"] as? [[String: Any]] else { return [] }
+        let metadata = json["metadata"] as? [String: Any]
+        let layout = SpeakerSampleLocator.classify(
+            audioPaths: (metadata?["audio_paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) })
+        let chunkDurations = SpeakerSampleLocator.durations(for: layout, cached: metadata?["chunk_durations"] as? [Double])
+        // A speaker id no label can be: the group is ranked as one voice among the others.
+        let group = "\u{0}group"
+        var all: [SpeakerSampleSelector.Candidate] = []
+        for (i, seg) in segments.enumerated() where !TranscriptAssembler.isFlagged(seg) {
+            guard let speaker = seg["speaker"] as? String, let text = seg["text"] as? String,
+                  let start = seg["start"] as? Double, let end = seg["end"] as? Double else { continue }
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            all.append(SpeakerSampleSelector.Candidate(
+                speaker: lines.contains(i) ? group : speaker, start: start, end: end,
+                source: seg["source"] as? String ?? "remote", text: trimmed))
+        }
+        return samples(ranked: SpeakerSampleSelector.rank(speaker: group, allSegments: all), max: maxSamples,
+                       layout: layout, chunkDurations: chunkDurations, chunkOffsets: metadata?["chunk_offsets"] as? [Double])
+    }
+
+    /// The first `max` ranked lines that resolve to playable audio; with none, text only.
+    private static func samples(
+        ranked: [SpeakerSampleSelector.Candidate], max: Int, layout: AudioLayout,
+        chunkDurations: [TimeInterval?], chunkOffsets: [Double]?
+    ) -> [SpeakerSample] {
+        var samples: [SpeakerSample] = []
+        for candidate in ranked where samples.count < max {
+            guard let hit = SpeakerSampleLocator.locate(
+                source: candidate.source,
+                start: candidate.start,
+                end: candidate.end,
+                layout: layout,
+                chunkDurations: chunkDurations,
+                chunkOffsets: chunkOffsets
+            ) else { continue }
+            samples.append(SpeakerSample(
+                text: candidate.text,
+                audioFile: hit.url,
+                start: hit.start,
+                end: hit.end,
+                isLocal: hit.isLocal
+            ))
+        }
+
+        // No playable audio at all: still offer the speaker for renaming, with sample text only.
+        if samples.isEmpty {
+            samples = ranked.prefix(max).map {
+                SpeakerSample(text: $0.text, audioFile: nil, start: 0, end: 0, isLocal: $0.source == "local")
+            }
+        }
+        return samples
     }
 
     /// Apply speaker renames to the transcript on disk: remap segment speakers, record the
