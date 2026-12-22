@@ -400,10 +400,12 @@ public enum SpeakerCountRescue {
         // Turns are counted in the regrouping as it came: a refusal's speech is its own members'.
         var own: [String: Double] = [:]
         for s in regrouped.segments { own[s.speaker, default: 0] += max(0, s.end - s.start) }
+        // Every voice still live at the likeness step has `floor` seconds of turns or more (the floor's
+        // merges come first each round), and its members never lose its own turns.
         let refused = refusals.compactMap { r -> Refusal? in
-            let seconds = r.members.reduce(0) { $0 + (own[$1] ?? 0) }
-            guard seconds >= rule.floor, r.members.contains(r.voice), let into = resolved[r.voice] else { return nil }
-            return Refusal(voice: r.voice, members: r.members, into: into, cosine: r.cosine, speech: seconds)
+            guard let into = resolved[r.voice] else { return nil }
+            return Refusal(voice: r.voice, members: r.members, into: into, cosine: r.cosine,
+                           speech: r.members.reduce(0) { $0 + (own[$1] ?? 0) })
         }
         let segments = regrouped.segments.map { seg -> DiarizedSegment in
             guard let target = resolved[seg.speaker], target != seg.speaker else { return seg }

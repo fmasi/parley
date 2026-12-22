@@ -234,7 +234,26 @@ import Testing
         ("20 s, 0.4", .standard),
         ("20 s, 0.3", .init(limit: 0.3)),
         ("20 s, 0.4, 40 s above 0.3", .init(joint: (likeness: 0.3, floor: 40))),
+        // Higher limits (#407 follow-up): would any between 0.4 and 0.6 recover more with no false adoption?
+        ("20 s, 0.45", .init(limit: 0.45)),
+        ("20 s, 0.5", .init(limit: 0.5)),
+        ("20 s, 0.55", .init(limit: 0.55)),
+        ("20 s, 0.6", .init(limit: 0.6)),
     ]
+
+    /// A voice the rule in use refused for likeness alone and the dialog would offer (`Verdict.candidates`),
+    /// by the ground truth: the voice kept apart and the one it was folded into (#407 follow-up).
+    struct Offered { let run: String, overstated: Bool, kind: String, cosine: Float, seconds: Double }
+
+    /// What an offered voice is: a piece of the voice it folds into (a false split), another person, or
+    /// either cluster under `pure` one voice ("mixed"); the other side's voice is named as such.
+    static func offeredKind(_ refusal: SpeakerCountRescue.Refusal, apart: DiarizationResult, truth: [Int?]) -> String {
+        let cs = clusters(apart, truth: truth)
+        guard let a = cs[refusal.voice], let b = cs[refusal.into], let ma = a.main, let mb = b.main else { return "unscored" }
+        if a.purity < pure || b.purity < pure { return "mixed" }
+        if isEcho(ma) || isEcho(mb) { return "echo" }
+        return ma == mb ? "false split" : "real voice"
+    }
 
     /// What one rule did with every regrouping.
     struct Tally {
@@ -267,6 +286,8 @@ import Testing
         var detail: [String] = []
         var allPairs: [Pair] = []
         var recoveredSeconds: [Double] = []
+        var offered: [Offered] = []
+        var recoveredLikeness: [(run: String, cosine: Float, seconds: Double)] = []
         var failures: [String] = [], risks: [String] = [], overSplit: [String] = []
         var tallies = Self.rules.map { _ in Tally() }
         let diarizer = FluidAudioDiarizer()
@@ -400,6 +421,14 @@ import Testing
                                 continue
                             }
                             heldText = text
+                            // What the dialog would offer (#407 follow-up), scored.
+                            let overstated = stated > v.people && before == v.people
+                            for refusal in verdict.candidates {
+                                let apart = SpeakerCountRescue.restoring(refusal, in: verdict.held, from: regrouped)
+                                offered.append(Offered(run: run, overstated: overstated,
+                                                       kind: Self.offeredKind(refusal, apart: apart, truth: vTruth),
+                                                       cosine: refusal.cosine, seconds: refusal.speech))
+                            }
                             detail.append("\(run): held \(Self.describe(verdict.held.result, truth: vTruth, echoVoices: verdict.echo.clusterIDs))")
                             // What holds, scored: a voice split in two kept as two people, a cluster of
                             // several voices kept as one person — the regrouping's own wrong answers.
@@ -414,9 +443,16 @@ import Testing
                             if verdict.adopted {
                                 result = verdict.people; final = verdict.held.result; finalEcho = verdict.echo
                                 let known = Set(Self.clusters(raw, truth: vTruth).values.filter { !echo.clusterIDs.contains($0.id) }.compactMap(\.main))
-                                recoveredSeconds += Self.clusters(final, truth: vTruth).values
+                                let found = Self.clusters(final, truth: vTruth).values
                                     .filter { !finalEcho.clusterIDs.contains($0.id) && $0.main.map { !known.contains($0) && !Self.isEcho($0) } == true }
-                                    .map(\.seconds)
+                                recoveredSeconds += found.map(\.seconds)
+                                // How alike each recovered voice was to the nearest other voice (#407 follow-up).
+                                for c in found {
+                                    guard let v = final.speakerDatabase[c.id] else { continue }
+                                    let nearest = final.speakerDatabase.filter { $0.key != c.id }
+                                        .map { SpeakerReconciler.cosineSimilarity(v, $0.value) }.max() ?? -1
+                                    recoveredLikeness.append((run, nearest, c.seconds))
+                                }
                                 if let problem { failures.append("\(run): the regrouping gave \(problem)") }
                             }
                         }
@@ -440,6 +476,26 @@ import Testing
             return "\(String(format: "%.2f", lo)) to \(String(format: "%.2f", hi)) (\(c.count) pairs)"
         }
         let unlikeSplits = allPairs.filter { $0.kind == "same voice" && $0.cosine <= SpeakerCountRescue.maximumSimilarity }
+        func spread(_ values: [Float]) -> String {
+            let v = values.sorted()
+            guard let lo = v.first, let hi = v.last else { return "none" }
+            let mid = v.count % 2 == 1 ? v[v.count / 2] : (v[v.count / 2 - 1] + v[v.count / 2]) / 2
+            return "n \(v.count), min \(String(format: "%.3f", lo)), median \(String(format: "%.3f", mid)), max \(String(format: "%.3f", hi))"
+        }
+        var offeredLines = ["", "Voices the rule in use refused for likeness alone, as the dialog would offer them (#407 follow-up):"]
+        for kind in ["false split", "real voice", "mixed", "echo", "unscored"] {
+            let all = offered.filter { $0.kind == kind }
+            guard !all.isEmpty else { continue }
+            offeredLines.append("- \(kind): \(spread(all.map(\.cosine))); in overstated runs: \(spread(all.filter(\.overstated).map(\.cosine)))")
+        }
+        offeredLines.append("- recovered voices (used under 0.4), likeness to the nearest other voice: \(spread(recoveredLikeness.map(\.cosine)))")
+        offeredLines.append("- overstated runs with a voice offered: \(Set(offered.filter(\.overstated).map(\.run)).count)")
+        for o in offered.sorted(by: { $0.cosine < $1.cosine }) {
+            offeredLines.append("  - \(o.run): \(o.kind) \(String(format: "%.3f", o.cosine)), \(Int(o.seconds.rounded())) s\(o.overstated ? " (overstated)" : "")")
+        }
+        for r in recoveredLikeness.sorted(by: { $0.cosine < $1.cosine }) {
+            offeredLines.append("  - recovered \(r.run): \(String(format: "%.3f", r.cosine)), \(Int(r.seconds.rounded())) s")
+        }
         var summary = [
             "",
             "Cosine between a regrouping's clusters (each at least \(Int(Self.pure * 100))% one voice):",
@@ -460,7 +516,7 @@ import Testing
                 + "a voice recovered in \(t.recovered.count) (\(t.recovered.joined(separator: "; "))); left short of the people there are: \(t.leftShort); "
                 + "overstated with the clustering at the true count: \(t.overstatedAtTrue), a regrouping used in \(t.overstatedAdopted.count)\(t.overstatedAdopted.isEmpty ? "" : " (\(t.overstatedAdopted.joined(separator: "; ")))")")
         }
-        let text = (lines + summary + ["", "Detail:"] + detail).joined(separator: "\n") + "\n"
+        let text = (lines + summary + offeredLines + ["", "Detail:"] + detail).joined(separator: "\n") + "\n"
         print(text)
         try text.write(to: results.appendingPathComponent("redetect-count.md"), atomically: true, encoding: .utf8)
         #expect(failures.isEmpty, "\(failures)")
