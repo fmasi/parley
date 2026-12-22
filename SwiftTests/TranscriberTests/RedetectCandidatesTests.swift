@@ -434,16 +434,22 @@ struct RedetectCandidatesTests {
         try RedetectCandidates.decline(2, lines: spans([0]), track: "remote", transcript: url)
         #expect(seen.value == 4)
         #expect(try Data(contentsOf: url) == bytes && (try modified()) == before)
+        // A record with another candidate under the number: a Leave merged for the old one writes nothing.
+        try JSONSerialization.data(withJSONObject: json(candidates: [candidate(1, [0])])).write(to: url)
+        let other = try Data(contentsOf: url)
+        try RedetectCandidates.decline(1, lines: spans([2, 3]), track: "remote", transcript: url)
+        #expect(try Data(contentsOf: url) == other)
     }
 
     // MARK: Review fixes
 
     @Test("lines taking part of one speaker and all of another are not another voice: keeping them would erase a speaker")
     func takingAllOfAnotherLabelIsNotOffered() throws {
-        // RS1 30 s (lines 0-2), RS2 20 s... lines 1-5 take two of RS1's and every line of RS2's.
-        let segs = (0..<3).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
-            + (3..<6).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 2") }
-        let big = RedetectCandidate(id: 1, lines: spans([1, 2, 3, 4, 5]), seconds: 50, foldsInto: "Remote Speaker 2", likeness: 0.6)
+        // RS1 50 s (lines 0-4), RS2 20 s (lines 5-6). Lines 1-3 and 5-6: mostly RS1's, which keeps lines 0 and 4,
+        // and every line of RS2's.
+        let segs = (0..<5).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
+            + (5..<7).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 2") }
+        let big = RedetectCandidate(id: 1, lines: spans([1, 2, 3, 5, 6]), seconds: 50, foldsInto: "Remote Speaker 1", likeness: 0.6)
         #expect(RedetectCandidates.make(id: 1, lines: big.lines, likeness: 0.6, in: segs, track: "remote", echoLabels: [])
                 == .failure(.wholeVoice))
         // On record anyway (an older build's): the keep refuses, names who would be left with nothing, moves nothing.
@@ -678,6 +684,25 @@ struct RedetectCandidatesFlowTests {
         let candidates = RedetectCandidates.read(metadata, track: "remote")
         #expect(candidates.map { $0.lines.map(\.start) } == [[Self.remote[5].start], Self.remote[0..<3].map(\.start)])
         #expect(Set(candidates.map(\.foldsInto)) == [labels(segments, "remote")[0]])
+    }
+
+    @Test("two voices that together would take every line of the speaker they were folded into: only the first is offered")
+    func aPairThatWouldEmptyASpeaker() async throws {
+        let (t, cleanup) = try makeRecording(segments: Self.remote.map { TranscriptRediarizerEchoGuardTests.segment($0, "Remote Speaker 1", "remote") })
+        defer { cleanup() }
+        // The clustering (kept: nothing more holds) puts lines 0-5 in one row. Regrouped at 4: A lines 0-2, D lines
+        // 3-5, B 6-7, and C 120 s of turns past every line. A and D are folded into C for likeness: each alone
+        // leaves the row lines, together they take all six.
+        let past = (0..<4).map { i in DiarizedSegment(start: 400 + Double(i) * 32, end: 430 + Double(i) * 32, speaker: "C") }
+        let regrouped = DiarizationResult(
+            segments: Self.turns(Array(Self.remote[0..<3]), "A") + Self.turns(Array(Self.remote[3..<6]), "D")
+                + Self.turns(Array(Self.remote[6..<8]), "B") + past,
+            speakerDatabase: ["A": Self.like(2, cosine: 0.9, rest: 3), "D": Self.like(2, cosine: 0.9, rest: 4),
+                              "C": Self.vector(2), "B": Self.vector(1)])
+        _ = try await redetect(t, at: 4, with: Fake(upTo: [4: RedetectStatedCountTests.two], exactly: [4: regrouped]))
+        let candidates = RedetectCandidates.read(try read(t).metadata, track: "remote")
+        #expect(candidates.count == 1)
+        #expect(candidates.first?.lines.map(\.start) == Self.remote[0..<3].map(\.start))
     }
 
     @Test("on the mic channel a person refused for likeness is offered, and no line of the echo is in it")
