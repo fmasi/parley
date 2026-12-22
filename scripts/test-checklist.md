@@ -666,7 +666,7 @@ detection".
     speakers (you, and the other side's voice through the speakers). Set "This side" to **1** and
     press Re-detect.
   - PASS: the echo voice is still a speaker of its own, not merged into you. In the JSON
-    (`echo_meta`): `speaker_count_local` is 1; `echo_clusters` has a `local` entry with `verdict`
+    (`echo_meta`): `speaker_count_local` (stated) and `speakers_found_local` (found, #407) are 1; `echo_clusters` has a `local` entry with `verdict`
     `"echo"` and no `chunk`, and its `label` is not your label; `echo_segments` equals
     `echo_segments_flagged`; `rediarized_channels` is `["local"]`. In the TXT, none of the remote
     lines appears under your label, and the lines of the echo voice that are shown (the ones the
@@ -811,9 +811,9 @@ for about half of it, in the pauses and over the other side.
     the dialog's timer when it finishes.
   - Measure: the outcome line; `stream.log`: `Re-diarize: with room for 2 voices the mic channel
     holds 1 echo voice(s)` or `no echo voice with room for 2 voices — diarizing again at the stated 1`;
-    `echo_meta` (`speaker_count_local`, the local `"echo"` entry's label); `leaks`; and the
+    `echo_meta` (`speakers_found_local`, the local `"echo"` entry's label); `leaks`; and the
     mic-side lines marked `echo: true` — read them: are they all the other side's words?
-  - PASS: "1 speaker found · 1 echo voice kept separate · …"; `speaker_count_local` is 1; the
+  - PASS: "1 speaker found · 1 echo voice kept separate · …"; `speakers_found_local` is 1; the
     echo entry's label is not yours; no `PERSON` line in `leaks`; every `echo: true` mic line is
     the other side's words (none of yours hidden); no visible `Local Unknown` line on this side
     except short ones that repeat the other side at that moment (at a count of 1 the rest fold
@@ -2306,3 +2306,43 @@ disk (its #2953), and an update check started from a status item now activates t
 - [ ] **DB-04 Tampered archive.** During `scripts/sparkle-dryrun.sh`, before clicking Install, append one byte
       to the newer zip it serves on localhost (`printf x >> <the zip>`). PASS: Sparkle refuses the update (signature error) and the installed
       app is untouched.
+
+## Re-detect at a stated count finds fewer (#407) — added 2026-12-21
+
+On this Mac, release build. `log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info |
+grep -i "Re-diariz\|Diarizer clustering"` in a terminal. RD-01 is the owner's own call (it stays on
+this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side, never a real third party.
+
+- [ ] **RD-01 The call that found 2 of 4 (owner).** Open the 62-minute call from the picker, set "Other
+      side" to **4**, press Re-detect. Measure: the outcome line and the line under it; the log's
+      `Diarizer clustering: … numSpeakers=4 forcedByUser=exactly 4` and either `Re-diarize: 2 of the
+      stated 4 people found — regrouped at exactly 4 voices, N hold as people (M merged back)` or
+      `Re-diarize: 2 of the stated 4 people found — regrouping at exactly 4 voices gave N that hold, its
+      echo voices … the clustering's answer stands`; in the JSON `speaker_count_remote` and
+      `speakers_found_remote`. Listen to a sample of
+      every remote row. PASS: either more than 2 speakers, each row's samples one person (the one who
+      spoke a few minutes has a row of their own, or is still inside another's row), or 2 with the orange line "Found 2
+      distinct voices on this channel, not 4: the others may have spoken too little, or shared a
+      microphone."; `speaker_count_remote` is 4 and `speakers_found_remote` the rows shown. FAIL: a
+      row whose samples are one person split in two, or a smaller number with no line under it.
+      Note the time "Regrouping voices…" took.
+- [ ] **RD-02 Two people stated as four.** A recording whose "Other side" has two clearly different
+      voices (a two-host podcast). Re-detect it at 4. PASS: 2 rows, the orange shortfall line, no
+      third row of fragments; `speakers_found_remote` is 2.
+- [ ] **RD-03 The line comes back.** Close the dialog (Cancel or Save), reopen the recording from
+      Rename Speakers…. PASS: the same line under "Other side" before any re-detect, now in the
+      secondary (grey) colour, not orange, and the stepper reads the count found (2), not 4.
+- [ ] **RD-04 This side, with the echo voice.** A speaker-mode recording (laptop speakers, you
+      talking about half the time). Re-detect "This side" at **2** although only you spoke. PASS:
+      "1 speaker found · 1 echo voice kept separate · …", the orange line "Found 1 distinct voice on
+      this channel, not 2: the other may have spoken too little, or shared a microphone.", the echo
+      voice still its own row; none of your lines under the echo voice, and none of the other side's
+      under yours (play a sample of each row). The log's regrouping line, if any, ends "the
+      clustering's answer stands". Note its "handed N s of a person's lines": what moved out of a
+      person's voice into the echo voice, your lines or the echo's own that the check did not match
+      (docs/parameters.md: the measurement cannot see the second kind).
+- [ ] **RD-05 This side, only the echo.** A speaker-mode recording in which you stay silent for the
+      whole of it (play a podcast through the speakers). Re-detect "This side" at **1**. PASS: no
+      speaker row of yours, the echo voice its own row, "Found no voice on this channel but the other
+      side's echo, not 1: …"; `speakers_found_local` is 0. FAIL: a "Local Speaker" row holding lines
+      of the podcast.

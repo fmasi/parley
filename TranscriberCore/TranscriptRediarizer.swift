@@ -227,9 +227,17 @@ public enum TranscriptRediarizer {
 
     // MARK: - Orchestration
 
+    /// `metadata.speakers_found_<track>` (#407): the people a re-detect found on a channel, beside
+    /// `speaker_count_<track>`, the people stated. Not `speaker_count_found_…`: every reader of
+    /// `speaker_count_` takes what follows the prefix for a channel.
+    public static func speakersFoundKey(_ source: String) -> String { "speakers_found_\(source)" }
+
     public struct Outcome: Sendable {
         /// The people found on the channel: its labels that are neither "Unknown" nor an echo cluster.
         public let speakerCount: Int
+        /// The people the user stated for the channel (#407). Fewer found is said under the row
+        /// (`EchoNotice.redetectShortfall`), never left to look like the answer. nil when not known.
+        public var statedCount: Int?
         /// The unflagged lines this re-detect gave a label to.
         public let segmentsRelabeled: Int
         /// The raw clusters on this channel the echo check judged to be the other side's voice
@@ -588,7 +596,7 @@ public enum TranscriptRediarizer {
         // the wider pass's extra cluster is then a fragment of somebody, and merging it by
         // resemblance is not what the clusterer itself does at the stated count.
         let candidates = relabelCandidates(in: rawSegments, source: source)
-        let raw: DiarizationResult
+        var raw: DiarizationResult
         var echo: EchoCheck?
         let thresholds = (temporal: echoTemporalThreshold, text: echoTextThreshold, lead: echoLocalLeadMarginSeconds)
         // The chunks' far-end lift (#365, #374): every echo check here judges by the same per-line
@@ -635,6 +643,51 @@ public enum TranscriptRediarizer {
         } else {
             raw = try await diarize(speakerCount, share: 0...1)
             echo = nil
+        }
+        // The stated count reaches the clusterer as a ceiling (#407): two voices where four were stated
+        // meets "at most four", and a quiet voice, or one that shared a microphone, stays folded into
+        // another. With the analysis in hand, regroup it at exactly the stated count — clustering only,
+        // no model pass over the audio — and keep what holds as people (`SpeakerCountRescue`). Only with
+        // that analysis: without it the regrouping would be a whole second pass, and the shortfall is
+        // said instead (`speakers_found_<track>`, `Outcome.statedCount`).
+        let clusteringPeople = SpeakerCountRescue.people(in: raw, keeping: echo?.clusterIDs ?? [])
+        if clusteringPeople < speakerCount, let reuse, let analysis,
+           let regrouping = reuse.provider as? any ExactCountClustering {
+            // The echo voices the clustering kept apart are nobody: room for them on top of the people.
+            let voices = speakerCount + (echo?.clusterIDs.count ?? 0)
+            do {
+                try Task.checkCancellation()
+                onProgress?(Progress(phase: .regroupingSpeakers))
+                let regrouped = try await regrouping.cluster(analysis, exactly: voices)
+                try Task.checkCancellation()
+                // The echo judged on the regrouping's own clusters, then again on what holds of them;
+                // the people counted from that second judgement (`SpeakerCountRescue.judge`).
+                func check(_ result: DiarizationResult) -> EchoCheck? {
+                    source == "local"
+                        ? echoCheck(on: candidates, raw: result, transcript: rawSegments, labeling: rawLabeling,
+                                    thresholds: thresholds, coupling: coupling, chunkStarts: chunkStarts)
+                        : nil
+                }
+                let clusteringEcho = Self.judgement(echo)
+                let verdict = SpeakerCountRescue.judge(regrouped, clusteringPeople: clusteringPeople,
+                                                       clusteringEcho: clusteringEcho) { Self.judgement(check($0)) }
+                if verdict.adopted {
+                    Logger.transcription.info(
+                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouped at exactly \(voices, privacy: .public) voices, \(verdict.people, privacy: .public) hold as people (\(verdict.held.mergedBack, privacy: .public) merged back)")
+                    raw = verdict.held.result
+                    echo = check(verdict.held.result)
+                } else {
+                    Logger.transcription.info(
+                        "Re-diarize: \(clusteringPeople, privacy: .public) of the stated \(speakerCount, privacy: .public) people found — regrouping at exactly \(voices, privacy: .public) voices gave \(verdict.people, privacy: .public) that hold, its echo voices \(Int(verdict.echo.coverage), privacy: .public) s of matched speech against \(Int(clusteringEcho.coverage), privacy: .public) s, handed \(Int(verdict.handedToEcho), privacy: .public) s of a person's lines and \(verdict.personsFolded, privacy: .public) person(s) folded in; the clustering's answer stands")
+                }
+            } catch is CancellationError {
+                // The re-detect's cancel, never a failed try.
+                throw CancellationError()
+            } catch {
+                // A try: the clustering's answer stands, and the shortfall is said.
+                Logger.transcription.error(
+                    "Re-diarize: regrouping at exactly \(voices, privacy: .public) voices failed (\(error, privacy: .private)) — the clustering's \(clusteringPeople, privacy: .public) stand")
+            }
         }
         // With the check, every candidate is labeled — a line already flagged `echo` needs its
         // cluster's new label too. Without it, only the unflagged lines, as before the check existed.
@@ -740,10 +793,13 @@ public enum TranscriptRediarizer {
         // The channel's names go from the transcript — see `clearingChannelNames`. The dialog warns
         // before reaching here, and puts back in its fields the names the speech carries (#359).
         metadata = clearingChannelNames(in: metadata, source: source)
-        // Persist what the diarizer actually PRODUCED, not what was requested. They diverge — on
-        // 2026-09-02 a request for 2 could yield 1 — and a stored request would misreport the
-        // transcript's own contents to anything reading it back, including the stepper's pre-fill.
-        // It counts PEOPLE. "Unknown" is an absence of attribution, not a person: counting it told
+        // Persist both: the people stated (`speaker_count_<track>`) and the people found
+        // (`speakers_found_<track>`, #407). They diverge — on 2026-09-02 a request for 2 could yield 1,
+        // on a 62-minute call a request for 4 yielded 2 — and a transcript holding only one of them
+        // misreports the other: the request alone reads as the result, the result alone hides that
+        // more were asked for. The stepper's pre-fill reads the count found (`EchoNotice.Findings`).
+        // Until #407 `speaker_count_<track>` held the count found; a transcript without
+        // `speakers_found_<track>` is read that way. The count found counts PEOPLE. "Unknown" is an absence of attribution, not a person: counting it told
         // the stepper there were 2 speakers on a channel holding one speaker plus some
         // unattributable backchannels. An echo cluster is the other side's voice, not a person on
         // this one (#243). A label that only flagged lines carry is not counted either.
@@ -751,7 +807,8 @@ public enum TranscriptRediarizer {
         // `tagWithSourcePrefix` writes it and the rename dialog's stepper leaves it out (#360).
         let visible = labeled.filter { !$0.isFlagged }
         let found = Set(visible.map(\.speaker)).subtracting([unattributed]).subtracting(echoClusters).count
-        metadata["speaker_count_\(source)"] = found
+        metadata["speaker_count_\(source)"] = speakerCount
+        metadata[speakersFoundKey(source)] = found
         // Which channels a re-detect has rewritten: their labels are no longer the pipeline's.
         var rediarized = metadata[rediarizedChannelsKey] as? [String] ?? []
         if !rediarized.contains(source) { rediarized.append(source) }
@@ -867,6 +924,7 @@ public enum TranscriptRediarizer {
         var outcome = Outcome(speakerCount: found, segmentsRelabeled: visible.count,
                               echoClusters: echo?.echoLabels.count ?? 0, echoFlagged: echo?.result.flaggedCount ?? 0,
                               labelOverlap: overlap)
+        outcome.statedCount = speakerCount
         outcome.echoCancelFallbacks = echoCancel.fellBack
         if let speakerPrints {
             outcome.printsMade = freshPrints.count
@@ -1040,8 +1098,17 @@ public enum TranscriptRediarizer {
         let echoLabels: Set<String>
         /// The same clusters by the diarizer's own IDs — what the count enforcement keeps.
         let clusterIDs: Set<String>
+        /// What the check says, as `SpeakerCountRescue` reads it: the echo clusters, the seconds of matched
+        /// mic speech they hold (every echo-verdict cluster's `matchedSeconds`), and each candidate — its
+        /// seconds, matched or not, the diarizer's cluster it falls in — in the candidates' order.
+        let judgement: SpeakerCountRescue.EchoJudgement
 
         func isInEchoCluster(_ candidate: Int) -> Bool { echoLabels.contains(rawLabels[candidate]) }
+    }
+
+    /// What an echo check says, as `SpeakerCountRescue` reads it. No check: none.
+    private static func judgement(_ check: EchoCheck?) -> SpeakerCountRescue.EchoJudgement {
+        check?.judgement ?? .none
     }
 
     /// Run `EchoDeduplicator` on the mic channel as the diarizer's RAW clusters split it, against
@@ -1085,9 +1152,22 @@ public enum TranscriptRediarizer {
             temporalThreshold: thresholds.temporal, textThreshold: thresholds.text,
             localLeadMarginSeconds: thresholds.lead, coupling: coupling, chunkStarts: chunkStarts)
         let echoLabels = Set(result.clusters.filter(\.isEcho).map(\.label))
-        let clusterIDs = SpeakerAssignment.buildSpeakerMap(from: raw.segments)
-            .filter { echoLabels.contains(labelPrefix(for: "local") + $0.value) }.keys
-        return EchoCheck(result: result, rawLabels: local.map(\.speaker), echoLabels: echoLabels, clusterIDs: Set(clusterIDs))
+        let speakerMap = SpeakerAssignment.buildSpeakerMap(from: raw.segments)
+        let clusterIDs = Set(speakerMap.filter { echoLabels.contains(labelPrefix(for: "local") + $0.value) }.keys)
+        // Each candidate by the diarizer's own cluster, so `SpeakerCountRescue` can follow a line from one
+        // diarization to another; the unattributed label is no cluster.
+        let clusterOfLabel = Dictionary(speakerMap.map { (labelPrefix(for: "local") + $0.value, $0.key) },
+                                        uniquingKeysWith: { first, _ in first })
+        let lines = candidates.indices.map { i in
+            SpeakerCountRescue.EchoJudgement.Line(
+                seconds: max(0, candidates[i].segment.end - candidates[i].segment.start),
+                matched: result.matchedLocal.contains(i), cluster: clusterOfLabel[local[i].speaker])
+        }
+        let judgement = SpeakerCountRescue.EchoJudgement(
+            of: raw, clusterIDs: clusterIDs,
+            coverage: result.clusters.filter(\.isEcho).reduce(0) { $0 + $1.matchedSeconds }, lines: lines)
+        return EchoCheck(result: result, rawLabels: local.map(\.speaker), echoLabels: echoLabels, clusterIDs: clusterIDs,
+                         judgement: judgement)
     }
 
     /// Where each chunk after the first started on the transcript's timeline, for who is late (#252 review):

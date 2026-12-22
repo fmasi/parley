@@ -1490,9 +1490,13 @@ struct TranscriptRediarizerEchoGuardTests {
         #expect(echoCount(found(voices.far, in: segments)) == voices.far.count)
         #expect(speakers(found(voices.far + voices.residue, in: segments)) == ["Local Speaker 1"])
         #expect(record(segments) == record(before))
-        #expect(metadata["speaker_count_local"] as? Int == 0)
+        // Nobody found, one person stated: both on record (#407), and the dialog says so.
+        #expect(metadata["speakers_found_local"] as? Int == 0)
+        #expect(metadata["speaker_count_local"] as? Int == 1)
         #expect(outcome.speakerCount == 0)
+        #expect(outcome.statedCount == 1)
         #expect(outcome.echoClusters == 1)
+        #expect(EchoNotice.redetectShortfall(outcome)?.hasPrefix("Found no voice on this channel but the other side's echo") == true)
     }
 
     /// At re-detect there are no word timings, so labelling is one segment in, one out. If that ever
@@ -1698,7 +1702,9 @@ struct TranscriptRediarizerEchoGuardTests {
             #expect(record(after) == record(before))
             // Kept out of the merge at every count, and never counted as a person.
             #expect(speakers(found(voices.residue, in: after)).isDisjoint(with: speakers(found(voices.own, in: after))))
-            #expect(try read(t).metadata["speaker_count_local"] as? Int == 1)
+            // One person found whatever was stated (#407: the stated count is on record beside it).
+            #expect(try read(t).metadata["speakers_found_local"] as? Int == 1)
+            #expect(try read(t).metadata["speaker_count_local"] as? Int == stated)
         }
     }
 

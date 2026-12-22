@@ -4,8 +4,8 @@ import os
 /// Makes a user-stated speaker count binding on a diarization result (#201).
 ///
 /// Why this is needed at all: forcing the count at the diarizer does not force it. The count
-/// reaches FluidAudio as `clustering.maxSpeakers`, which the clusterer treats as a target rather
-/// than a ceiling — it was validated at 2, 3 and 4 and never at 1. And stating a count sets
+/// reaches FluidAudio as `clustering.maxSpeakers`, a ceiling the clusterer can come in under
+/// (#407) — and below it nothing merges further: at 1 it was never validated. And stating a count sets
 /// `speakerCountIsUserStated`, which switches `DiarizationCleanup.absorbMinorityClusters` off,
 /// on the reasoning that a share-based heuristic should not second-guess an explicit answer.
 /// Together those left the one case the control exists for — "there was only ever one person on
@@ -17,8 +17,9 @@ import os
 /// stated count.
 ///
 /// This only ever MERGES. There is no way to split a cluster after the fact, so asking for more
-/// speakers than the diarizer found is a no-op — the diarizer's own forced count is the only lever
-/// in that direction.
+/// speakers than the diarizer found is a no-op here. That direction is the re-detect's regrouping
+/// of the analysis at exactly the stated count, kept only where its voices hold
+/// (`SpeakerCountRescue`, #407).
 public enum SpeakerCountEnforcer {
 
     /// Merge clusters until exactly `speakerCount` remain, relabeling the merged turns.

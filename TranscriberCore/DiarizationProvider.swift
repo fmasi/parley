@@ -118,5 +118,17 @@ public protocol SpeakerAnalysisReusing: DiarizationProvider {
     func cluster(_ prepared: PreparedSpeakerAnalysis, numSpeakers: Int?) async throws -> DiarizationResult
 }
 
+/// A provider that can regroup a prepared analysis into exactly `count` voices (#407).
+///
+/// `cluster(_:numSpeakers:)` takes a stated count as a ceiling: a clusterer that finds two voices
+/// where four were stated has met "at most four", and gives back two. This regroups the embeddings
+/// the analysis already holds into exactly `count` — clustering only, no new segmentation or
+/// embedding — so a quiet voice the clustering folded into another can come out. It can split one
+/// voice as readily, so its answer is never used as it comes: `SpeakerCountRescue` keeps only the
+/// voices that hold.
+public protocol ExactCountClustering: SpeakerAnalysisReusing {
+    func cluster(_ prepared: PreparedSpeakerAnalysis, exactly count: Int) async throws -> DiarizationResult
+}
+
 /// A prepared analysis handed to a provider that did not make it.
 public struct ForeignSpeakerAnalysis: Error {}

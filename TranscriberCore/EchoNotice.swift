@@ -9,7 +9,7 @@ import Foundation
 /// this is the part that tells the person looking at the dialog what they are looking at.
 ///
 /// Everything here is built from what the transcript's metadata already records (`echo_clusters`,
-/// `echo_segments_flagged`, `speaker_count_<track>`, `speaker_names`): nothing is recomputed from
+/// `echo_segments_flagged`, `speaker_count_<track>`, `speakers_found_<track>`, `speaker_names`): nothing is recomputed from
 /// the segments, which are read only for the labels the remote lines carry (to name a renamed
 /// remote speaker, #270), and only `Findings.read(transcriptAt:)` touches a file.
 ///
@@ -63,8 +63,18 @@ public enum EchoNotice {
         public let voices: [Voice]
         /// `metadata.echo_segments_flagged`: every line marked as echo, in or out of an echo voice.
         public let flaggedLines: Int
-        /// `metadata.speaker_count_<track>`: the people a re-detect found on a channel, where one ran.
+        /// The people a re-detect found on a channel, where one ran: `metadata.speakers_found_<track>`,
+        /// or, from a transcript re-detected before #407 (when that key did not exist and the one count
+        /// stored was the count found), `speaker_count_<track>`. A found count above the stated one is
+        /// stale (an older build re-detected the channel since) and is not read. A stale one at or
+        /// under it cannot be told from a current one and is read as current: after a #407 re-detect,
+        /// an older build's re-detect of the same channel leaves the stepper and the shortfall line on
+        /// the earlier count found until the channel is re-detected again. Accepted: only a downgrade
+        /// and a re-detect in it lead there, and the speaker rows still show what is in the transcript.
         public let recordedPeople: [String: Int]
+        /// The people a re-detect was asked for on a channel (`speaker_count_<track>`, #407). In a
+        /// transcript from before #407 the key held the count found, so it reads as a count met.
+        public let statedPeople: [String: Int]
         /// `metadata.speaker_names`: the name each label was given, as each rename recorded it.
         let names: [String: String]
 
@@ -122,11 +132,21 @@ public enum EchoNotice {
                           remoteLabels: sum.remote.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key))
                 }
             flaggedLines = Int(number(metadata["echo_segments_flagged"]))
-            var people: [String: Int] = [:]
+            var counted: [String: Int] = [:], found: [String: Int] = [:]
             for (key, value) in metadata where key.hasPrefix("speaker_count_") && value as? NSNumber != nil {
-                people[String(key.dropFirst("speaker_count_".count))] = Int(number(value))
+                counted[String(key.dropFirst("speaker_count_".count))] = Int(number(value))
             }
-            recordedPeople = people
+            let foundPrefix = TranscriptRediarizer.speakersFoundKey("")
+            for (key, value) in metadata where key.hasPrefix(foundPrefix) && value as? NSNumber != nil {
+                found[String(key.dropFirst(foundPrefix.count))] = Int(number(value))
+            }
+            // More found than stated is no record one re-detect writes: it is a count left by a #407
+            // build before an older build re-detected the channel and wrote only `speaker_count_<track>`
+            // (the count it found). Not read. A stale count at or under the stated one cannot be told
+            // apart from a current one, and reads as current.
+            let current = found.filter { track, value in counted[track].map { value <= $0 } ?? true }
+            recordedPeople = counted.merging(current) { _, found in found }
+            statedPeople = counted
             self.names = names
         }
 
@@ -169,6 +189,14 @@ public enum EchoNotice {
             voice(forRow: row).map(EchoNotice.cardNotice(for:))
         }
 
+        /// Under a channel's re-detect row, from an earlier re-detect that found fewer people than it
+        /// was asked for (#407); nil when it found them all, or the transcript does not say.
+        public func redetectShortfall(on track: String) -> String? {
+            guard let stated = statedPeople[track], let found = recordedPeople[track] else { return nil }
+            return EchoNotice.redetectShortfall(found: found, stated: stated,
+                                                echoVoices: voices.filter { $0.track == track }.count)
+        }
+
         /// The hint under a channel's re-detect row, nil when the channel has no echo voice.
         public func redetectHint(on track: String) -> String? {
             EchoNotice.redetectHint(echoVoices: voices.filter { $0.track == track }.count)
@@ -177,11 +205,12 @@ public enum EchoNotice {
         /// How many PEOPLE the speaker-count stepper offers for a channel: its rows that are neither
         /// an echo voice nor the channel's unattributed label ("Remote Unknown"). A stated count is a
         /// count of people (`SpeakerCountEnforcer` keeps an echo cluster out of it, and the stored
-        /// `speaker_count_<track>` leaves the unattributed label out), so pre-filling the number of
-        /// rows would ask for one speaker too many (#244, #360).
+        /// count found leaves the unattributed label out), so pre-filling the number of rows would ask
+        /// for one speaker too many (#244, #360).
         ///
-        /// Never below what a re-detect recorded in `speaker_count_<track>` — the rows leave out a
-        /// speaker with only a few lines — and never below 1, the least the stepper can ask for.
+        /// Never below the people a re-detect found (`recordedPeople`; never the count it was asked
+        /// for, #407) — the rows leave out a speaker with only a few lines — and never below 1, the
+        /// least the stepper can ask for.
         ///
         /// - Parameter rows: the labels of the channel's speaker rows.
         public func people(on track: String, rows: [String]) -> Int {
@@ -243,6 +272,28 @@ public enum EchoNotice {
         if outcome.echoFlagged > 0 { parts.append("\(lines(outcome.echoFlagged)) marked as echo") }
         parts.append("\(lines(outcome.segmentsRelabeled)) relabeled")
         return parts.joined(separator: " · ")
+    }
+
+    /// Under a channel's re-detect row, after a re-detect that found fewer people than stated (#407):
+    /// how many it found, and the two reasons a person goes unfound — too little speech to tell their
+    /// voice apart, or a microphone shared with someone found. Never a smaller number left to look like
+    /// the answer. nil when the count was met, or the stated count is not known.
+    public static func redetectShortfall(_ outcome: TranscriptRediarizer.Outcome) -> String? {
+        guard let stated = outcome.statedCount else { return nil }
+        return redetectShortfall(found: outcome.speakerCount, stated: stated, echoVoices: outcome.echoClusters)
+    }
+
+    static func redetectShortfall(found: Int, stated: Int, echoVoices: Int) -> String? {
+        guard found < stated else { return nil }
+        if found == 0 {
+            return echoVoices > 0
+                ? "Found no voice on this channel but the other side's echo, not \(stated): "
+                    + "there may be too little speech of this side's own to tell apart."
+                : "Found no distinct voice on this channel, not \(stated): there may be too little speech to tell a voice apart."
+        }
+        let missing = stated - found
+        return "Found \(found) distinct voice\(found == 1 ? "" : "s") on this channel, not \(stated): "
+            + "the other\(missing == 1 ? "" : "s") may have spoken too little, or shared a microphone."
     }
 
     /// Under a channel's re-detect row, after a re-detect of an echo-cancelled mic whose echo cancellation failed on some
