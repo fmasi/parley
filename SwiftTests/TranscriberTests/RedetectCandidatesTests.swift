@@ -251,6 +251,13 @@ struct RedetectCandidatesTests {
                                         track: "remote", echoLabels: []) == .failure(.noLines))
         #expect(RedetectCandidates.make(id: 1, lines: spans([2]), likeness: 0.5, in: segments, track: "local",
                                         echoLabels: []) == .failure(.noLines))
+        // The same line twice, or a span two lines answer to: never a guess between them.
+        #expect(RedetectCandidates.make(id: 1, lines: spans([2, 2]), likeness: 0.5, in: segments, track: "remote",
+                                        echoLabels: []) == .failure(.noLines))
+        var twice = segments
+        twice.append(line(20, 30, "Remote Speaker 1"))
+        #expect(RedetectCandidates.make(id: 1, lines: spans([2]), likeness: 0.5, in: twice, track: "remote",
+                                        echoLabels: []) == .failure(.noLines))
     }
 
     @Test("keep: the lines go to the next free label, the rest untouched, one more found, the candidate answered")

@@ -245,14 +245,16 @@ import Testing
     /// by the ground truth: the voice kept apart and the one it was folded into (#407 follow-up).
     struct Offered { let run: String, overstated: Bool, kind: String, cosine: Float, seconds: Double }
 
-    /// What an offered voice is: a piece of the voice it folds into (a false split), another person, or
-    /// either cluster under `pure` one voice ("mixed"); the other side's voice is named as such.
+    /// What an offered voice is: a piece of the voice it folds into (a false split), a person another voice
+    /// already holds most of (a duplicate: keeping it apart splits that person), a person no other voice holds
+    /// (a real voice), or either cluster under `pure` one voice ("mixed"); the other side's voice as such.
     static func offeredKind(_ refusal: SpeakerCountRescue.Refusal, apart: DiarizationResult, truth: [Int?]) -> String {
         let cs = clusters(apart, truth: truth)
         guard let a = cs[refusal.voice], let b = cs[refusal.into], let ma = a.main, let mb = b.main else { return "unscored" }
         if a.purity < pure || b.purity < pure { return "mixed" }
         if isEcho(ma) || isEcho(mb) { return "echo" }
-        return ma == mb ? "false split" : "real voice"
+        if ma == mb { return "false split" }
+        return cs.values.contains { $0.id != refusal.voice && $0.main == ma } ? "duplicate" : "real voice"
     }
 
     /// What one rule did with every regrouping.
@@ -483,7 +485,7 @@ import Testing
             return "n \(v.count), min \(String(format: "%.3f", lo)), median \(String(format: "%.3f", mid)), max \(String(format: "%.3f", hi))"
         }
         var offeredLines = ["", "Voices the rule in use refused for likeness alone, as the dialog would offer them (#407 follow-up):"]
-        for kind in ["false split", "real voice", "mixed", "echo", "unscored"] {
+        for kind in ["false split", "duplicate", "real voice", "mixed", "echo", "unscored"] {
             let all = offered.filter { $0.kind == kind }
             guard !all.isEmpty else { continue }
             offeredLines.append("- \(kind): \(spread(all.map(\.cosine))); in overstated runs: \(spread(all.filter(\.overstated).map(\.cosine)))")
