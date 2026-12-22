@@ -197,6 +197,26 @@ Measured with the real diarizer (FluidAudio 0.18.7, release models) on 2026-12-2
 
 The regrouping gave more people than there were in no run, and never counted the other side's voice as a person. In the 40 runs where the user overstated and the clustering found the true count, no regrouping was used. But the margins are thin, and neither constant separates a piece of one voice from a quiet real one: two pieces cleared both, and neither was stopped by a rule aimed at it. A 36 s piece at 0.33 (ES2004a, 2 people, call band, stated 4) was not used only because the clustering had already split the same voice (3 of 2): had it found the two people, the regrouping would have been used and said three. A 27 s piece of the person, 64% one voice, at 0.38 (ES2004a mic, 1 person stated 2) was refused because its echo voices held 5 s less of the echo than the clustering's. On the same 52 regroupings, a likeness limit of 0.3 stops both pieces and recovers 1 voice of the 6 (it merges real people too: two people sat at up to 0.44); a 40 s floor for a voice above 0.3 stops both and recovers 1 of the 6 (every voice recovered on a remote channel held 21–33 s at 0.36–0.37). A 30 s floor would lose two of the six (21 and 27 s) and still keep the 36 s piece. Neither alternative invented a person either. The constants stay at 20 s and 0.4 until the owner decides between the recoveries and the margin.
 
+**What the limit refuses is offered, not adopted (#407 follow-up, `RedetectCandidates`).** On a real call (remote channel, stated 4, the clustering found 2) the regrouping found the two missing people, confirmed by ear, at 0.907 (535 s) and 0.524 (59 s) to the voices they were split from; 0.4 folded both back. The rename dialog now offers each voice the limit refused for likeness alone (20 s of turns or more, no echo rule against it) to keep apart or leave merged. Run again on 2026-12-22 with the same mixes (`measure.sh` now lists every voice that would be offered, scored by the ground truth, and the limits 0.45–0.6 on the same 52 regroupings):
+
+| What the 0.4 limit refused (offered) | n | Cosine min / median / max |
+|---|---|---|
+| A piece of the voice it folds into | 26 (24 in overstated runs) | 0.532 / 0.904 / 0.953 |
+| A person another voice already holds (keeping it apart would split them) | 1 (overstated) | 0.439 |
+| Either cluster under 80% one voice | 14 (9 in overstated runs) | 0.468 / 0.889 / 0.951 |
+| A person no other voice holds | 0 | — |
+| The 6 voices recovered under 0.4, to their nearest other voice | 6 | 0.083 / 0.370 / 0.371 |
+
+| Limit | Regroupings used | Voices recovered | Used and wrong | Overstated runs (40) used |
+|---|---|---|---|---|
+| 0.4 (in use) | 6 | 6 | 0 | 0 |
+| 0.45 | 7 | 6 | 1 (IS1009a 2, call band, stated 4: 3 of 2) | 1 |
+| 0.5 | 7 | 6 | 1 (the same) | 1 |
+| 0.55 | 8 | 6 | 2 | 2 |
+| 0.6 | 10 | 6 | 4 | 4 |
+
+No limit from 0.4 to 0.6 recovers a voice more on these mixes; each step adds a wrong adoption. The real call's two voices (0.524, 0.907) sit inside the range of AMI's pieces of one voice (0.532–0.953), which is why the limit cannot tell them apart and the user is asked. The cost: in 26 of the 40 overstated runs at least one voice is offered that is no one new, so the samples must make a split of one voice easy to hear (RD-06–RD-08).
+
 The echo stand-in cannot see one case the real check can miss: the echo of a second remote speaker whose lines matched no line on the other side, cut off as a voice of its own, is nobody's echo to the check (neither `EchoJudgement.coverage` nor the lines handed to the echo voices count it) and holds as a person when it clears the floor and the limit; it is unlike this side's voices (a person and the other side sat at 0.30 or less), so the likeness limit does not stop it. Nor can the stand-in see residue: its lines are the voiced 100 ms frames, and every frame of the other side counts as matched, so what it measures of `handedToEcho` is people's speech handed to the echo voices only. On a real call the check misses some of the echo's lines, and a regrouping that moves 20 s of them out of a person's voice into the echo voice is refused (above); how often that costs a recovery on a long call through the speakers is not measured here. RD-01–RD-05 in scripts/test-checklist.md check real calls.
 
 ## Debugging

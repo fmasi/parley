@@ -97,6 +97,18 @@ struct SpeakerCountRescueRefusalTests {
         #expect(verdict.candidates.isEmpty)
     }
 
+    @Test("a regrouping that fails an echo rule offers nothing, even a voice that would pass them kept apart")
+    func anEchoRuleFailingOffersNothingEvenWhenApartPasses() {
+        let regrouped = result([("S1", 300, at(0)), ("S2", 60, at(25)), ("E", 200, at(150))])
+        let echo = Judgement(clusterIDs: ["E"], coverage: 100)
+        // What holds (S2 merged back) keeps less of the echo than the clustering; with S2 apart it keeps all of it.
+        let verdict = SpeakerCountRescue.judge(regrouped, clusteringPeople: 1, clusteringEcho: echo) { r in
+            Set(r.segments.map(\.speaker)).contains("S2") ? echo : Judgement(clusterIDs: ["E"], coverage: 50)
+        }
+        #expect(!verdict.held.refused.isEmpty)
+        #expect(verdict.candidates.isEmpty)
+    }
+
     @Test("with every echo rule kept, the refusal is offered and the regrouping is not adopted")
     func offeredWhenTheEchoHolds() {
         let regrouped = result([("S1", 300, at(0)), ("S2", 60, at(25)), ("E", 200, at(150))])
