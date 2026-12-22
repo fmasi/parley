@@ -101,7 +101,7 @@ public enum RedetectCandidates {
     // MARK: - What may be offered
 
     /// Why a group of lines is not offered.
-    enum Refused: Error, Equatable {
+    enum Refused: String, Error, Equatable {
         /// No line, or a line not on the channel as given.
         case noLines
         /// A line is flagged, nobody's, or sits in an echo voice.

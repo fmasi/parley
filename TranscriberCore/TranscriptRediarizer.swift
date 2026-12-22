@@ -1151,7 +1151,7 @@ public enum TranscriptRediarizer {
                                            track: source, echoLabels: echoLabels) {
             case .success(let candidate): offered.append(candidate)
             case .failure(let why):
-                Logger.transcription.info("Re-diarize: a voice refused for likeness is not offered (\(String(describing: why), privacy: .public))")
+                Logger.transcription.info("Re-diarize: a voice refused for likeness is not offered (\(why.rawValue, privacy: .public))")
             }
         }
         if !offered.isEmpty {
