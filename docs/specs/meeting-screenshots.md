@@ -1,7 +1,8 @@
 # Meeting screenshots (spec, #209)
 
-Status: draft for the owner, 2026-12-26. No code yet. Every decision that is the owner's is marked
-**OWNER:**. Everything else is a recommendation the builder follows unless the owner says otherwise.
+Status: draft, 2026-12-26, revised the same day with the owner's first answers (§13). No code yet. Every
+decision still open for the owner is marked **OWNER:**; the ones the owner settled say **Decided:**.
+Everything else is a recommendation the builder follows unless the owner says otherwise.
 
 ## 1. What and why
 
@@ -18,8 +19,8 @@ Rules this has to keep (AGENTS.md):
 - **The audio comes first.** Nothing here runs on the capture helper, the audio queue or the XPC path.
   A screenshot that fails never affects the recording, and Parley makes no sound when it takes one (the
   tap would record that sound into the remote track and the mic into the local one).
-- **Airgap.** Screenshots never leave the Mac. They are not served over MCP and not sent to a summary
-  endpoint (§7).
+- **Airgap.** Screenshots leave the Mac by one path only: the logged, stamped MCP read under
+  `agent_access` (off by default, §7.1). Never to a summary endpoint, never by any other route.
 - **Data.** Screenshots are part of the record. The storage limit never deletes them (§5.3).
 - **No silent loss.** A press that saved nothing says so where the user can see it, and the record
   lists it.
@@ -86,8 +87,8 @@ app, Parley's own pid, and the bundle ids holding the mic (`CaptureSnapshot.capt
 
 The record says which rule chose the target (`target.rule`: `pointer`, `meeting_app`, `display`).
 
-**OWNER:** pointer-first (recommended) or call-app-first. A second shortcut for "the whole display"
-can come later if the owner wants it.
+**Decided:** pointer first, then the call app's window. A second shortcut for "the whole display" can
+come later if wanted.
 
 Window capture (`desktopIndependentWindow`) has a privacy benefit over display capture: notification
 banners, other apps and Parley's own panels are separate windows and are not in the image (§8).
@@ -101,9 +102,8 @@ banners, other apps and Parley's own panels are separate windows and are not in 
 - Ask for pixels, not points: `width/height = contentRect × pointPixelScale` from
   `SCShareableContent.info(for:)`, `captureResolution = .best`. A window that spans two displays of
   different scales is captured at the scale `info(for:)` reports.
-- Cap the long edge (default 3840 px, downscaled with ImageIO when larger). A full-screen window on a
-  5K display is 5120×2880; capped it reads the same for slides and halves the file.
-  **OWNER:** the cap (3840 recommended; "none" is an option).
+- Cap the long edge at **2560 px** (downscaled with ImageIO when larger; §5.2 says why text stays
+  readable). **Decided:** compress hard, quality does not need to be high; 2560 is the spec's number.
 - Full-screen Spaces: a full-screen Zoom window on its own Space is on screen while that Space is
   shown. A window on another Space is not under the pointer and not "on screen"; rule 2 skips it.
   Device test.
@@ -144,24 +144,50 @@ software.
 - A press is debounced (one shot per 1 s; a held key repeats `kEventHotKeyPressed` only once, but a stuck
   key or a mouse macro must not fill the disk) and capped per recording (§5.4).
 
-**OWNER:** the default combination. Candidates: ⌃⌥⌘S (free in Zoom, Teams, Meet and macOS as far as
-known; to check in M0) or none until the user sets one (safer, but users who never open Settings would
-only have the menu row). Recommended: ⌃⌥⌘S, shown in the menu row so it is discoverable.
+**OWNER:** the default combination. Recommended ⌃⌥⌘S (free in Zoom, Teams, Meet and macOS as far as
+known; M0 checks), shown in the menu row so it is discoverable. With the feature on by default (below) a
+default combination is needed, or nobody would find the shortcut.
 
-**OWNER:** whether the feature is on by default. Recommended **off**: it adds a TCC grant, and it captures
-other people's content (§8). The Settings toggle asks for Screen Recording when turned on.
+**Decided: the feature is on by default** (`screenshots` = `on`). What that means in practice is §3.3: the
+shortcut and the menu row are live during every recording from the first one, and the Screen Recording
+grant is asked for only when the user first presses, never at Setup and never by blocking anything.
 
 ### 3.3 Screen Recording, the one grant
 
 - Parley already lists Screen Recording in `CaptureReadiness`, but only for the legacy ScreenCaptureKit
-  audio path (to be retired in #221). For screenshots it is optional and requested from Settings when
-  the user turns the feature on, like Calendar, never at Setup (gotcha 12). It must **never** become a
-  requirement for recording: `CaptureReadiness.required(for:)` stays as it is, and the repair window
-  does not list it for a tap user. A test pins this.
-- Denied or revoked: a press saves nothing and the confirmation says "Screenshot not taken: Screen
-  Recording is off for Parley" with an Open Settings button. The recording is untouched. The source of
-  truth is the capture's own error (`SCStreamError.userDeclined`), not `CGPreflightScreenCaptureAccess`,
-  which may cache its answer per process the way `TCCAccessPreflight` does (gotcha 70; verify in M0).
+  audio path (to be retired in #221). For screenshots it is optional, like Calendar, never asked at Setup
+  (gotcha 12). It must **never** become a requirement for recording: `CaptureReadiness.required(for:)`
+  stays as it is, and the repair window does not list it for a tap user. A test pins this.
+
+**On by default without the grant.** The feature is on, the grant is not there yet (most users):
+
+1. The shortcut is registered and the menu row "Take Screenshot ⌃⌥⌘S" is shown during every recording.
+   Neither needs the grant.
+2. **The first press without the grant asks, once.** It is refused (nothing captured), recorded as
+   refused (§6, reason `screen_recording_not_granted`), and the confirmation panel says, in place of the
+   thumbnail: "Screenshots need Screen Recording permission. Your recording goes on either way. Parley
+   will ask when this recording ends." with **Allow after this call** and **Don't ask again**.
+   Parley does **not** call `CGRequestScreenCaptureAccess` during a recording: the system prompt can sit
+   over a shared screen, and the System Settings flow ends in a "Quit & Reopen" offer that would stop the
+   recording (an outside quit stops within 5 s, `TerminationPolicy`). Never during a recording.
+3. When the recording has ended and Parley is idle (the rename dialog closed), "Allow after this call"
+   opens Parley's own explanation and then the system request (`CGRequestScreenCaptureAccess`, which
+   opens System Settings on current macOS). If the grant needs a relaunch, Parley relaunches only while
+   idle (it already can hand over to launchd when idle, `LaunchAgentHealth`).
+4. Every later press without the grant is still refused and recorded, and still says so: a short panel
+   "Screenshot not taken: Screen Recording is off. Settings → Screenshots" (6 s). Never silent, never a
+   second ask in the same recording. "Don't ask again" stops step 3's offer, not the refusal panel; the
+   user turns the feature off in Settings to stop presses doing anything.
+5. Settings → Screenshots shows the toggle, the shortcut, the grant's state with a "Grant…" button
+   (idle only), and the privacy line (§8).
+
+`ScreenshotGrantFlow` (Core, pure) holds this: states `notAsked / askedDuringRecording / declinedForever /
+granted`, the input "press while recording", "recording ended", "grant checked", and what to show. Tested
+against every phase so that no path asks the system during a recording.
+
+- Denied or revoked mid-recording: same as 4. The recording is untouched. The source of truth is the
+  capture's own error (`SCStreamError.userDeclined`), not `CGPreflightScreenCaptureAccess`, which may
+  cache its answer per process the way `TCCAccessPreflight` does (gotcha 70; verify in M0).
 - macOS 15 asks again periodically ("…is requesting to bypass the system private window picker and
   directly access your screen and audio"), monthly since 15.1. If that dialog can appear mid-call, on a
   shared screen, that is a real cost. M0 measures when it appears on 15, 26 and 27 (at a capture? at
@@ -193,6 +219,99 @@ display capture excludes Parley's windows.
 whole screen. With `sharingType = .none` (what the island does) they would not see it, but the island's
 own note says that is unverified for ScreenCaptureKit-based sharing, and macOS 15+ is reported to ignore
 it there. Recommended: do not try to hide it; a participant seeing "Screenshot 3" is the honest outcome.
+
+### 3.6 Logitech MX Master 4 (the owner's mouse)
+
+What the device and its software offer, from Logitech's pages, the Logi Actions SDK docs and reviews
+(sources at the end of this section; Logitech's own claims are marketing copy, and everything here gets
+checked on the owner's mouse in M0):
+
+- **Buttons → keyboard shortcut, per app.** Logi Options+ assigns a button to a keyboard shortcut, globally
+  or per application ("app-specific settings"). Options+ posts the keystroke itself, under its own
+  grants; Parley needs nothing. The mouse has a dedicated thumb button that opens the Actions Ring, and
+  the haptic sense panel under the thumb.
+- **Actions Ring.** An on-screen ring of eight action slots opened from that button. Its contents can
+  change with the front app (Logitech names Zoom, Photoshop, Excel among the apps with ready sets). It
+  takes plugin actions as well as shortcuts. Per the SDK docs it needs an MX device to turn on and then
+  works with any mouse.
+- **Haptics.** Options+ can pulse as the pointer moves between ring slots. Plugins can make the mouse
+  pulse too: the plugin declares `HasHapticMapping`, defines events and raises them
+  (`PluginEvents.RaiseEvent`); each event maps to a named waveform per device (`sharp_collision`,
+  `happy_alert`, `angry_alert`, `wave`, `square`…). The MX Master 4 is, today, the only device that plays
+  haptic events. It does not run plugin actions itself; those run from the Actions Ring (or a Creative
+  Console / Loupedeck). Engadget notes Options+ must be running for haptics.
+- **Logi Actions SDK.** Plugins are written in **C#** (.NET 8, the `LogiPluginTool` .NET tool, the full
+  feature set, Windows and macOS from one source) or in **Node.js** (alpha; its docs say Windows only
+  with macOS to come, while Loupedeck's 6.3 release notes announce macOS support: check before relying on
+  it). A plugin runs inside the Logi Plugin Service, is packaged as `.lplug4` and is distributed through
+  the **Logi Marketplace** after Logitech's manual review. The SDK lists four ways a plugin reaches an
+  app: simulated keyboard input, HTTP to web services, direct communication with the app's process, or
+  the app's own SDK. Plugins can have multi-state actions and change their button images.
+- **Marketplace rules that matter to Parley.** No hidden or undisclosed functionality, no elevated
+  permissions beyond what the plugin declares, disclosed and consented data collection with a privacy
+  policy, no plugin name starting with "Logi" or "Logitech", and **no GPL-2 or GPL-3 licensed code (MIT
+  and Apache-2.0 are allowed)**. Parley is AGPL-3.0, so a Parley plugin is a separate codebase under MIT
+  or Apache-2.0, sharing no Parley source.
+
+**v1 (no Parley code beyond the shortcut):** map a button to ⌃⌥⌘S in Options+. Settings → Screenshots
+shows these steps (M0 confirms the wording against the current Options+):
+
+1. Open Logi Options+, choose the MX Master 4.
+2. Pick a button you don't use in calls (the haptic sense panel's press or a thumb button; **not** the
+   back/forward buttons in a browser profile, which a call in Chrome needs to leave alone).
+3. Choose "Keyboard shortcut", press ⌃⌥⌘S. Leave it under "All applications", so it works whichever app is
+   in front; or add it to the Zoom / Chrome / Teams profiles only.
+4. Optionally put the same shortcut in a slot of the Actions Ring.
+
+Parley's Carbon hotkey receives the keystroke Options+ posts like a typed one (M0 verifies), and consumes
+it, so the call app never sees it. No haptic answer in v1: the pulse would have to come from a plugin.
+
+**Later (M7): a Parley Logi plugin.** Actions: **Take Screenshot**, **Mark Moment** (a bookmark at the
+current time; needs a small spec of its own), and **Start/Stop Recording** (**OWNER:** whether a plugin
+may start and stop recordings; meeting sensing never starts or stops without a click, and a press on the
+mouse is a deliberate act, so it fits the rule). A haptic answer per press: `happy_alert` when the shot was
+saved, `angry_alert` when it was refused. A multi-state icon for "recording" / "not recording".
+
+What Parley would have to expose for it, and the choice:
+
+| Way | Local only | Who can use it | Verdict |
+|---|---|---|---|
+| Keyboard shortcut only | yes | anyone who can post keys | Works today; no result comes back, so no honest haptic. |
+| URL scheme (`parley://screenshot`) | yes | **any** app or web page (a browser asks once, then opens it) | Rejected: a web page could start or stop a recording or take shots. |
+| Unix socket / Mach service | yes | any local process, unless Parley checks the peer's signature | Rejected: a listener, plus peer validation Parley would own; against the spirit of "no listener". |
+| **Apple Events** (a scripting dictionary, `.sdef`) | yes | only apps the user allowed in **Privacy & Security → Automation** (macOS asks once per sending app) | **Recommended.** Each command answers with a status the plugin turns into a pulse. |
+
+The Apple Events surface: `take screenshot` → `taken n` / `refused <reason>`; `mark moment`; `recording
+state` → `idle / recording / transcribing`; and, if the owner says so, `start recording` / `stop
+recording`. **It carries commands and status only, never meeting content**: no transcript text, no
+names, no images, no file paths. Otherwise it would be a third path out, which AGENTS.md forbids. The
+plugin (running in the Logi Plugin Service, which would be the sending app in the Automation prompt)
+sends the event; it holds no data of Parley's. Recording state is asked for when the plugin needs it
+(after a press), never pushed and never polled on a timer.
+
+Security and App Store: a scripting dictionary is ordinary in sandboxed apps (the target needs no
+entitlement; the sender does, which is Logitech's concern). No new App Store blocker. The commands are
+safe to receive from an allowed app: screenshots only while recording, refused otherwise, debounced and
+capped as a key press is. A plugin on Logitech's marketplace is a second product to maintain and review;
+**OWNER:** whether to build it at all, and whether to publish it or keep it for personal use (a `.lplug4`
+can be installed locally).
+
+Sources:
+[Logitech, MX Master 4 product page](https://www.logitech.com/en-my/shop/p/mx-master-4.910-007565) ·
+[Logitech, haptic feedback in Options+](https://www.logitech.com/en-us/software/haptics) ·
+[Logitech, Options+](https://www.logitech.com/en-us/software/options) ·
+[Actions SDK: getting started](https://logitech.github.io/actions-sdk-docs/getting-started) ·
+[Actions SDK: plugin basics](https://logitech.github.io/actions-sdk-docs/plugin-basics) ·
+[Actions SDK: C# introduction](https://logitech.github.io/actions-sdk-docs/csharp/plugin-development/introduction) ·
+[Actions SDK: Node.js introduction](https://logitech.github.io/actions-sdk-docs/nodejs/introduction/) ·
+[Actions SDK: haptics, getting started](https://logitech.github.io/actions-sdk-docs/csharp/haptics/haptics-getting-started) ·
+[Actions SDK: supported devices](https://logitech.github.io/actions-sdk-docs/supported-devices) ·
+[Actions SDK: plugin approval guidelines](https://logitech.github.io/actions-sdk-docs/plugin-approval-guidelines) ·
+[Loupedeck 6.3 release notes (Node.js on macOS)](https://loupedeck.com/us/?p=6192) ·
+[Engadget, MX Master 4](https://www.engadget.com/computing/accessories/the-logitech-mx-master-4-is-here-with-haptic-feedback-less-rubber-and-the-same-shape-070129314.html) ·
+[Macworld review](https://www.macworld.com/article/2928916/logitech-mx-master-4-mouse-review.html) ·
+[Tom's Hardware](https://www.tomshardware.com/peripherals/gaming-mice/logitech-launches-mx-master-4-flagship-productivity-mouse-the-best-mouse-weve-tested-adds-haptic-feedback-circular-action-ring-shortcuts) ·
+[BGR review](https://bgr.com/2041897/logitech-mx-master-4-review)
 
 ## 4. Timing: the place on the timeline
 
@@ -242,12 +361,37 @@ at `.json` only; `StorageManager` at `.m4a` only.
 
 ### 5.2 Format and size
 
-HEIC through ImageIO (`kCGImageDestinationLossyCompressionQuality` 0.8; the hardware encoder on Apple
-Silicon). Expected 0.3–1 MB per shot at 3840 px for slides and screens (to measure in M0 on the M1 Air,
-with the encode time). PNG is lossless but 3–10 MB per shot of a busy screen.
+**Decided: compress hard.** HEIC through ImageIO, long edge capped at **2560 px**, quality
+(`kCGImageDestinationLossyCompressionQuality`) **0.55**, 8-bit SDR, sRGB, no alpha, no metadata beyond
+the pixel size (no location, no window title). The hardware HEVC encoder on Apple Silicon.
 
-**OWNER:** HEIC (recommended) or PNG. The audio is the record; the image is context, and text on a slide
-is as legible in HEIC at 0.8.
+Estimated size per shot (to be measured in M0 on the M1 Air, with the encode time; the numbers below are
+estimates, not measurements):
+
+| Content | Pixels | Estimate |
+|---|---|---|
+| A slide (flat background, text, a chart) | 2560×1440 | 80–200 KB |
+| A shared document or spreadsheet | 2560×1440 | 150–350 KB |
+| A gallery of video tiles, a photo | 2560×1440 | 250–500 KB |
+
+A heavy meeting of 40 shots is then ~5–15 MB, against ~60 MB for an hour of AAC.
+
+Why text on a shared slide stays readable at these settings:
+
+- **The share is already smaller than the cap.** Zoom, Teams and Meet send a shared screen at up to
+  1080p (often less) and the receiving window shows that stream, so capturing a call window above
+  ~1920 px adds no detail that was ever sent. 2560 keeps a margin over 1080p.
+- **Downscaling only removes Retina doubling.** The cap only acts on a window wider than 2560 px, which
+  on a Mac means a Retina window over 1280 points. Halving it gives one pixel per point: text looks as it
+  would on a non-Retina display, where a 12 pt line is still readable.
+- **HEVC at 0.55 keeps high-contrast edges.** Its artefacts show first in gradients, photos and faces;
+  dark text on a flat slide background is what intra-frame HEVC encodes best.
+- **M0 checks it objectively**: Vision's text recognition (on-device) on 20 real slides and documents,
+  at 2560/0.55 against the uncapped PNG; the settings stand if the recognised text matches at ≥ 98 % of
+  characters, else the quality goes up in 0.05 steps.
+
+`screenshot_quality` and `screenshot_max_long_edge` are config keys (0.3…0.9, 1280…5120) for anyone who
+wants more; no Settings control. PNG is not offered.
 
 Each image's SHA-256 is recorded (§6). The images can then be checked against the transcript later, in
 keeping with the courtroom-grade record.
@@ -255,12 +399,11 @@ keeping with the courtroom-grade record.
 ### 5.3 The storage limit
 
 Screenshots are treated **like transcripts, not archives**: `StorageManager` never deletes them. They are
-small next to audio (a heavy meeting: 30 shots ≈ 20 MB; an hour of AAC ≈ 60 MB), and they are content the
+small next to audio (a heavy meeting: 40 shots ≈ 5–15 MB; an hour of AAC ≈ 60 MB), and they are content the
 user chose to keep, one at a time. `StorageManager` already deletes `.m4a` only; a test pins that a `.heic`
 next to a candidate archive survives a pass.
 
-**OWNER:** never deleted (recommended), or counted into the limit and deleted with the archive of the same
-session. The second would mean the limit is no longer "hours of audio" and needs its own setting.
+**Decided:** never deleted by the storage limit.
 
 ### 5.4 Limits
 
@@ -280,7 +423,7 @@ never names an image that is not there):
 ```json
 {"v":1,"n":3,"file":"093000-weekly.shot-003.heic","chunk":1,"chunk_offset_seconds":123.456,
  "captured_at":"2026-12-26T09:42:34.210Z","trigger":"hotkey","rule":"pointer",
- "app":"us.zoom.xos","pixels":[3840,2160],"bytes":512340,"sha256":"…","format":"heic"}
+ "app":"us.zoom.xos","pixels":[2560,1440],"bytes":182340,"sha256":"…","format":"heic"}
 ```
 
 A failed press appends `{"v":1,"refused":"screen_recording_denied","chunk":1,"chunk_offset_seconds":…}`.
@@ -318,7 +461,7 @@ journal is folded first and the renamer moves the images with everything else.
     "items": [
       {"n": 3, "file": "093000-weekly.shot-003.heic", "offset_seconds": 1923.456, "time_source": "clock",
        "trigger": "hotkey", "rule": "pointer", "app": "us.zoom.xos",
-       "pixels": [3840, 2160], "bytes": 512340, "sha256": "…", "format": "heic"}
+       "pixels": [2560, 1440], "bytes": 182340, "sha256": "…", "format": "heic"}
     ],
     "refused": [{"offset_seconds": 2011.2, "reason": "screen_recording_denied"}],
     "journal_lines_skipped": 0
@@ -341,29 +484,123 @@ journal is folded first and the renamer moves the images with everything else.
 | Place | v1 |
 |---|---|
 | Meetings window detail | **Yes.** A thumbnail at its line, with the time; click opens it in Quick Look; "Reveal in Finder". Thumbnails made off main with `CGImageSourceCreateThumbnailAtIndex`, bounded on the window's `FolderReads`. The header says "3 screenshots". A line's Play still plays from the line. |
-| Library index | The count only (`MeetingRecord`, `rulesVersion` bumped). No image, no OCR text. |
-| Rename dialog | **No.** It is about voices. **OWNER:** whether a thumbnail strip would help identify speakers (it might: a video tile with a name). |
+| Library index | One row per screenshot (meeting, `n`, offset, the line it falls on, file name, SHA-256, pixels, bytes), so the Meetings window and the MCP server list them without opening the transcript; `MeetingRecord.rulesVersion` and `LibraryDatabase.schemaVersion` bumped. Never the image itself and no OCR text: the index is a plaintext, rebuildable copy excluded from backups. |
+| Rename dialog | **No** (**Decided**). It is about voices. |
 | Completion notice | "3 screenshots" in the body. |
 | Summary, endpoint route | **Never.** Not the images, not text read from them. |
 | Summary, on-device route | **No in v1.** The macOS 27 SDK's FoundationModels has `Transcript.ImageAttachment` (`@available(macOS 27.0)`), so Apple's on-device model can take images from 27 on; macOS 15 and 26 cannot. A later milestone could give the on-device summary the images (27+) or on-device OCR text (Vision, any version) as context (§11, M6). **OWNER:** whether, and which, then. Any text read from an image that reaches an endpoint would be a new transmission and would need its own disclosure stamp; the recommendation is that it never does. |
-| MCP server | **No images, ever, unless the owner decides otherwise.** AGENTS.md's airgap says "no audio"; this spec adds "no images" to that sentence. `get_meeting` may say `screenshot_count` (a metadata read, logged like the others). **OWNER:** the count, or nothing at all. |
+| MCP server | **Yes** (**Decided**): agents can draw on the screenshots, under the existing `agent_access` gate, logged before returning and stamped as transmitted. §7.1. |
 | CLI | `transcribe` of a file has no screenshots. Nothing to add. |
 | "Transcribe a File…" | No screenshots (no recording running, the shortcut is not registered). |
+
+### 7.1 Screenshots over MCP (Decided: agents may read them)
+
+The owner wants agents to draw on the screenshots. This is a new kind of content leaving Parley, so it
+goes through every rule the text reads already follow (AGENTS.md airgap, `MCPServer`, `AgentAccessLog`,
+`AgentAccessStamp`), plus a few of its own.
+
+**The tool.** A seventh tool, appended after the six (their order is fixed, `MCPTools`):
+
+```
+get_screenshots(id: string, from: integer ≥ 1 = 1, limit: integer 1…4 = 2)
+```
+
+Read-only annotations like the others, `additionalProperties: false`, strict `Arguments` (an unknown name,
+`"2"`, `2.5`, `limit: 5` refused with a sentence, nothing read). It answers:
+
+1. a `text` item, compact JSON as the other tools give, with `index` as always, and per screenshot `n`,
+   `offset_seconds`, `time` ("00:12:34"), `line` (the transcript line it falls on, the same ordinal
+   `get_transcript` prints as `#42`), `app` (display name, e.g. "Zoom"), `pixels` as served, and
+   `next_from` when there are more; `_untrusted` as today (there are no name fields here, but the key is
+   kept for shape);
+2. one `image` item per screenshot: `{"type": "image", "data": "<base64>", "mimeType": "image/jpeg"}`.
+
+**Served as JPEG, not HEIC.** The stored HEIC is decoded and re-encoded per call with ImageIO, long edge
+≤ 1568 px, quality 0.7, sRGB, no metadata: HEIC is not an image type MCP clients can be relied on to
+accept (Claude's API takes JPEG, PNG, GIF and WebP), and 1568 px is about what such clients scale an image
+to anyway. Expected 100–250 KB per image. Caps per answer: at most 4 images and 1.5 MB of image bytes
+(≈ 2 MB of base64); an image that would pass the byte cap ends the page (`next_from`), and a single image
+over it is re-encoded smaller once, then left out with `cut: "too_large"`.
+
+**Elsewhere in the tools.** `get_meeting` gains `screenshots: [{n, time, line, app}]` (metadata, no
+pixels). `get_transcript` prints a marker line in the fenced body where a shot falls:
+`[#42 00:12:34] [screenshot 3 · Zoom]`, so an agent knows when to ask. `search_meetings` does not search
+images.
+
+**The gate, the log, the stamp — the same order as every read:**
+
+1. `agent_access` off: the `isError` that says where to turn it on; nothing opened, no image read. The
+   Settings → Agents confirmation copy adds "and the screenshots taken in your meetings".
+2. Read the screenshot rows from the index (`LibraryReader`, per call). Read each file: its path is built
+   lexically from the index's root, the `MeetingKey`'s day folder and a file name that must match
+   `<session id>.shot-<digits>.heic` exactly (`SessionRenamer.belongs` and a stricter pattern; anything
+   else, e.g. a `/` or `..` from a tampered transcript, is refused); opened `O_NOFOLLOW`, over 32 MB not
+   read, bounded on a `FolderReads` of its own (10 s). The SHA-256 must equal the index's (and so the
+   transcript's): a file changed since it was taken is not served, the answer says so (`cut:
+   "changed_since_taken"`).
+3. **Log first.** A new `AgentAccessEntry.Kind`, `screenshot`, with the meeting id and a new count field
+   `images` (the shot numbers are not logged; the count is enough, as `lines` is for text). `fsync`ed
+   before the answer; if the line cannot be written, the answer is the `isError` and no image leaves.
+4. Answer.
+5. The app's `AgentAccessStamp` folds the read into `metadata.disclosure` like any content read:
+   `agent_access.kinds` gains `screenshot` (an older build already counts an unknown kind as content),
+   `transcript_transmitted_to` gains `agent (<client>)`, and a new key `screenshots_transmitted: true`
+   (only ever goes from absent to true, `TranscriptDisclosure.merged`). The Meetings window's line reads
+   "Read by an agent: Claude Desktop (transcript, screenshots), first on …".
+
+**Never sent:** window titles (not stored at all), the image's file name or path, EXIF/HEIC metadata, the
+SHA-256 (not useful to an agent and a fingerprint of the content), the journal, refused presses' reasons
+beyond a count.
+
+**AGENTS.md, the airgap rule, proposed wording.** Today: "…over stdio only (`Parley mcp`), read-only: no
+network listener, no write tools, and no audio. Every read is logged…". Proposed:
+
+> …over stdio only (`Parley mcp`), read-only: no network listener, no write tools, and no audio.
+> Screenshots leave only through that logged read (`get_screenshots`), re-encoded as JPEG, never with a
+> window title, a file path or image metadata. Every read is logged…
+
+and, if M7 lands, after "Not a third path: …":
+
+> Parley's Apple Events (scripting) carry commands and their status only, never meeting content.
+
+**What changes in the tests and fixtures:**
+
+- `SwiftTests/TranscriberTests/fixtures/mcp-tools.golden.json`: the seventh tool and `get_meeting`'s and
+  `get_transcript`'s described outputs.
+- MCP tools / server suites: `tools/list` has seven in fixed order; strict arguments for the new tool;
+  the gate off opens nothing (a fake folder records no read); the log line is written before the answer
+  and a failing log returns the `isError` with no `image` item; image items are JPEG, ≤ 1568 px, ≤ 4, ≤ the
+  byte cap, `next_from` correct; a tampered file name (`../x`, `/abs`, another session's id) and a
+  symlinked file are refused; a SHA-256 mismatch is not served; a missing file is reported, not an error
+  for the whole answer; every protocol era (`2026-07-28` and the `initialize` versions) carries image
+  content the same way.
+- `AgentAccessLog`: `Kind.allCases` has `screenshot`; `isContent` is true; the entry's `images` field
+  round-trips and is absent on text reads.
+- `AgentAccessStamp` / `TranscriptDisclosure`: a `screenshot` read sets `screenshots_transmitted`, adds the
+  kind, never clears either; an older build's stamper treats it as content (fixture line).
+- `AgentAccessSetup`: the confirmation copy snapshot.
+- `LibraryDatabase`: the `screenshots` table, schema version bump and rebuild; `MeetingRecord` rules
+  version; `LibraryWindowText.readByAgent` with screenshots.
+- `MCPSourceGuardTests` (`Parley mcp` never resolves `AppPaths.dataDirectory`, never takes the instance
+  lock): still green; the image read uses the index's root, not the data folder.
 
 ## 8. Privacy
 
 - Screenshots hold other people's content: their faces on video tiles, their slides, their shared
   documents, sometimes their chat. Parley's audio recording already raises the consent question; images
-  add to it. The Settings toggle says, once, when turned on: "Screenshots capture what other people
-  share and show. Take them only where you are allowed to."
-- They stay on the Mac, in the recordings folder, like the audio (backups included, as for audio).
+  add to it. With the feature on by default, this line is in the one-time grant explanation (§3.3, step
+  3) and under the toggle in Settings: "Screenshots capture what other people share and show. Take them
+  only where you are allowed to."
+- They stay on the Mac, in the recordings folder, like the audio (backups included, as for audio). The
+  one way out is an agent's read the user turned on (§7.1), logged and stamped in the transcript.
 - Window capture keeps out notifications, other apps and Parley's own panels. Display capture (rule 3)
   keeps out Parley only; it says so in the confirmation ("whole display").
 - Windows a vendor marks as not shareable (`NSWindow.sharingType = .none`, some password managers and DRM
   players) come out blank or missing; that is the vendor's choice and Parley does not work around it.
 - No face detection or recognition runs on screenshots, now or later, without a spec of its own: it would
   be biometric processing (AGENTS.md's voice-print rules are the model).
-- Logs: counts, rule, format, sizes and failure reasons `.public`; the target app's bundle id `.public`
+- Logs: counts, rule, format, sizes and failure reasons `.public`; an MCP image read logs the tool, the
+  image count and the client name `.public`, the meeting id `.private`, as the text reads do; the target app's bundle id `.public`
   (it is an app, not a person); file names and paths `.sensitive`; window titles never logged.
 - The journal and the metadata hold no window titles and no text from the image.
 
@@ -377,13 +614,17 @@ Core (`TranscriberCore`, tested with fakes):
 - `ScreenGeometry.swift`: Cocoa ↔ Quartz, display under a point, pixel size and the cap.
 - `ScreenshotShortcut.swift`: the combination, its validation, its display string.
 - `ScreenshotPolicy.swift`: may a press be taken now (phase recording, feature on, debounce, cap, disk).
+- `ScreenshotGrantFlow.swift`: §3.3's ask-once flow; never asks the system during a recording.
 - `ScreenshotJournal.swift`: append (through an `IO` seam), read, torn lines.
 - `ScreenshotTimeline.swift`: §4; `ScreenshotPlacement.swift`: offset → line.
 - `ScreenshotMetadata.swift`: the fold into `metadata.screenshots`; `SessionRenamer`'s rewrite; the carry
   for the transcript's other writers.
 - `ScreenshotCapturing` (protocol seam): `windows() async throws -> WindowSnapshot`,
   `capture(_ target:, maxLongEdge:) async throws -> CGImage`. `ScreenshotEncoder` (ImageIO, in Core: it is
-  CoreGraphics and ImageIO only, testable on a synthetic `CGImage`).
+  CoreGraphics and ImageIO only, testable on a synthetic `CGImage`): HEIC for storage, JPEG for MCP.
+- MCP (§7.1): `get_screenshots` in `MCPTools`; `MCPScreenshotReads` (the lexical path, the name pattern,
+  `O_NOFOLLOW`, the bound, the SHA-256 check, the re-encode and the caps); `AgentAccessEntry.Kind.screenshot`
+  and `images`; `TranscriptDisclosure`'s `screenshots_transmitted`; the index's `screenshots` table.
 
 App (`TranscriberApp`, thin):
 
@@ -395,9 +636,11 @@ App (`TranscriberApp`, thin):
   shortcut recorder, permission state, the mouse-software note).
 - `Views/MeetingDetailView.swift`: thumbnails at their lines.
 
-Config: `screenshots` (`off` default / `on`), `screenshot_shortcut`, `screenshot_format` (`heic` / `png`),
-`screenshot_max_long_edge` (3840), `screenshot_max_per_recording` (500). Read tolerantly: anything unknown
-is `off` / the default. Docs move with the code: `docs/parameters.md`, the CLAUDE.md file map,
+Config: `screenshots` (`on` default / `off`), `screenshot_shortcut` (`ctrl+opt+cmd+s`),
+`screenshot_max_long_edge` (2560, clamped 1280…5120), `screenshot_quality` (0.55, clamped 0.3…0.9),
+`screenshot_max_per_recording` (500). Read tolerantly: anything unknown is the default; a value that is
+not `"off"` reads as `on` (the feature is on unless turned off). The grant flow's state
+(`screenshot_permission_prompt`: `not_asked` / `asked` / `declined`) lives beside them. Docs move with the code: `docs/parameters.md`, the CLAUDE.md file map,
 `docs/pipeline.md` "Files beside the recording", the checklist.
 
 ## 10. Test plan
@@ -414,6 +657,11 @@ Unit (Swift Testing, `SwiftTests/TranscriberTests/`, red first):
   string; unknown string reads as none.
 - **Policy**: refused when not recording, during an import, while starting or transcribing, feature off,
   inside the debounce, at the cap, below the disk threshold.
+- **Grant flow**: first press without the grant → refused, recorded, the one-time panel; second press in
+  the same recording → the short refusal panel, no second ask; the system request only after the
+  recording ends and only while idle; "Don't ask again" stops the offer, never the refusal panel; a
+  revoked grant mid-recording; no path calls the system request in `.recording`, `.transcribing` or with
+  a start in flight (exhaustive over the phases).
 - **Journal**: append/read round trip; torn last line closed and skipped; a line before its image never
   written (order enforced through the seam); unknown version kept aside; refusal lines.
 - **Timeline**: equals `TranscriptMerger`'s placement on the same chunks; a resumed session (re-anchored
@@ -424,10 +672,10 @@ Unit (Swift Testing, `SwiftTests/TranscriberTests/`, red first):
   the renamer rewrites `items[].file`; rediarize, disclosure stamp, storage mark and speaker rename keep the
   block.
 - **Storage**: a pass never deletes a `.heic`.
-- **Airgap guards**: the summary prompt with screenshots equals the prompt without (snapshot); the MCP
-  golden (`fixtures/mcp-tools.golden.json`) has no image field beyond the count, if any;
-  `CaptureReadiness.required(for: .coreAudioTap)` never contains Screen Recording.
-- **Encoder**: a synthetic `CGImage` encodes to HEIC/PNG of the right size; SHA-256 of the written bytes.
+- **Airgap guards**: the summary prompt with screenshots equals the prompt without (snapshot);
+  `CaptureReadiness.required(for: .coreAudioTap)` never contains Screen Recording; the MCP changes of §7.1.
+- **Encoder**: a synthetic `CGImage` encodes to HEIC at the cap and quality, and to JPEG ≤ 1568 px for MCP;
+  no metadata in either; SHA-256 of the written bytes.
 
 Device (scripts/test-checklist.md, the measurement in the PR):
 
@@ -435,7 +683,10 @@ Device (scripts/test-checklist.md, the measurement in the PR):
 - Two displays, Retina + external 1×, the call on the external.
 - Screen Recording not granted, granted, revoked mid-recording (the recording must be untouched).
 - The periodic macOS 15 prompt: when does it appear?
-- Shortcut taken by another app; mouse button mapped in Logi Options+.
+- Shortcut taken by another app; an MX Master 4 button and an Actions Ring slot mapped to ⌃⌥⌘S in Options+.
+- The first press with no grant: the panel, the recording untouched, the ask after the call.
+- An agent (Claude Desktop) calls `get_screenshots`: the images arrive, the access log line, the stamp,
+  the Meetings window's "Read by an agent" line; `agent_access` off: nothing.
 - Crash (kill -9) after three shots → relaunch → salvage keeps three, placed.
 - Rename at Stop (pending name) moves the images and the journal is gone.
 - On the M1 Air 8/16 GB: capture + encode time and peak memory per shot, file size; no audio overrun
@@ -446,17 +697,22 @@ Device (scripts/test-checklist.md, the measurement in the PR):
 - **M0, spike (throwaway app, no repo code).** Verify: Carbon hotkey modifier rules on 15/26/27; global
   mouse monitor without a grant; `SCScreenshotManager` with Screen Recording granted (prompt cadence,
   indicator); `SCContentSharingPicker` without the grant, and its filter in `SCScreenshotManager`; HEIC
-  size and time on the M1 Air; whether `sharingType = .none` hides a panel from Zoom's screen share.
+  size and time on the M1 Air at 2560 / 0.55, and the OCR readability check of §5.2; whether
+  `sharingType = .none` hides a panel from Zoom's screen share; whether a grant given mid-run takes effect
+  without a relaunch; on the owner's MX Master 4, that a key posted by Options+ fires the Carbon hotkey.
   Output: a dated note in `docs/benchmarks/`, and the owner's answers to §3.4 and §3.5.
 - **M1, Core.** §9's Core files and §10's unit tests. No UI.
 - **M2, capture.** Settings, the permission, the hotkey while recording, the menu row, capture, the
   journal, the confirmation.
 - **M3, the record.** Finalize and salvage fold, renamer and writer carry, completion notice, the
-  Meetings window's thumbnails, the library count.
-- **M4, release.** Docs, checklist, device tests. Default off.
+  Meetings window's thumbnails, the index's screenshot rows.
+- **M3b, MCP.** §7.1, with the AGENTS.md wording in the same PR.
+- **M4, release.** Docs, checklist, device tests, the Options+ steps in Settings. Default on.
 - **M5 (later; OWNER: whether).** Native extra mouse buttons through an active event tap (Accessibility).
 - **M6 (later; OWNER: whether).** On-device OCR of screenshots (Vision) for search in the Meetings window,
   and images (macOS 27+ `ImageAttachment`) or OCR text as context for the on-device summary only.
+- **M7 (later; OWNER: whether).** The Apple Events dictionary (§3.6) and a Parley Logi plugin (C#, MIT or
+  Apache-2.0, its own repository).
 
 ## 12. App Store blockers
 
@@ -466,23 +722,32 @@ v1 adds none:
 - ScreenCaptureKit screenshots with the Screen Recording grant are allowed in the Mac App Store (the grant
   must be justified in review).
 - ImageIO, Quick Look: public, sandbox-safe.
+- The MCP image read adds nothing new: the MCP server's own App Store questions are those of #152.
+- M7's scripting dictionary is ordinary for a sandboxed target app; no row.
 
 M5 would add one row to `docs/app-store-blockers.md`: an active `CGEventTap` needs Accessibility, which a
 sandboxed app cannot be granted; the alternative is the keyboard shortcut mapped in the mouse's software.
 The row goes in the PR that adds the tap.
 
-## 13. Owner decisions, in one list
+## 13. Owner decisions
 
-1. OWNER: Target rule: pointer first (recommended) or call app first (§2.3).
-2. OWNER: Long-edge cap: 3840 px (recommended) or none (§2.4).
-3. OWNER: Default shortcut: ⌃⌥⌘S (recommended) or none until set (§3.2).
-4. OWNER: Feature on by default: off (recommended) (§3.2).
-5. OWNER: After M0: grant mode (recommended), picker mode, or both (§3.4).
-6. OWNER: Hide the confirmation from a screen share or not (recommended: don't try) (§3.5).
-7. OWNER: Flat files (recommended) or a folder per recording (§5.1).
-8. OWNER: HEIC (recommended) or PNG (§5.2).
-9. OWNER: Screenshots never deleted by the storage limit (recommended) or deleted with the archive (§5.3).
-10. OWNER: Thumbnails in the rename dialog (recommended: no) (§7).
-11. OWNER: On-device OCR / summary context later (§7, M6).
-12. OWNER: MCP: the count only (recommended) or nothing (§7).
-13. OWNER: Native mouse buttons through Accessibility later (M5).
+Settled (2026-12-26):
+
+- Decided: target rule, pointer first, then the call app's window (§2.3).
+- Decided: on by default; the grant is asked for once, after the call, never blocking (§3.2, §3.3).
+- Decided: never deleted by the storage limit; compressed hard: HEIC, 2560 px, 0.55 (§5.2, §5.3).
+- Decided: no thumbnails in the rename dialog (§7).
+- Decided: agents may read screenshots over MCP, gated, logged and stamped (§7.1).
+- Decided: v1 mouse trigger is an MX Master 4 button mapped to the shortcut in Options+ (§3.6).
+
+Still open:
+
+1. OWNER: Default shortcut ⌃⌥⌘S (recommended) (§3.2).
+2. OWNER: After M0: grant mode (recommended), picker mode, or both (§3.4).
+3. OWNER: Hide the confirmation from a screen share or not (recommended: don't try) (§3.5).
+4. OWNER: Flat files (recommended) or a folder per recording (§5.1).
+5. OWNER: The AGENTS.md airgap wording of §7.1, as proposed or changed.
+6. OWNER: On-device OCR / summary context later (§7, M6).
+7. OWNER: Native mouse buttons through Accessibility later (M5).
+8. OWNER: Build the Apple Events surface and a Logi plugin (M7); if so, may it start/stop recordings, and
+   publish on the Logi Marketplace or keep it local (§3.6).
