@@ -49,7 +49,7 @@ The CSV of samples and a JSON summary per run go to `$RUNNER_TEMP/memory-fit` (n
 - The sources need the macOS 26 SDK (#297). The workflow selects the newest `Xcode_26*.app` on the
   `macos-15` image and fails naming what is there if none is.
 
-## A reference run (local, not the runner)
+## A reference run (local only, not the runner)
 
 On an M5 Pro (macOS 27.3, release build of this branch, 2026-12-26), `ES2004a` end to end:
 
@@ -59,7 +59,9 @@ On an M5 Pro (macOS 27.3, release build of this branch, 2026-12-26), `ES2004a` e
 | `neural_engine` | 246 MiB | 366 MiB | 23 s | 172 → 246 MiB |
 
 The diarizer on the GPU is what sets the peak (about 0.6 GB on top of the ASR); on the Neural Engine its
-weights and buffers live outside Parley's footprint. Compare runner numbers only with runner numbers.
+weights and buffers live outside Parley's footprint. Compare runner numbers only with runner numbers: no
+runner number exists yet. A dispatched workflow must be on the default branch, so the first runner measurement comes
+after this lands.
 
 ## Running it locally
 
@@ -68,4 +70,11 @@ python3 scripts/dev.py --build                    # release bundle in dist/, not
 bash scripts/memory-fit.sh dist/Parley.app/Contents/MacOS/Parley /tmp/memory-fit
 ```
 
-Never on a real recording: the script only takes the AMI fixture.
+Never on a real recording: the script only takes the AMI fixture. Each local run works in a fresh throwaway home whose
+model cache is a copy of yours: when your own cache has no speech model, every run downloads it again (~500 MB) into
+that copy and drops it with the home. Open Parley's Setup once, or run `Parley download-models --asr` outside the
+script, to keep it.
+
+A run that measured nothing (no sample, no kernel peak), or measured another configuration (the config was not read,
+or the diarizer logged other `computeUnits` than the run's), fails with a `NOT MEASURED` line instead of a table that
+looks fine.

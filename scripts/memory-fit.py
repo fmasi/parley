@@ -30,24 +30,27 @@ import tempfile
 import threading
 import time
 
-# (stage, substring of the log line that starts it), checked in order; the last match wins for a line.
+# (stage, regex the log line that starts it must match from its start), checked in order; the last match wins.
 MARKERS = [
-    ("asr-load", "Loading FluidAudio model (Parakeet)"),
-    ("asr", "Transcribing: "),
-    ("diarize+vad", "FluidAudio diarization starting"),
-    ("diarize+vad", "Loading FluidAudio diarization models"),
-    ("diarize+vad", "Loading Silero VAD model"),
-    ("assemble", " transcription: "),
-    ("assemble", "Total segments after merge"),
-    ("done", "Transcription pipeline complete"),
+    ("asr-load", re.compile(r"Loading FluidAudio model \(Parakeet\) from cache")),
+    ("asr", re.compile(r"Transcribing: .* with FluidAudio")),
+    ("diarize+vad", re.compile(r"FluidAudio diarization starting")),
+    ("diarize+vad", re.compile(r"Loading FluidAudio diarization models from cache")),
+    ("diarize+vad", re.compile(r"Loading Silero VAD model from cache")),
+    ("assemble", re.compile(r"(System|Mic)(-\d+)? transcription: \d+ segments")),
+    ("assemble", re.compile(r"Total segments after merge")),
+    ("done", re.compile(r"Transcription pipeline complete")),
 ]
+# What proves which config a run used (ConfigManager, FluidAudioDiarizer): a run on the defaults is not the run asked for.
+CONFIG_DEFAULTS = "Config not found or invalid, using defaults"
+COMPUTE_UNITS = re.compile(r"computeUnits=(\w+)")
 MIB = 1048576
 
 
 def stage_of(message: str) -> str | None:
     found = None
-    for stage, needle in MARKERS:
-        if needle in message:
+    for stage, pattern in MARKERS:
+        if pattern.match(message):
             found = stage
     return found
 
@@ -94,8 +97,11 @@ def parse_time_l(text: str) -> dict[str, int]:
 class LogFollower:
     """`log stream` on Parley's subsystem; records (monotonic time, stage) for every marker line."""
 
-    def __init__(self) -> None:
+    def __init__(self, image_path: str) -> None:
+        self.image_path = image_path
         self.events: list[tuple[float, str]] = []
+        self.compute_units: list[str] = []
+        self.config_defaulted = False
         self.lock = threading.Lock()
         self.proc: subprocess.Popen[str] | None = None
         self.ready = threading.Event()
@@ -104,7 +110,7 @@ class LogFollower:
         try:
             self.proc = subprocess.Popen(
                 ["/usr/bin/log", "stream", "--level", "info", "--style", "ndjson",
-                 "--predicate", 'subsystem == "eu.fmasi.parley"'],
+                 "--predicate", 'subsystem == "eu.fmasi.parley" AND processImagePath == "%s"' % self.image_path],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         except OSError:
             return False
@@ -121,6 +127,12 @@ class LogFollower:
                 message = json.loads(line).get("eventMessage", "")
             except ValueError:
                 continue
+            units = COMPUTE_UNITS.search(message)
+            with self.lock:
+                if units:
+                    self.compute_units.append(units.group(1))
+                if CONFIG_DEFAULTS in message:
+                    self.config_defaulted = True
             stage = stage_of(message)
             if stage:
                 with self.lock:
@@ -151,6 +163,8 @@ def main() -> int:
     parser.add_argument("--label", required=True, help="name of this run (file names and the table's heading)")
     parser.add_argument("--out-dir", required=True, help="folder for the CSV and JSON")
     parser.add_argument("-i", "--interval", type=float, default=1.0, help="seconds between samples (default 1)")
+    parser.add_argument("--expect-units", help="fail unless the diarizer logged exactly these computeUnits "
+                        "(and the config was read, not defaulted)")
     parser.add_argument("--summary", help="append the Markdown table to this file (e.g. $GITHUB_STEP_SUMMARY)")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command to measure")
     args = parser.parse_args()
@@ -161,7 +175,8 @@ def main() -> int:
         parser.error("--interval must be positive")
     os.makedirs(args.out_dir, exist_ok=True)
 
-    follower = LogFollower()
+    # Only this binary's lines: the installed app, or another run, logs to the same subsystem.
+    follower = LogFollower(os.path.realpath(command[0]))
     have_log = follower.start()
     if not have_log:
         print("memory-fit: log stream unavailable; every sample is stage 'unknown'", file=sys.stderr)
@@ -211,8 +226,23 @@ def main() -> int:
         entry["max_footprint_mib"] = max(entry["max_footprint_mib"], float(sample["footprint_mib"]))
         entry["peak_at_end_mib"] = max(entry["peak_at_end_mib"], float(sample["peak_mib"]))
 
+    # A run that measured nothing, or measured another configuration, is a failure, never a quiet green.
+    problems: list[str] = []
+    if status != 0:
+        problems.append(f"the command exited {status}")
+    if not samples:
+        problems.append("no footprint sample was taken")
+    if "peak_footprint" not in kernel:
+        problems.append("`/usr/bin/time -l` printed no peak memory footprint")
+    if args.expect_units is not None:
+        seen = sorted(set(follower.compute_units))
+        if follower.config_defaulted:
+            problems.append("config.json was not read: the run used the defaults")
+        if seen != [args.expect_units]:
+            problems.append(f"the diarizer logged computeUnits {seen or 'never'}, not [{args.expect_units}]")
+
     summary = {
-        "label": args.label, "command": command, "exit_status": status, "wall_s": round(wall, 1),
+        "label": args.label, "problems": problems, "compute_units_logged": sorted(set(follower.compute_units)), "command": command, "exit_status": status, "wall_s": round(wall, 1),
         "log_stream": have_log, "samples": len(samples),
         "max_rss_mib": round(kernel["max_rss"] / MIB, 1) if "max_rss" in kernel else None,
         "peak_footprint_mib": round(kernel["peak_footprint"] / MIB, 1) if "peak_footprint" in kernel else None,
@@ -235,12 +265,14 @@ def main() -> int:
                      f"{entry['max_footprint_mib']:,.0f} | {entry['peak_at_end_mib']:,.0f} |")
     if not have_log:
         lines += ["", "_The log stream could not start: stages are unknown._"]
+    if problems:
+        lines += ["", f"**NOT MEASURED ({args.label}): {'; '.join(problems)}.**"]
     table = "\n".join(lines) + "\n\n"
     print(table)
     if args.summary:
         with open(args.summary, "a") as handle:
             handle.write(table)
-    return status
+    return (status or 1) if problems else 0
 
 
 if __name__ == "__main__":

@@ -116,7 +116,7 @@ struct CLIParserTests {
 
     // MARK: - download-models
 
-    /// Plain `download-models` keeps its old meaning (diarization + VAD only): CI's test job uses it.
+    /// Plain `download-models` keeps its old meaning (diarization + VAD only, ~23 MB): `--asr` is opt-in.
     @Test func downloadModelsWithoutFlagsLeavesOutTheSpeechModel() throws {
         let cmd = try CLIParser.parse(["Parley", "download-models"])
         guard case .downloadModels(let includeASR) = cmd else {

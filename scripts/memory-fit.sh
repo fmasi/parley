@@ -51,7 +51,7 @@ for units in all neural_engine; do
   "diarization_compute_units": "$units"
 }
 JSON
-  python3 "$here/memory-fit.py" --label "compute-units-$units" --out-dir "$out" ${summary_args[@]+"${summary_args[@]}"} -- \
+  python3 "$here/memory-fit.py" --label "compute-units-$units" --expect-units "$units" --out-dir "$out" ${summary_args[@]+"${summary_args[@]}"} -- \
     "$bin" transcribe -i "$fixture" --output-dir "$out/transcript-$units" -f json || status=$?
 done
 exit "$status"

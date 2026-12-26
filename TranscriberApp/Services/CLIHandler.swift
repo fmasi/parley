@@ -8,7 +8,16 @@ enum CLIHandler {
     static func run() -> Never {
         let args = CommandLine.arguments
 
-        guard let command = try? CLIParser.parse(args) else {
+        let command: CLICommand
+        do {
+            guard let parsed = try CLIParser.parse(args) else {
+                printUsage()
+                exit(1)
+            }
+            command = parsed
+        } catch {
+            // Say what was wrong (an unknown option, a missing argument) before the usage, not the usage alone.
+            fputs("Error: \(error.localizedDescription)\n\n", stderr)
             printUsage()
             exit(1)
         }

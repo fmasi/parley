@@ -31,11 +31,11 @@ jobs:
           persist-credentials: false  # nothing in this job pushes
 
       # Since #297 the sources need the macOS 26 SDK (test.yml). The macos-15 image carries Xcode 26 beside its
-      # default Xcode 16; take the newest one and say so, or fail naming what the image has.
+      # default Xcode 16; take the newest release one (never a beta) and say so, or fail naming what the image has.
       - name: Select Xcode 26
         run: |
           set -euo pipefail
-          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' ! -iname '*beta*' | sort -V | tail -1)
           if [ -z "$xcode" ]; then
             echo "::error::No Xcode 26 on this image; the sources need the macOS 26 SDK (#297)."
             find /Applications -maxdepth 1 -name 'Xcode*.app'
@@ -49,13 +49,14 @@ jobs:
             echo "- Toolchain: $(basename "$xcode"), $(swift --version 2>&1 | head -1)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Its own key: this job also caches the ~500 MB speech model, which test.yml's suite never loads.
+      # A prefix of its own: this cache holds the ~500 MB speech model, and test.yml restores any `fluidaudio-models-`
+      # key, so sharing that prefix would hand the required test job a cache five times the size it needs.
       - name: Cache FluidAudio models
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Application Support/FluidAudio/Models
-          key: fluidaudio-models-asr-${{ hashFiles('Package.resolved') }}
-          restore-keys: fluidaudio-models-asr-
+          key: memory-fit-models-${{ hashFiles('Package.resolved') }}
+          restore-keys: memory-fit-models-
 
       # The same key as test.yml (the same fetch script, the same bytes).
       - name: Cache AMI reference audio
