@@ -64,6 +64,9 @@ extension MicrophonePicker {
                 .help("This microphone isn't responding. Pick another one.")
         case .unavailable:
             meterCaption("Unavailable", color: .secondary)
+        case .noPermission:
+            meterCaption("No access", color: .orange)
+                .help("Parley doesn't have microphone access. Grant it in Settings → Permissions.")
         case .off, .starting, .live:
             // Level meter — matches System Settings style
             LevelMeterView(level: levelMonitor.level)

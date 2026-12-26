@@ -713,3 +713,48 @@ struct InputLevelMonitorPromptnessTests {
         #expect(took.map { $0 < 1 } == true, "stop() blocked its caller — closing the picker would freeze the app")
     }
 }
+
+/// No surprise prompts (permission sweep): a level meter opens a mic only once access is granted. Opening one
+/// before (`AVCaptureDeviceInput`) raises the system prompt, from the naming panel or Settings — mid-flow.
+@MainActor
+struct InputLevelMonitorPermissionTests {
+
+    private nonisolated func eventually(within seconds: Double = 2, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return condition()
+    }
+
+    @Test("without microphone access no device is opened, and the meter says so")
+    func noAccessOpensNothing() {
+        let factory = RecordingFactory(["default": InstantSession()])
+        let q = DispatchQueue(label: "test.publish.permission")
+        let m = InputLevelMonitor(
+            makeSession: { id, gen, _ in factory.make(id, gen) },
+            publish: { q.async(execute: $0) },
+            pendingStarts: PendingStartRegistry(),
+            microphoneGranted: { false }
+        )
+        m.start(deviceId: nil)
+        #expect(eventually { q.sync { m.status == .noPermission } }, "the meter did not say it has no access")
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(factory.threads.isEmpty, "a device was opened without microphone access — the system prompt would show")
+    }
+
+    @Test("with access the meter goes live as before")
+    func accessGrantedGoesLive() {
+        let factory = RecordingFactory(["default": InstantSession()])
+        let q = DispatchQueue(label: "test.publish.permission.granted")
+        let m = InputLevelMonitor(
+            makeSession: { id, gen, _ in factory.make(id, gen) },
+            publish: { q.async(execute: $0) },
+            pendingStarts: PendingStartRegistry(),
+            microphoneGranted: { true }
+        )
+        m.start(deviceId: nil)
+        #expect(eventually { q.sync { m.isMonitoring } })
+    }
+}
