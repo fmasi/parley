@@ -459,4 +459,59 @@ import Testing
         #expect(both.record?["speakers"] == nil && both.record?["ran_at"] == nil)
         #expect(both.record?["ref"] as? String == ref.uuidString)
     }
+
+    // MARK: Re-review (#68)
+
+    @Test func aReSaveWhoseAudioCannotBeReadKeepsWhatTheRecordingTaught() async throws {
+        let library = try B.Library(), kit = Kit()
+        let (transcript, cards, rows) = try await Self.checked(kit, library)
+        let mapping = ["Remote Speaker 1": "Anna"]
+        #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
+        let first = cards.plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
+        #expect(await kit.learn(transcript, first) == .saved(printsLearned: 1, refusedNames: []))
+        // Saved again before the check answered (no print in the plan), while Parley records.
+        let again = try Self.rows(transcript)
+        let second = SpeakerMemoryCards().plan(mapping: ["Anna": "Anna"], rows: again, isEchoVoice: { _ in false },
+                                               isUnattributed: { _ in false }, staleTracks: [])
+        kit.gate.set(false)
+        #expect(await kit.learn(transcript, second) == .saved(printsLearned: 1, refusedNames: []))
+        let anna = try #require(try await kit.store.people().first { $0.name == "Anna" })
+        #expect(anna.prints.count == 1 && anna.confirmations.count == 1, "nothing taken back")
+    }
+
+    @Test func aReSaveWithANewNameThatCannotBeReadLeavesTheStoreAsItWas() async throws {
+        let library = try B.Library(), kit = Kit()
+        let (transcript, cards, rows) = try await Self.checked(kit, library)
+        let mapping = ["Remote Speaker 1": "Anna"]
+        #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
+        _ = await kit.learn(transcript, cards.plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: []))
+        let before = try await kit.store.people()
+        // The mic row is named now too, and its audio cannot be read: Anna's row has no print in the plan either.
+        #expect(TranscriptRenamer.applyRenames(["Local Speaker 1": "Ben"], jsonPath: transcript))
+        let again = try Self.rows(transcript)
+        let plan = SpeakerMemoryCards().plan(mapping: ["Anna": "Anna", "Ben": "Ben"], rows: again, isEchoVoice: { _ in false },
+                                             isUnattributed: { _ in false }, staleTracks: [])
+        kit.gate.set(false)
+        #expect(await kit.learn(transcript, plan) == .saved(printsLearned: 0, refusedNames: [], notRead: 1))
+        #expect(try await kit.store.people() == before, "the store is left as it was")
+    }
+
+    @Test func aTranscriptWithoutSpeakersHasNothingToReadAndSaysNothing() async throws {
+        let library = try B.Library(), kit = Kit()
+        let transcript = try library.add("2026-01-02", "101500", B.named("Remote Speaker 1", mic: nil), metadata: ["diarization": false])
+        let mapping = ["Remote Speaker 1": "Anna"], rows = try Self.rows(transcript)
+        #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
+        let plan = SpeakerMemoryCards().plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
+        #expect(await kit.learn(transcript, plan) == .saved(printsLearned: 0, refusedNames: []))
+    }
+
+    @Test func anOldUnknownEntryWhoseLinesAreCalledSomethingElseNowBlocksNobody() {
+        let names = ["Remote Unknown": "Bob", "Bob": "Carl"]
+        // The unattributed lines are "Carl" now; nothing carries "Bob".
+        #expect(!SpeakerPrintExtractor.isUnattributed(label: "Bob", track: "remote", names: names, present: ["Carl", "Remote Speaker 1"]))
+        #expect(SpeakerPrintExtractor.isUnattributed(label: "Carl", track: "remote", names: names, present: ["Carl", "Remote Speaker 1"]))
+        #expect(SpeakerPrintExtractor.isUnattributed(label: "Bob", track: "remote", names: names), "the lines not known: left out")
+        // Two groups share the chain: which is which is lost, so it is left out.
+        #expect(SpeakerPrintExtractor.isUnattributed(label: "Bob", track: "remote", names: ["Remote Unknown": "Bob", "Remote Speaker 2": "Bob"], present: ["Bob"]))
+    }
 }

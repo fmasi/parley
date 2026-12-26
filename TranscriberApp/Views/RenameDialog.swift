@@ -105,8 +105,8 @@ struct RenameDialog: View {
     @State private var voiceCards = SpeakerMemoryCards()
     /// "Checking the voices Parley knows…" while the check runs (bounded, in the background: the dialog is usable).
     @State private var checkingVoices = false
-    /// The channel whose rows are being checked again after its re-detect: Save waits (the cards hold
-    /// nothing for it until then, so nothing is filed under labels that now name other voices).
+    /// The channel whose rows are being checked again after its re-detect. Save waits for every check
+    /// (`checkingVoices`, bounded at 30 s): a Save before it answers would carry no print for its rows.
     @State private var recheckingTrack: String?
     /// Bumped by every check started: a check that answers after a newer one began is dropped.
     @State private var voiceGeneration = 0
@@ -736,7 +736,7 @@ struct RenameDialog: View {
                 // Saving mid-re-detect is a lost-work race: onSave writes the speaker names, the
                 // dialog closes, and a re-diarization already past its last cancellation check then
                 // rewrites the whole transcript — wiping the names that were just applied.
-                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || recheckingTrack != nil)
+                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || checkingVoices)
             }
         }
         .padding(20)

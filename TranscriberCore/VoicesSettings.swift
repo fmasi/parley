@@ -128,14 +128,15 @@ public final class VoicesSettingsModel {
     public func rename(_ id: UUID, to newName: String, confirmed: Bool = false) async -> RenameStep {
         changeError = nil
         guard let name = VoiceprintStore.validName(newName) else { return .invalidName }
-        // The back-fill files people by name: a rename beside it would be undone by its next save.
-        await stopBackfill()
         // The merge is decided on the list as it is now, not as it was when the sheet opened.
         await load()
         guard let row = rows.first(where: { $0.id == id }) else { return .failed }
         if !confirmed, let target = rows.first(where: { $0.id != id && VoiceprintStore.nameKey($0.name) == VoiceprintStore.nameKey(name) }) {
             return .confirmMerge(SpeakerMemoryNotice.mergeConfirmation(from: row.name, into: target.name))
         }
+        // The back-fill files people by name: a rename beside it would be undone by its next save. Stopped
+        // only once the rename is going ahead (a merge question asked first leaves it running).
+        await stopBackfill()
         let done = await change { try await $0.rename(id, to: name) }
         return done ? .done : .failed
     }

@@ -304,4 +304,21 @@ import Testing
         idle.set(false)
         #expect(!gate.mayRun)
     }
+
+    @Test func aMergeQuestionLeavesTheBackfillRunningUntilItIsConfirmed() async {
+        let anna = Self.person("Anna"), ann = Self.person("Ann")
+        let model = VoicesSettingsModel(store: FakeStore([anna, ann]))
+        await model.load()
+        model.startBackfill { _ in
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+            return SpeakerMemoryBackfill.Outcome(stop: .cancelled)
+        }
+        guard case .confirmMerge = await model.rename(ann.id, to: "Anna") else {
+            Issue.record("expected the merge question")
+            return
+        }
+        #expect(model.isBackfilling, "asking is not changing anything")
+        #expect(await model.rename(ann.id, to: "Anna", confirmed: true) == .done)
+        #expect(!model.isBackfilling)
+    }
 }

@@ -354,10 +354,18 @@ public enum SpeakerEnrolment {
         // A row whose lines nobody could be tied to is never learned, whatever the Save named it: told by
         // its origin in `speaker_names` as the transcript holds it now (the Save just renamed its label).
         let names = (metadata["speaker_names"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
-        let rows = plan.rows.filter { row in
-            !SpeakerPrintExtractor.isUnattributed(label: row.row.id, track: row.row.track, names: names)
-                && !(row.name.map { SpeakerPrintExtractor.isUnattributed(label: $0, track: row.row.track, names: names) } ?? false)
+        var present: [String: Set<String>] = [:]
+        for case let segment as [String: Any] in json["segments"] as? [Any] ?? [] {
+            guard let speaker = segment["speaker"] as? String else { continue }
+            present[segment["source"] as? String ?? SpeakerRow.remoteTrack, default: []].insert(speaker)
         }
+        let rows = plan.rows.filter { row in
+            !SpeakerPrintExtractor.isUnattributed(label: row.row.id, track: row.row.track, names: names, present: present[row.row.track])
+                && !(row.name.map {
+                    SpeakerPrintExtractor.isUnattributed(label: $0, track: row.row.track, names: names, present: present[row.row.track])
+                } ?? false)
+        }
+        let unattributedSkipped = plan.rows.count - rows.count
 
         // Rows with no print: from the archive, under the names just written (the rows' labels now).
         var extracted: [SpeakerRow: CandidatePrint] = [:]
@@ -366,11 +374,14 @@ public enum SpeakerEnrolment {
         var notReadRows: Set<SpeakerRow> = []
         if !missing.isEmpty, let embedder, gate.mayRun {
             let boxed = Boxed(json)
-            if let extraction = try? await withCancellingDeadline(seconds: extractionSeconds, label: "speaker memory: save extraction", {
+            let extraction = try? await withCancellingDeadline(seconds: extractionSeconds, label: "speaker memory: save extraction", {
                 await SpeakerPrintExtractor.extract(json: boxed.value, mode: .on, embedder: embedder, audio: audio, rows: missing,
                                                     shouldContinue: { !Task.isCancelled && gate.mayRun })
-            }), extraction.status == .extracted {
+            })
+            if let extraction, extraction.status == .extracted {
                 for candidate in extraction.candidates { extracted[candidate.row] = candidate }
+            } else if extraction?.status == .notDiarized {
+                // No speaker rows to read: nothing was missed, nothing to tell.
             } else {
                 // Stopped (a recording started, the bound) or the model was not there: not tried.
                 notReadRows = missing
@@ -397,13 +408,35 @@ public enum SpeakerEnrolment {
             }
         }
 
+        // A row whose audio was not read now keeps what an earlier Save of this recording taught for that
+        // name on that channel (the store's named print of `ref`). When there is none, the replace would
+        // either confirm a person on the name alone or take back what this recording gave: the store is
+        // left as it is, and the user told to save again once Parley is free.
+        var carried: [SpeakerRow: CandidatePrint] = [:]
+        if !notReadRows.isEmpty {
+            do {
+                let earlier = try await store.prints(of: ref).named
+                let people = Dictionary(try await store.people().map { ($0.id, VoiceprintStore.nameKey($0.name)) }, uniquingKeysWith: { a, _ in a })
+                for key in notReadRows {
+                    if let found = earlier.first(where: { people[$0.person] == VoiceprintStore.nameKey(key.label) && $0.print.row.track == key.track }) {
+                        carried[key] = found.print
+                    }
+                }
+            } catch {
+                Logger.transcription.error("Speaker memory: a Save's voices could not be stored")
+                return .storeFailed
+            }
+            guard carried.count == notReadRows.count else {
+                Logger.transcription.info(
+                    "Speaker memory Save: \(notReadRows.count - carried.count, privacy: .public) named row(s) not read and not learned before: the store is left as it was")
+                return .saved(printsLearned: 0, refusedNames: [], notRead: notReadRows.count - carried.count)
+            }
+        }
+
         let namings = rows.compactMap { row -> VoiceprintContribution.Naming? in
             guard let name = row.name else { return nil }
             let key = SpeakerRow(track: row.row.track, label: name)
-            // A row whose audio was not read is left out: a confirmation with no voice behind it would
-            // count a recording for that person on the name alone.
-            if row.print == nil, notReadRows.contains(key) { return nil }
-            let print = row.print ?? extracted[key]
+            let print = row.print ?? extracted[key] ?? carried[key]
             return .init(name: name, isMe: row.isMe, print: print, track: row.row.track)
         }
         let contribution = VoiceprintContribution(recorded: recorded, namings: namings, rejected: plan.rejected)
@@ -440,8 +473,8 @@ public enum SpeakerEnrolment {
             })
         }
         Logger.transcription.info(
-            "Speaker memory Save: \(namings.count, privacy: .public) named, \(learned, privacy: .public) with a print, \(extracted.count, privacy: .public) extracted, \(plan.rejected.count, privacy: .public) rejected, \(result.refusedNames.count, privacy: .public) refused, \(notReadRows.count, privacy: .public) not read")
-        return .saved(printsLearned: learned, refusedNames: result.refusedNames, notRead: notReadRows.count)
+            "Speaker memory Save: \(namings.count, privacy: .public) named, \(learned, privacy: .public) with a print, \(extracted.count, privacy: .public) extracted, \(plan.rejected.count, privacy: .public) rejected, \(result.refusedNames.count, privacy: .public) refused, \(carried.count, privacy: .public) kept from an earlier Save, \(unattributedSkipped, privacy: .public) unattributed")
+        return .saved(printsLearned: learned, refusedNames: result.refusedNames)
     }
 
     private struct Boxed<Value>: @unchecked Sendable {

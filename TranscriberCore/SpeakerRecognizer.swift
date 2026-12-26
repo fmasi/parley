@@ -87,7 +87,7 @@ public enum SpeakerRecognizer {
         /// Whether a dialog row holds the lines nobody could be tied to ("Remote Unknown", or the name
         /// a Save gave it): never learned, never offered Me (`SpeakerPrintExtractor.isUnattributed`).
         public func isUnattributed(_ row: Row) -> Bool {
-            SpeakerPrintExtractor.isUnattributed(label: row.id, track: row.track, names: speakerNames)
+            SpeakerPrintExtractor.isUnattributed(label: row.id, track: row.track, names: speakerNames, present: presentLabels[row.track])
         }
 
         static func date(from raw: String) -> Date? {

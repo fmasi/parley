@@ -222,30 +222,41 @@ public enum SpeakerPrintExtractor {
             return Plan(isDiarized: false, rows: [], spans: [:], skipped: [:])
         }
         let findings = EchoNotice.Findings(json: json)
-        let names = metadata["speaker_names"] as? [String: String] ?? [:]
+        let names = (metadata["speaker_names"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
+        let lines = lines(of: json)
+        let present = Dictionary(grouping: lines, by: \.row.track).mapValues { Set($0.map(\.row.label)) }
         return plan(
-            lines: lines(of: json), tracks: tracks, budget: budget, minimum: SpeakerMemoryPolicy.minimumSecondsToSuggest,
+            lines: lines, tracks: tracks, budget: budget, minimum: SpeakerMemoryPolicy.minimumSecondsToSuggest,
             isEchoVoice: { row in findings.voice(forRow: row.label).map { $0.track == row.track } ?? false },
-            isUnattributed: { row in isUnattributed(label: row.label, track: row.track, names: names) })
+            isUnattributed: { row in isUnattributed(label: row.label, track: row.track, names: names, present: present[row.track]) })
     }
 
     /// Whether a row holds the lines nobody could be tied to: its label is "Remote Unknown" / "Local
     /// Unknown" / "Unknown", or a name one of those was renamed to (`speaker_names`, walked backwards:
     /// "Remote Unknown" named Bob is still nobody's lines). Any such origin is enough: a row that mixes
     /// them with a real speaker's lines is never a clean print.
-    public static func isUnattributed(label: String, track: String, names: [String: String]) -> Bool {
+    ///
+    /// - Parameter present: the labels the channel's lines carry now. With it, an old entry whose
+    ///   unattributed lines are now called something else (`TranscriptRenamer.currentLabel`) does not
+    ///   block `label`; when that cannot be told (nil), it does — a print left out, never a wrong one.
+    public static func isUnattributed(label: String, track: String, names: [String: String], present: Set<String>? = nil) -> Bool {
         let unattributed: Set<String> = [SpeakerAssignment.unattributedLabel(source: track), SpeakerAssignment.unknownSpeaker]
         if unattributed.contains(label) { return true }
         var into: [String: [String]] = [:]
         for (from, to) in names where from != to { into[to, default: []].append(from) }
+        var origins: Set<String> = []
         var seen: Set<String> = [label], stack = [label]
         while let current = stack.popLast() {
             for source in into[current] ?? [] where seen.insert(source).inserted {
-                if unattributed.contains(source) { return true }
+                if unattributed.contains(source) { origins.insert(source) }
                 stack.append(source)
             }
         }
-        return false
+        guard !origins.isEmpty else { return false }
+        guard let present else { return true }
+        return origins.contains { origin in
+            TranscriptRenamer.currentLabel(of: origin, names: names, present: present).map { $0 == label } ?? true
+        }
     }
 
     /// The same from lines, whoever made them: a transcript's, or one chunk's on its way to being one.
