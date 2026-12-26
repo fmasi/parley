@@ -188,3 +188,69 @@ struct ParleyScriptSenderTests {
         #expect(ParleyScriptSender.naming(code: nil) == .quick)
     }
 }
+
+/// The dictionary the app ships (`packaging/Parley.sdef`, §3.7) against the contract: Cocoa scripting loads it from a
+/// bundle, every command resolves by its code to its class, the `naming` enumeration and parameter resolve, and the app
+/// declares each class under the name the sdef gives. The Info.plist names the sdef.
+struct ParleySdefTests {
+    static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+
+    @Test func cocoaScriptingResolvesEveryCommandOfTheShippedDictionary() throws {
+        let bundleURL = FileManager.default.temporaryDirectory.appendingPathComponent("sdef-\(UUID().uuidString).bundle")
+        let resources = bundleURL.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundleURL) }
+        try FileManager.default.copyItem(at: Self.root.appendingPathComponent("packaging/Parley.sdef"),
+                                         to: resources.appendingPathComponent("Parley.sdef"))
+        let plist: [String: Any] = ["CFBundleIdentifier": "eu.fmasi.parley.sdef-test-\(UUID().uuidString)",
+                                    "CFBundlePackageType": "BNDL", "OSAScriptingDefinition": "Parley.sdef",
+                                    "NSAppleScriptEnabled": true]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: bundleURL.appendingPathComponent("Contents/Info.plist"))
+        let bundle = try #require(Bundle(url: bundleURL))
+        let registry = NSScriptSuiteRegistry.shared()
+        // The app's own launch reads the sdef the Info.plist names; outside an app, Foundation's sdef loader is reached
+        // by its selector (test only). Present on every macOS Parley supports; a missing one fails here by name.
+        let loader = NSSelectorFromString("_loadSuitesFromSDEFData:bundle:")
+        try #require(registry.responds(to: loader), "Foundation's sdef loader is gone")
+        let sdef = try Data(contentsOf: resources.appendingPathComponent("Parley.sdef")) as NSData
+        _ = registry.perform(loader, with: sdef, with: bundle)
+        #expect(registry.suiteNames.contains("Parley Suite"))
+
+        let suite = ParleyScriptSender.fourCharCode(ParleyScriptCommands.suiteCode)
+        let source = try String(contentsOf: Self.root.appendingPathComponent("TranscriberApp/Scripting/ParleyScriptCommands.swift"),
+                                encoding: .utf8)
+        for command in ParleyScriptCommands.commands {
+            let code = ParleyScriptSender.fourCharCode(String(command.code.dropFirst(4)))
+            let description = try #require(registry.commandDescription(withAppleEventClass: suite, andAppleEventCode: code),
+                                           "\(command.name)")
+            #expect(description.commandName == command.name)
+            #expect(source.contains("@objc(\(description.commandClassName))"), "\(description.commandClassName) is declared")
+            #expect(description.returnType == "text", "\(command.name) answers text")
+        }
+        let start = try #require(registry.commandDescription(withAppleEventClass: suite,
+                                                              andAppleEventCode: ParleyScriptSender.fourCharCode("strt")))
+        #expect(start.argumentNames.contains("naming"))
+        #expect(start.appleEventCodeForArgument(withName: "naming") == ParleyScriptSender.fourCharCode("PRnm"))
+        #expect(start.isOptionalArgument(withName: "naming"))
+        #expect(start.typeForArgument(withName: "naming") == "naming")
+    }
+
+    @Test func theInfoPlistNamesTheDictionary() throws {
+        let data = try Data(contentsOf: Self.root.appendingPathComponent("packaging/Info.plist"))
+        let plist = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        #expect(plist["OSAScriptingDefinition"] as? String == "Parley.sdef")
+        #expect(plist["NSAppleScriptEnabled"] as? Bool == true)
+        let packaging = try String(contentsOf: Self.root.appendingPathComponent("package_app.sh"), encoding: .utf8)
+        #expect(packaging.contains("packaging/Parley.sdef"))
+    }
+
+    @Test func theDictionaryHoldsOnlyTheContract() throws {
+        let sdef = try String(contentsOf: Self.root.appendingPathComponent("packaging/Parley.sdef"), encoding: .utf8)
+        #expect(sdef.components(separatedBy: "<suite ").count == 2, "one suite, no standard suite")
+        #expect(sdef.components(separatedBy: "<command ").count == ParleyScriptCommands.commands.count + 1)
+        for code in ["PRnm", "PRnq", "PRna"] { #expect(sdef.contains("code=\"\(code)\"")) }
+        #expect(!sdef.contains("<class "), "no object model: nothing of the meeting can be addressed")
+    }
+}

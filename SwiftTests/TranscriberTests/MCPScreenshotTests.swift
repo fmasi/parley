@@ -262,3 +262,56 @@ struct ScreenshotIndexTests {
         await writer.close()
     }
 }
+
+/// The Meetings window's screenshots (#209): each at its line, marks and refused presses said there, the unplaced after
+/// the transcript; a thumbnail read like the agent's, refused for a tampered name, said missing or changed.
+struct ScreenshotMeetingsWindowTests {
+    @Test func theDetailPlacesShotsMarksAndRefusalsOnTheirLines() throws {
+        let json: [String: Any] = [
+            "segments": [["start": 0.0, "end": 4.0, "speaker": "Ana", "text": "hello"],
+                         ["start": 8.0, "end": 12.0, "speaker": "Bo", "text": "there"]],
+            "metadata": ["screenshots": ["version": 1, "items": [
+                ["n": 1, "file": "100000-x.shot-001.heic", "offset_seconds": 1.0, "time_source": "clock"],
+                ["n": 2, "file": "100000-x.shot-002.heic", "time_source": "unplaced"],
+            ], "refused": [["offset_seconds": 9.0, "reason": "disk_low"]]],
+                         "marks": [["n": 1, "offset_seconds": 1923.4]]],
+        ]
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let key = try #require(MeetingKey(rawValue: "2026-12-01/100000-x"))
+        let record = try MeetingRecord.make(json: json, transcript: key.transcript(in: URL(fileURLWithPath: "/lib")),
+                                            fileExists: { _ in true }, calendar: utc)
+        let shown = MeetingDetailPresentation.make(
+            MeetingDetailContent(record: record, source: SourceStamp(size: 1, modifiedNanoseconds: 1), summary: nil,
+                                 summarySource: nil, timeline: LibraryPlaybackTimeline(metadata: nil)), indexed: nil)
+        #expect(shown.screenshotsByLine[0]?.map(\.number) == [1])
+        #expect(shown.unplacedScreenshots.map(\.number) == [2])
+        #expect(shown.refusalsByLine[1]?.first?.text == "Screenshot not taken: the disk was almost full")
+        #expect(shown.marksByLine[1]?.count == 1, "a mark after the last line sits on the last line")
+        #expect(LibraryWindowText.marked(1923.4) == "Marked 00:32:03")
+        #expect(LibraryWindowText.screenshotCaption(record.screenshots[0]) == "Screenshot 1 · whole display · 00:00:01")
+    }
+
+    @Test func aThumbnailIsReadLikeTheAgentsImage() async throws {
+        let folder = try TemporaryFolder()
+        let key = try #require(MeetingKey(rawValue: "2026-12-01/100000-x"))
+        let day = folder.url.appendingPathComponent(key.day)
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        let encoded = try ScreenshotEncoder.heic(ScreenshotEncoderTests.image(width: 800, height: 600))
+        try encoded.data.write(to: day.appendingPathComponent("100000-x.shot-001.heic"))
+        func shot(_ file: String, sha: String?) -> MeetingScreenshot {
+            MeetingScreenshot(number: 1, file: file, offsetSeconds: 1, line: 0, app: nil, pixelWidth: nil, pixelHeight: nil,
+                              bytes: nil, sha256: sha, timeSource: "clock")
+        }
+        guard case .image(let image) = await ScreenshotThumbnails.load(shot("100000-x.shot-001.heic", sha: encoded.sha256),
+                                                                        key: key, root: folder.url, maxPixelSize: 200)
+        else { Issue.record("no thumbnail"); return }
+        #expect(max(image.width, image.height) <= 200)
+        guard case .changed = await ScreenshotThumbnails.load(shot("100000-x.shot-001.heic", sha: "00"), key: key, root: folder.url)
+        else { Issue.record("a changed file was shown"); return }
+        guard case .missing = await ScreenshotThumbnails.load(shot("100000-x.shot-009.heic", sha: nil), key: key, root: folder.url)
+        else { Issue.record("a missing file was not said"); return }
+        guard case .unreadable = await ScreenshotThumbnails.load(shot("../x.shot-001.heic", sha: nil), key: key, root: folder.url)
+        else { Issue.record("a tampered name was read"); return }
+    }
+}

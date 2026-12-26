@@ -295,3 +295,76 @@ final class TemporaryFolder {
     }
     deinit { try? FileManager.default.removeItem(at: url) }
 }
+
+/// The transcript's other writers keep `metadata.screenshots`, `metadata.marks` and `metadata.start_trigger` (#209):
+/// each reads the whole file and writes it back with its one change.
+struct ScreenshotWriterCarryTests {
+    static let blocks: [String: Any] = [
+        "screenshots": ["version": 1, "items": [["n": 1, "file": "100000-x.shot-001.heic", "offset_seconds": 2.0]],
+                        "refused": [] as [Any]],
+        "marks": [["n": 1, "offset_seconds": 3.0]],
+        "start_trigger": "apple_event",
+    ]
+
+    func transcript(in folder: URL) throws -> URL {
+        let url = folder.appendingPathComponent("100000-x.json")
+        var metadata = Self.blocks
+        metadata["audio_files"] = ["100000-x.m4a"]
+        metadata["speaker_names"] = [String: String]()
+        let json: [String: Any] = ["segments": [["start": 0.0, "end": 2.0, "speaker": "Remote Speaker 1", "text": "hi",
+                                                 "source": "remote"]],
+                                   "metadata": metadata]
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        return url
+    }
+
+    func kept(_ url: URL) throws {
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let metadata = try #require(root["metadata"] as? [String: Any])
+        #expect(ScreenshotMetadata.read(metadata).items.map(\.number) == [1])
+        #expect(ScreenshotMetadata.read(metadata).marks.count == 1)
+        #expect(metadata["start_trigger"] as? String == "apple_event")
+    }
+
+    @Test func theDisclosureStampKeepsThem() throws {
+        let folder = try TemporaryFolder()
+        let url = try transcript(in: folder.url)
+        _ = try TranscriptDisclosure.add(.init(agent: .init(firstAt: Date(), clients: ["x"], kinds: ["screenshot"])), to: url)
+        try kept(url)
+    }
+
+    @Test func aSpeakerRenameKeepsThem() throws {
+        let folder = try TemporaryFolder()
+        let url = try transcript(in: folder.url)
+        #expect(TranscriptRenamer.applyRenames(["Remote Speaker 1": "Ana"], jsonPath: url))
+        try kept(url)
+    }
+
+    @Test func theStorageMarkKeepsThem() throws {
+        let folder = try TemporaryFolder()
+        let url = try transcript(in: folder.url)
+        _ = TranscriptAudioMark.mark(deleted: [folder.url.appendingPathComponent("100000-x.m4a")], at: Date())
+        let metadata = try #require((try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])?["metadata"]
+            as? [String: Any])
+        #expect(metadata["audio_removed"] != nil, "the mark was written")
+        try kept(url)
+    }
+}
+
+/// Airgap guard (§10): a transcript's screenshots, marks and start trigger never reach the summary's prompt.
+struct ScreenshotSummaryGuardTests {
+    @Test func theSummaryPromptIsTheSameWithAndWithoutScreenshots() throws {
+        let folder = try TemporaryFolder()
+        func prompt(_ extra: [String: Any]) throws -> String {
+            var metadata: [String: Any] = ["recorded_at": "2026-12-01T10:00:00Z", "duration_seconds": 10.0]
+            metadata.merge(extra) { $1 }
+            let url = folder.url.appendingPathComponent("100000-call.json")
+            let json: [String: Any] = ["segments": [["start": 0.0, "end": 2.0, "speaker": "Ana", "text": "the slide"]],
+                                       "metadata": metadata]
+            try JSONSerialization.data(withJSONObject: json).write(to: url)
+            let (segments, parsed) = try MeetingSummarizer.parseTranscriptForTesting(at: url)
+            return SummaryPromptBuilder.userMessage(metadata: parsed, segments: segments)
+        }
+        #expect(try prompt(ScreenshotWriterCarryTests.blocks) == prompt([:]))
+    }
+}

@@ -183,6 +183,24 @@ public enum LibraryWindowText {
         return line + "."
     }
 
+    /// A marked moment at its line (#209): "Marked 00:32:03".
+    public static func marked(_ offsetSeconds: Double?) -> String {
+        "Marked " + ScreenshotTime.string(offsetSeconds ?? 0)
+    }
+
+    /// A screenshot's caption: "Screenshot 3 · Zoom · 00:12:34", "whole display" for a display shot.
+    public static func screenshotCaption(_ shot: MeetingScreenshot) -> String {
+        var caption = "Screenshot \(shot.number) · \(shot.appDisplayName)"
+        if let offset = shot.offsetSeconds { caption += " · " + ScreenshotTime.string(offset) }
+        if shot.timeSource != "clock" { caption += " (time approximate)" }
+        return caption
+    }
+
+    public static let screenshotMissing = "Screenshot missing"
+    public static let screenshotChanged = "Screenshot changed since it was taken"
+    public static let screenshotUnreadable = "Screenshot can't be read"
+    public static let unplacedScreenshots = "Screenshots without a place in the transcript"
+
     public static func hiddenLines(_ count: Int) -> String? {
         guard count > 0 else { return nil }
         return "\(count) \(count == 1 ? "line" : "lines") hidden: echo, noise, repeats"

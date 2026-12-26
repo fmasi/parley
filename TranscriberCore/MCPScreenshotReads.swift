@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// `get_screenshots` (#209, spec §7.1): which images an agent is given and how, pure where it can be.
@@ -146,5 +147,39 @@ public enum MCPScreenshotReads {
             page.rows.append(Row(shot: shot, served: (image.pixelWidth, image.pixelHeight), cut: nil))
         }
         return page
+    }
+}
+
+/// The Meetings window's thumbnails (#209): the same lexical path and `O_NOFOLLOW` read as the agent's, bounded on the
+/// window's own reader, decoded small. A file missing or changed since it was taken is said, never shown as something
+/// else.
+public enum ScreenshotThumbnails {
+    public enum Result {
+        case image(CGImage)
+        case missing
+        case changed
+        case unreadable
+    }
+
+    private static let reads = FolderReads(label: "eu.fmasi.parley.library-window-shots")
+
+    public static func load(_ shot: MeetingScreenshot, key: MeetingKey, root: URL, maxPixelSize: Int = 480) async -> Result {
+        guard let url = MCPScreenshotReads.path(root: root, key: key, file: shot.file) else { return .unreadable }
+        let read = await reads.read("library: screenshot", folder: url.deletingLastPathComponent().path, key: url.path,
+                                    seconds: MCPScreenshotReads.readSeconds) { () -> Result in
+            switch MCPScreenshotReads.readNoFollow(url) {
+            case .missing: return .missing
+            case .refused, .notAnswering: return .unreadable
+            case .data(let data):
+                if let sha = shot.sha256, ScreenshotEncoder.sha256(data) != sha { return .changed }
+                return ScreenshotEncoder.thumbnail(fromStored: data, maxPixelSize: maxPixelSize).map(Result.image) ?? .unreadable
+            }
+        }
+        return read ?? .unreadable
+    }
+
+    /// The file itself, for Quick Look and Reveal in Finder (a user's click, on this Mac).
+    public static func fileURL(_ shot: MeetingScreenshot, key: MeetingKey, root: URL) -> URL? {
+        MCPScreenshotReads.path(root: root, key: key, file: shot.file)
     }
 }

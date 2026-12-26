@@ -128,6 +128,9 @@ public struct MeetingRecord: Equatable, Sendable {
     public var screenshots: [MeetingScreenshot] = []
     /// `metadata.marks`, each on its line.
     public var marks: [MeetingMark] = []
+    /// `metadata.screenshots.refused`: the presses that took no image, each at its line (the Meetings window says why).
+    /// Not in the index.
+    public var screenshotRefusals: [MeetingScreenshotRefusal] = []
 
     /// The name, or "Unnamed recording" (the recording picker's words).
     public var title: String { name.isEmpty ? Self.unnamedTitle : name }
@@ -179,6 +182,10 @@ public struct MeetingRecord: Equatable, Sendable {
         record.marks = shotRecord.marks.map { mark in
             MeetingMark(number: mark.number, offsetSeconds: mark.offsetSeconds,
                         line: mark.offsetSeconds.flatMap { ScreenshotPlacement.line(at: $0, in: placementLines) })
+        }
+        record.screenshotRefusals = shotRecord.refused.map { refused in
+            MeetingScreenshotRefusal(offsetSeconds: refused.offsetSeconds, reason: refused.reason,
+                                     line: refused.offsetSeconds.flatMap { ScreenshotPlacement.line(at: $0, in: placementLines) })
         }
         return record
     }
@@ -264,4 +271,19 @@ public struct MeetingMark: Equatable, Sendable {
         self.offsetSeconds = offsetSeconds
         self.line = line
     }
+}
+
+/// A press that took no image (#209), on its line: "Screenshot not taken: Screen Recording was off".
+public struct MeetingScreenshotRefusal: Equatable, Sendable {
+    public let offsetSeconds: Double?
+    public let reason: ScreenshotRefusalReason
+    public let line: Int?
+
+    public init(offsetSeconds: Double?, reason: ScreenshotRefusalReason, line: Int?) {
+        self.offsetSeconds = offsetSeconds
+        self.reason = reason
+        self.line = line
+    }
+
+    public var text: String { "Screenshot not taken: \(reason.recordPhrase)" }
 }
