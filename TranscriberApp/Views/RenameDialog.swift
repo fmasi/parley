@@ -92,6 +92,13 @@ struct RenameDialog: View {
     /// Whether the recording's audio is still on disk (#29): an old recording's may have been removed by the storage
     /// limit. Re-detect needs all of it; Play shows only where a sample's file is there. Renaming never needs it.
     let audio: RecordingAudioAvailability
+    /// Who the calendar invite of the recording's meeting lists (#408), asked once the panel is up: nil until it
+    /// answers, and when there is no invite, no access or nothing to ask (an import, the CLI). Memory only.
+    @State private var roster: MeetingRoster?
+    /// The calendar has not answered yet: an unnamed card keeps the suggestion row's space, so the names land in place
+    /// instead of moving the cards under the pointer.
+    @State private var rosterPending = false
+    let loadRoster: (@MainActor () async -> MeetingRoster?)?
 
     /// The transcript this dialog edits. State, not a constant: a Save that renamed the session but could not write
     /// the speaker names leaves the dialog open on the transcript's new path (#357).
@@ -128,6 +135,7 @@ struct RenameDialog: View {
         initialEcho: EchoNotice.Findings = .none,
         initialCandidates: [String: [RedetectCandidates.Offer]] = [:],
         audio: RecordingAudioAvailability = .available,
+        loadRoster: (@MainActor () async -> MeetingRoster?)? = nil,
         redetectBlockedReason: @escaping @MainActor () -> String? = { nil },
         onSave: @escaping @MainActor ([String: String], String?, URL) async -> RenameSaveOutcome,
         onCancel: @escaping (_ transcriptRewritten: Bool) -> Void = { _ in },
@@ -143,6 +151,7 @@ struct RenameDialog: View {
         self._echo = State(initialValue: initialEcho)
         self._candidateOffers = State(initialValue: initialCandidates)
         self.audio = audio
+        self.loadRoster = loadRoster
         self.onSave = onSave
         self.onCancel = onCancel
         self.onUnsavedNamesChange = onUnsavedNamesChange
@@ -191,6 +200,11 @@ struct RenameDialog: View {
         echo.people(on: channel, rows: speakers.filter { self.channel(of: $0) == channel }.map(\.id))
     }
 
+    /// Whether a re-detect stated a count on the channel, in this dialog or before (#408): the invite then aims nothing.
+    private func countStated(on channel: String) -> Bool {
+        rediarizeOutcomes[channel] != nil || echo.statedPeople[channel] != nil
+    }
+
     /// Manual override for the diarizer's speaker count (#67).
     ///
     /// It lives here, after the recording, rather than only in the pre-recording dialog: before a
@@ -218,7 +232,9 @@ struct RenameDialog: View {
                 ForEach(channels, id: \.self) { channel in
                     // Resolved once per row: `detectedCount` filters `speakers`, and SwiftUI
                     // re-evaluates this body on every stepper tick.
-                    let count = speakerCounts[channel] ?? detectedCount(for: channel)
+                    let detected = detectedCount(for: channel)
+                    let stated = countStated(on: channel)
+                    let count = speakerCounts[channel] ?? detected
                     HStack(spacing: 8) {
                         Text(channel == "local" ? "This side" : "Other side")
                             .font(.caption)
@@ -256,6 +272,22 @@ struct RenameDialog: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // The invite's count, offered (#408): the stepper changes only on this click, never when the
+                    // calendar answers, so Re-detect always runs with the number on screen.
+                    if let invited = RosterHints.inviteCount(track: channel, detected: detected, roster: roster, stated: stated),
+                       count != invited {
+                        HStack(spacing: 6) {
+                            Text(RosterHints.countNote(invited))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button(RosterHints.countButton(invited)) { speakerCounts[channel] = invited }
+                                .font(.caption)
+                                .controlSize(.small)
+                                .disabled(rediarizing != nil)
+                        }
                     }
                     if let outcome = rediarizeOutcomes[channel] {
                         Text(EchoNotice.redetectOutcome(outcome))
@@ -869,6 +901,13 @@ struct RenameDialog: View {
             rediarizeTask?.cancel()
         }
         .task {
+            // The calendar can take seconds on an Exchange account: the panel is up meanwhile (#408).
+            guard let loadRoster else { return }
+            rosterPending = true
+            roster = await loadRoster()
+            rosterPending = false
+        }
+        .task {
             // Off the main actor: a long meeting's transcript is several hundred KB.
             let path = jsonPath
             absorbedClusters = await Task.detached(priority: .userInitiated) {
@@ -1043,6 +1082,8 @@ struct RenameDialog: View {
                 }
             }
 
+            rosterSuggestions(speaker)
+
             if let sample {
                 Text("“\(sample.text)”")
                     .font(.footnote)
@@ -1056,6 +1097,50 @@ struct RenameDialog: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(.quinary)
         )
+    }
+
+    /// The invite's names for a card (#408): buttons when they fit, a menu above `RosterHints.maxButtons`; a click fills
+    /// the field, nothing fills it on its own.
+    @ViewBuilder
+    private func rosterSuggestions(_ speaker: Binding<SpeakerEntry>) -> some View {
+        let entry = speaker.wrappedValue
+        let names = channel(of: entry).map { track in
+            RosterHints.suggestions(forRow: entry.id, field: entry.displayName, track: track, roster: roster,
+                                    fields: speakers.map(\.displayName), isEchoRow: echo.voice(forRow: entry.id) != nil)
+        } ?? []
+        if names.isEmpty, rosterPending, channel(of: entry) != nil, echo.voice(forRow: entry.id) == nil,
+           SpeakerNameCarryOver.isPipelineLabel(entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines))
+            || entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Space held while the calendar answers.
+            Button("On the invite:") {}
+                .font(.caption)
+                .controlSize(.small)
+                .hidden()
+        } else if !names.isEmpty {
+            HStack(spacing: 6) {
+                Text("On the invite:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if names.count <= RosterHints.maxButtons {
+                    ForEach(names, id: \.self) { name in
+                        Button(name) { speaker.wrappedValue.displayName = name }
+                            .font(.caption)
+                            .controlSize(.small)
+                            .help("Use this name from the calendar invite")
+                    }
+                } else {
+                    Menu("Choose a name") {
+                        ForEach(names, id: \.self) { name in
+                            Button(name) { speaker.wrappedValue.displayName = name }
+                        }
+                    }
+                    .font(.caption)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Names from the calendar invite")
+                }
+            }
+        }
     }
 
     @State private var stopTimer: Timer?
