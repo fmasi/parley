@@ -224,6 +224,19 @@ for these.
   - Do: Capture Method → Screen Recording (legacy) and Save, with Screen Recording not granted to Parley; press Record.
   - PASS: no prompt; the recording has the mic only; the alarm and the notice name Screen Recording ("was never granted": its preflight cannot tell denied from never asked).
 
+- [ ] **NP-09 Grant in Setup, then record at once (the stale preflight).**
+  - Do: on a fresh test user, launch, Setup → Grant System Audio Recording and Microphone, Continue, and press Record within a minute (the same helper process: do not quit Parley).
+  - PASS: both sides are captured; the log has no "not opened"; the notice is clean.
+- [ ] **NP-10 Deny, re-grant in System Settings, record.**
+  - Do: switch System Audio Recording off for Parley in System Settings, relaunch, then switch it back on there (not via Parley's Grant) and press Record without relaunching.
+  - PASS: either both sides are captured, or the remote side is left out with the alarm and "remote audio not captured: System Audio Recording …" in the notice — never a prompt, never a silent remote track. Record which one happened and the build.
+- [ ] **NP-11 A side left out survives the recording's events.**
+  - Do: with Microphone off, start a recording, then in turn: close and open the lid (sleep and wake), wait past a chunk rotation (`chunk_duration_minutes` set to 1), try the menu's mic switch, and `kill -9` the helper (`pkill -9 audio-capture-helper-xpc`).
+  - PASS: no prompt at any point; the mic alarm stays up throughout; the mic switch says this recording has no microphone; after the helper restart the log's start still says "mic NOT opened"; no "reopening mic" / heal line for the mic; the system side keeps recording and the transcript has it. Repeat with System Audio Recording off: no tap is created after the wake or the restart, and no tap-guard line appears.
+- [ ] **NP-12 A busy Save of a LAN endpoint.**
+  - Do: during a recording, set the summary endpoint to `http://192.168.x.y:1234` and Save; Stop.
+  - PASS: the caption says the check waits for the next launch; no Local Network prompt at Stop, in the rename dialog or at the summary run. Quit and relaunch: the prompt (if any) appears at launch while idle.
+
 Helper changes to watch in these runs (`log stream --predicate 'subsystem == "eu.fmasi.parley" && category == "audio"'`): "Capture started — mic NOT opened" or "system source NOT opened", "Capture: <track> not opened — <permission> <status>", and no `MicCaptureSession` / "System tap" / SCStream lines for the side left out, before or after a sleep and wake.
 
 ## P1 — tap healing## P1 — tap healing
