@@ -2179,10 +2179,25 @@ notes; the numbers asked for go in the PR description, never a name.
       new name renames; to an existing name asks "Merge … into …?" first; Forget removes the person at
       once (no Save needed) and the transcripts keep their names; Forget Everyone… asks, then
       `voices/voiceprints.bin` is gone and the list is empty.
+- [ ] **SM-C7b Rename onto a saved name: two alerts in a row.** In Settings → Voices, Rename… one
+      person to another saved person's name and press Rename. PASS: the rename sheet closes and the
+      "Merge … into …?" alert appears (not swallowed by the first one closing); Cancel leaves both
+      people; doing it again and confirming leaves one person with both recordings. Repeat with a name
+      saved from the rename dialog while Settings was open: the merge is still asked.
+- [ ] **SM-C7c Unattributed lines.** In a recording with a "Remote Unknown" row, name it (say "Bob")
+      and Save, with speaker memory on. PASS: no "Bob" appears in Settings → Voices; Learn from Earlier
+      Recordings does not add him either; a "Local Unknown" row never offers This is me.
+- [ ] **SM-C7d A re-detect, then Save at once.** Re-detect "This side" and, as soon as the rows come
+      back, try Save. PASS: Save stays disabled while "Checking the voices…" shows, then works; the
+      saved row's person (if any) gets no print from the old grouping.
 - [ ] **SM-C8 The back-fill.** Speaker memory on and saved, Parley idle: Learn from Earlier Recordings.
       PASS: "Learning from earlier recordings… N of M", then counts; Stop stops it within a recording; a
       recording started meanwhile stops it ("Stopped: Parley is recording…") and Start goes on where it
       was. Note its time and the memory peak on the M1 Air.
+      With the Rename Speakers window open: PASS: it does not start ("Close the Rename Speakers window
+      first…"). Forget a person while it runs: PASS: it stops first, and the person does not come back.
+      A Save whose rows could not be read (Save while a recording runs, from a past recording): PASS:
+      one notification "Some voices not saved yet", and Settings shows no new recording for them.
 - [ ] **SM-C9 A store that cannot be opened.** Delete the Keychain item `eu.fmasi.parley.voiceprints`
       (Keychain Access) with the file there. PASS: the dialog says "Known voices weren't checked: saved
       voices could not be opened…", Settings says "Saved voices could not be opened. Forget everyone to
