@@ -34,6 +34,10 @@ public struct SpeakerMemoryCards: Equatable, Sendable {
     public private(set) var filled: [String: SpeakerRecognizer.PersonRef] = [:]
     /// Rows where the user clicked "Not <name>".
     public private(set) var declined: [String: SpeakerRecognizer.PersonRef] = [:]
+    /// Rows whose proposal a card has shown ("Sounds like:", or a fill): only those were offered, so
+    /// only those can be confirmed, corrected or turned away. A proposal for a row already named when
+    /// it arrived was never seen.
+    public private(set) var shown: Set<String> = []
     /// The mic row ticked "This is me"; nil when none.
     public private(set) var meRow: String?
     /// Whether the user changed the "This is me" ticks: a Save says false for the row that was Me.
@@ -49,7 +53,18 @@ public struct SpeakerMemoryCards: Equatable, Sendable {
         self.check = check
         initialMeRow = Self.meRow(rows: rows, fields: fields, people: check.people)
         if !meChanged { meRow = initialMeRow }
-        return fill(rows: rows, fields: fields)
+        let fills = fill(rows: rows, fields: fields)
+        markShown(rows: rows, fields: fields.merging(fills) { _, new in new })
+        return fills
+    }
+
+    /// A card shows a row's proposal while its field holds a label or nothing (or the name filled in).
+    private mutating func markShown(rows: [SpeakerRecognizer.Row], fields: [String: String]) {
+        guard let check else { return }
+        for row in rows where check.proposals[row.id].map({ !$0.people.isEmpty }) ?? false {
+            let field = (fields[row.id] ?? row.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            if filled[row.id] != nil || field.isEmpty || SpeakerNameCarryOver.isPipelineLabel(field) { shown.insert(row.id) }
+        }
     }
 
     /// A re-detect rewrote `track`: its rows are new, so what was decided about the old ones goes, and
@@ -70,10 +85,30 @@ public struct SpeakerMemoryCards: Equatable, Sendable {
         filled = filled.filter { !dropped($0.key) }
         declined = declined.filter { !dropped($0.key) }
         touched = touched.filter { !dropped($0) }.union(onTrack.filter { fields[$0].map { !SpeakerNameCarryOver.isPipelineLabel($0) } ?? false })
+        shown = shown.filter { !dropped($0) }
         if let me = meRow, dropped(me), track == SpeakerRow.localTrack { meRow = nil }
         check = SpeakerRecognizer.Check(status: fresh.status, proposals: proposals, prints: prints,
                                         people: fresh.people, policy: fresh.policy ?? check?.policy)
-        return fill(rows: rows, fields: fields)
+        let fills = fill(rows: rows, fields: fields)
+        markShown(rows: rows.filter { $0.track == track }, fields: fields.merging(fills) { _, new in new })
+        return fills
+    }
+
+    /// A re-detect of `track` returned: until its rows are checked again, nothing of the old ones is
+    /// kept (their labels may now name other voices), so a Save meanwhile files no print and records
+    /// no proposal for that channel.
+    public mutating func forgetTrack(_ track: String, rows: [SpeakerRecognizer.Row]) {
+        guard let old = check else { return }
+        // The channel's rows as the dialog had them, and any row whose print says it was this channel's.
+        let onTrack = Set(rows.filter { $0.track == track }.map(\.id))
+            .union(old.prints.filter { $0.value.row.track == track }.map(\.key))
+        let keep = { (row: String) in !onTrack.contains(row) }
+        filled = filled.filter { keep($0.key) }
+        declined = declined.filter { keep($0.key) }
+        shown = shown.filter(keep)
+        if let me = meRow, !keep(me) { meRow = nil }
+        check = SpeakerRecognizer.Check(status: old.status, proposals: old.proposals.filter { keep($0.key) },
+                                        prints: old.prints.filter { keep($0.key) }, people: old.people, policy: old.policy)
     }
 
     private mutating func fill(rows: [SpeakerRecognizer.Row], fields: [String: String]) -> [String: String] {
@@ -106,6 +141,11 @@ public struct SpeakerMemoryCards: Equatable, Sendable {
     /// The user focused or typed in a row's field.
     public mutating func edited(_ row: String, field: String) {
         touched.insert(row)
+        // Cleared back to a label or nothing: the card shows the proposal now.
+        let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
+        if check?.proposals[row].map({ !$0.people.isEmpty }) ?? false, trimmed.isEmpty || SpeakerNameCarryOver.isPipelineLabel(trimmed) {
+            shown.insert(row)
+        }
         if let person = filled[row], VoiceprintStore.nameKey(field) != VoiceprintStore.nameKey(person.name) {
             filled[row] = nil
         }
@@ -150,8 +190,8 @@ public struct SpeakerMemoryCards: Equatable, Sendable {
     }
 
     /// Whether the row offers "This is me": a mic row, not an echo voice.
-    public func offersMe(row: SpeakerRecognizer.Row, isEchoVoice: Bool) -> Bool {
-        check != nil && row.track == SpeakerRow.localTrack && !isEchoVoice
+    public func offersMe(row: SpeakerRecognizer.Row, isEchoVoice: Bool, isUnattributed: Bool = false) -> Bool {
+        check != nil && row.track == SpeakerRow.localTrack && !isEchoVoice && !isUnattributed
     }
 
     // MARK: The Save
@@ -216,16 +256,20 @@ public struct SpeakerMemoryCards: Equatable, Sendable {
     /// writes them). Pure.
     /// - Parameters:
     ///   - isEchoVoice: rows judged the other side's voice (#244): never learned, never confirmed.
+    ///   - isUnattributed: rows holding the lines nobody could be tied to ("Remote Unknown", or the name a
+    ///     Save gave it, `Recording.isUnattributed`): never learned, never confirmed, whatever they are named.
     ///   - staleTracks: channels whose prints are stale: a row there learns nothing (no print).
     public func plan(
-        mapping: [String: String], rows: [SpeakerRecognizer.Row], isEchoVoice: (String) -> Bool, staleTracks: Set<String>
+        mapping: [String: String], rows: [SpeakerRecognizer.Row], isEchoVoice: (String) -> Bool,
+        isUnattributed: (SpeakerRecognizer.Row) -> Bool, staleTracks: Set<String>
     ) -> Plan {
         var planned: [PlannedRow] = []
         var rejected: [UUID] = []
         var record: [RecordEntry] = []
         for row in rows {
             let saved = mapping[row.id].flatMap(VoiceprintStore.validName)
-            let proposal = check?.proposals[row.id]
+            // Only what a card showed was offered (a row already named when the check came saw nothing).
+            let proposal = shown.contains(row.id) ? check?.proposals[row.id] : nil
             let offered = proposal?.people ?? []
             var outcome: Outcome?
             if !offered.isEmpty {
@@ -249,7 +293,7 @@ public struct SpeakerMemoryCards: Equatable, Sendable {
                 record.append(RecordEntry(track: row.track, label: print.row.label, proposal: proposal,
                                           seconds: print.seconds, outcome: outcome))
             }
-            guard let saved, !isEchoVoice(row.id) else { continue }
+            guard let saved, !isEchoVoice(row.id), !isUnattributed(row) else { continue }
             let isMe: Bool? = row.track != SpeakerRow.localTrack ? nil
                 : meRow == row.id ? true
                 : (meChanged && initialMeRow == row.id ? false : nil)
@@ -276,8 +320,11 @@ public enum SpeakerEnrolment {
         case off
         /// Nobody real was named: nothing to learn.
         case nothingToLearn
-        /// Saved. `printsLearned` rows gave a print; `refusedNames` were not added (500 people).
-        case saved(printsLearned: Int, refusedNames: [String])
+        /// Saved. `printsLearned` rows gave a print; `refusedNames` were not added (500 people);
+        /// `notRead` named rows had no print and their audio could not be read now (Parley was recording
+        /// or transcribing, or no voice model was at hand): not saved for them, not even as a
+        /// confirmation — a Save once Parley is idle again does it.
+        case saved(printsLearned: Int, refusedNames: [String], notRead: Int = 0)
         /// The transcript could not be read or stamped.
         case transcriptUnreadable
         /// The store could not be read or written.
@@ -304,10 +351,19 @@ public enum SpeakerEnrolment {
         let stale = SpeakerRecognitionRecord.staleTracks(in: metadata)
         let recorded = (metadata["recorded_at"] as? String).flatMap(SpeakerRecognizer.Recording.date(from:)) ?? now()
 
+        // A row whose lines nobody could be tied to is never learned, whatever the Save named it: told by
+        // its origin in `speaker_names` as the transcript holds it now (the Save just renamed its label).
+        let names = (metadata["speaker_names"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
+        let rows = plan.rows.filter { row in
+            !SpeakerPrintExtractor.isUnattributed(label: row.row.id, track: row.row.track, names: names)
+                && !(row.name.map { SpeakerPrintExtractor.isUnattributed(label: $0, track: row.row.track, names: names) } ?? false)
+        }
+
         // Rows with no print: from the archive, under the names just written (the rows' labels now).
         var extracted: [SpeakerRow: CandidatePrint] = [:]
-        let missing = Set(plan.rows.filter { $0.print == nil && !stale.contains($0.row.track) }
+        let missing = Set(rows.filter { $0.print == nil && !stale.contains($0.row.track) }
             .compactMap { row in row.name.map { SpeakerRow(track: row.row.track, label: $0) } })
+        var notReadRows: Set<SpeakerRow> = []
         if !missing.isEmpty, let embedder, gate.mayRun {
             let boxed = Boxed(json)
             if let extraction = try? await withCancellingDeadline(seconds: extractionSeconds, label: "speaker memory: save extraction", {
@@ -315,7 +371,12 @@ public enum SpeakerEnrolment {
                                                     shouldContinue: { !Task.isCancelled && gate.mayRun })
             }), extraction.status == .extracted {
                 for candidate in extraction.candidates { extracted[candidate.row] = candidate }
+            } else {
+                // Stopped (a recording started, the bound) or the model was not there: not tried.
+                notReadRows = missing
             }
+        } else {
+            notReadRows = missing
         }
 
         // The reference first, in a write of its own (as the back-fill): prints are never filed under
@@ -336,9 +397,13 @@ public enum SpeakerEnrolment {
             }
         }
 
-        let namings = plan.rows.compactMap { row -> VoiceprintContribution.Naming? in
+        let namings = rows.compactMap { row -> VoiceprintContribution.Naming? in
             guard let name = row.name else { return nil }
-            let print = row.print ?? extracted[SpeakerRow(track: row.row.track, label: name)]
+            let key = SpeakerRow(track: row.row.track, label: name)
+            // A row whose audio was not read is left out: a confirmation with no voice behind it would
+            // count a recording for that person on the name alone.
+            if row.print == nil, notReadRows.contains(key) { return nil }
+            let print = row.print ?? extracted[key]
             return .init(name: name, isMe: row.isMe, print: print, track: row.row.track)
         }
         let contribution = VoiceprintContribution(recorded: recorded, namings: namings, rejected: plan.rejected)
@@ -353,7 +418,17 @@ public enum SpeakerEnrolment {
         }
 
         // What was proposed and what the user did (spec §4.5): ids, scores, outcomes; no vector, no name.
-        if !plan.record.isEmpty {
+        let recordOnDisk = (metadata[SpeakerMemoryBackfill.recordKey] as? [String: Any])?[SpeakerMemoryBackfill.speakersKey] != nil
+        if plan.record.isEmpty {
+            // Nothing proposed this time: an earlier Save's record no longer says what was decided.
+            if recordOnDisk {
+                _ = await SpeakerMemoryBackfill.stamp(transcript, folder: folder, reads: reads, {
+                    $0[SpeakerMemoryBackfill.speakersKey] = nil
+                    $0[SpeakerMemoryBackfill.ranAtKey] = nil
+                    $0[SpeakerMemoryBackfill.thresholdsKey] = nil
+                })
+            }
+        } else {
             let speakers = plan.record.map(\.json)
             let thresholds: [String: Any]? = policy.map { ["auto": $0.auto, "suggest": $0.suggest, "margin": $0.margin] }
             let ranAt = ISO8601DateFormatter().string(from: now())
@@ -365,8 +440,8 @@ public enum SpeakerEnrolment {
             })
         }
         Logger.transcription.info(
-            "Speaker memory Save: \(namings.count, privacy: .public) named, \(learned, privacy: .public) with a print, \(extracted.count, privacy: .public) extracted, \(plan.rejected.count, privacy: .public) rejected, \(result.refusedNames.count, privacy: .public) refused")
-        return .saved(printsLearned: learned, refusedNames: result.refusedNames)
+            "Speaker memory Save: \(namings.count, privacy: .public) named, \(learned, privacy: .public) with a print, \(extracted.count, privacy: .public) extracted, \(plan.rejected.count, privacy: .public) rejected, \(result.refusedNames.count, privacy: .public) refused, \(notReadRows.count, privacy: .public) not read")
+        return .saved(printsLearned: learned, refusedNames: result.refusedNames, notRead: notReadRows.count)
     }
 
     private struct Boxed<Value>: @unchecked Sendable {

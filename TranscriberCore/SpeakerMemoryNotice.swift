@@ -116,6 +116,14 @@ public enum SpeakerMemoryNotice {
     public static let backfillCaption = "Saves the voices of the people you already named in past recordings, from their audio. It runs only while Parley is not recording or transcribing, and stops if a recording starts."
     public static let backfillNeedsOn = "Turn on Remember the voices and save first."
     public static let backfillStop = "Stop"
+    /// Refused: a rename dialog holds the voice model (two copies would not fit on a small Mac).
+    public static let backfillDialogOpen = "Close the Rename Speakers window first: it is using the voice model."
+    /// A Save whose named rows could not be read from their audio now (Parley was busy).
+    public static let notReadTitle = "Some voices not saved yet"
+    public static func notReadBody(_ count: Int) -> String {
+        let rows = count == 1 ? "1 speaker’s voice" : "\(count) speakers’ voices"
+        return "The names are saved. \(rows) could not be read from the recording while Parley was busy; open Rename Speakers and save again later."
+    }
 
     public static func backfillRunning(looked: Int, found: Int) -> String {
         found > 0 ? "Learning from earlier recordings… \(looked) of \(found)" : "Learning from earlier recordings…"
@@ -136,7 +144,7 @@ public enum SpeakerMemoryNotice {
         case .finished:
             return parts.joined(separator: " ")
         case .paused:
-            return (["Stopped: Parley is recording or transcribing. Start again later; it goes on where it was."] + parts).joined(separator: " ")
+            return (["Stopped: Parley is recording or transcribing, or speakers are being named. Start again later; it goes on where it was."] + parts).joined(separator: " ")
         case .cancelled:
             return (["Stopped. Start again to go on where it was."] + parts).joined(separator: " ")
         case .off:

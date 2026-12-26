@@ -222,9 +222,30 @@ public enum SpeakerPrintExtractor {
             return Plan(isDiarized: false, rows: [], spans: [:], skipped: [:])
         }
         let findings = EchoNotice.Findings(json: json)
+        let names = metadata["speaker_names"] as? [String: String] ?? [:]
         return plan(
             lines: lines(of: json), tracks: tracks, budget: budget, minimum: SpeakerMemoryPolicy.minimumSecondsToSuggest,
-            isEchoVoice: { row in findings.voice(forRow: row.label).map { $0.track == row.track } ?? false })
+            isEchoVoice: { row in findings.voice(forRow: row.label).map { $0.track == row.track } ?? false },
+            isUnattributed: { row in isUnattributed(label: row.label, track: row.track, names: names) })
+    }
+
+    /// Whether a row holds the lines nobody could be tied to: its label is "Remote Unknown" / "Local
+    /// Unknown" / "Unknown", or a name one of those was renamed to (`speaker_names`, walked backwards:
+    /// "Remote Unknown" named Bob is still nobody's lines). Any such origin is enough: a row that mixes
+    /// them with a real speaker's lines is never a clean print.
+    public static func isUnattributed(label: String, track: String, names: [String: String]) -> Bool {
+        let unattributed: Set<String> = [SpeakerAssignment.unattributedLabel(source: track), SpeakerAssignment.unknownSpeaker]
+        if unattributed.contains(label) { return true }
+        var into: [String: [String]] = [:]
+        for (from, to) in names where from != to { into[to, default: []].append(from) }
+        var seen: Set<String> = [label], stack = [label]
+        while let current = stack.popLast() {
+            for source in into[current] ?? [] where seen.insert(source).inserted {
+                if unattributed.contains(source) { return true }
+                stack.append(source)
+            }
+        }
+        return false
     }
 
     /// The same from lines, whoever made them: a transcript's, or one chunk's on its way to being one.
@@ -232,7 +253,7 @@ public enum SpeakerPrintExtractor {
     ///   seconds are asked of the recording, when its chunks are pooled.
     static func plan(
         lines: [Line], tracks: Set<String>?, budget: TimeInterval, minimum: TimeInterval,
-        isEchoVoice: (SpeakerRow) -> Bool
+        isEchoVoice: (SpeakerRow) -> Bool, isUnattributed: (SpeakerRow) -> Bool = { _ in false }
     ) -> Plan {
         let budget = budget.isNaN ? 0 : min(max(budget, 0), maximumSeconds)
 
@@ -261,7 +282,7 @@ public enum SpeakerPrintExtractor {
         var skipped: [SpeakerRow: SkipReason] = [:]
         for row in rows {
             if row.label == SpeakerAssignment.unattributedLabel(source: row.track)
-                || row.label == SpeakerAssignment.unknownSpeaker {
+                || row.label == SpeakerAssignment.unknownSpeaker || isUnattributed(row) {
                 skipped[row] = .unattributed
                 continue
             }

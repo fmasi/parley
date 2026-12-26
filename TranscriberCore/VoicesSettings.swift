@@ -128,6 +128,10 @@ public final class VoicesSettingsModel {
     public func rename(_ id: UUID, to newName: String, confirmed: Bool = false) async -> RenameStep {
         changeError = nil
         guard let name = VoiceprintStore.validName(newName) else { return .invalidName }
+        // The back-fill files people by name: a rename beside it would be undone by its next save.
+        await stopBackfill()
+        // The merge is decided on the list as it is now, not as it was when the sheet opened.
+        await load()
         guard let row = rows.first(where: { $0.id == id }) else { return .failed }
         if !confirmed, let target = rows.first(where: { $0.id != id && VoiceprintStore.nameKey($0.name) == VoiceprintStore.nameKey(name) }) {
             return .confirmMerge(SpeakerMemoryNotice.mergeConfirmation(from: row.name, into: target.name))
@@ -139,12 +143,15 @@ public final class VoicesSettingsModel {
     /// Forget one person, at once.
     public func forget(_ id: UUID) async {
         changeError = nil
+        // A back-fill still running would save the person again from the next recording that names them.
+        await stopBackfill()
         _ = await change { try await $0.forget(id) }
     }
 
     /// Forget everyone (after the view's confirm): the file, then its key.
     public func forgetEveryone() async {
         changeError = nil
+        await stopBackfill()
         _ = await change { try await $0.forgetEveryone() }
     }
 
@@ -177,9 +184,15 @@ public final class VoicesSettingsModel {
     /// Start the back-fill (`run` is `SpeakerMemoryBackfill.run` with the app's store, embedder and
     /// idle gate). One at a time; the list is read again when it ends.
     public func startBackfill(
+        models: SpeakerModelsInUse = .renameDialog,
         _ run: @escaping @Sendable (_ onProgress: @escaping @Sendable (SpeakerMemoryBackfill.Progress) -> Void) async -> SpeakerMemoryBackfill.Outcome
     ) {
         guard !isBackfilling else { return }
+        backfillRefusal = nil
+        guard !models.isInUse else {
+            backfillRefusal = SpeakerMemoryNotice.backfillDialogOpen
+            return
+        }
         backfill = .running(looked: 0, found: 0)
         let sink = Self.progressSink(for: self)
         backfillTask = Task { [weak self] in
@@ -205,4 +218,15 @@ public final class VoicesSettingsModel {
     public func cancelBackfill() {
         backfillTask?.cancel()
     }
+
+    /// Stop it and wait until it has ended (its last save written or abandoned), so a change made next
+    /// is the last word.
+    func stopBackfill() async {
+        guard let task = backfillTask, isBackfilling else { return }
+        task.cancel()
+        await task.value
+    }
+
+    /// Why Learn from Earlier Recordings did not start; nil when it did or was not asked.
+    public private(set) var backfillRefusal: String?
 }

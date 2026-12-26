@@ -105,6 +105,11 @@ struct RenameDialog: View {
     @State private var voiceCards = SpeakerMemoryCards()
     /// "Checking the voices Parley knows…" while the check runs (bounded, in the background: the dialog is usable).
     @State private var checkingVoices = false
+    /// The channel whose rows are being checked again after its re-detect: Save waits (the cards hold
+    /// nothing for it until then, so nothing is filed under labels that now name other voices).
+    @State private var recheckingTrack: String?
+    /// Bumped by every check started: a check that answers after a newer one began is dropped.
+    @State private var voiceGeneration = 0
     /// Whether speaker memory was on when the dialog opened: off, nothing of it is shown or opened.
     private let rememberVoices = ConfigManager.shared.config.speakerMemory == .on
 
@@ -503,6 +508,11 @@ struct RenameDialog: View {
                     RenameWindowController.parseSpeakersAndChannelNames(from: path, minSegments: 1)
                 }.value
                 await MainActor.run {
+                    // Speaker memory (#68): the channel's proposals and prints quote the old labels, which
+                    // the re-detect may have given to other voices. Gone now, before any row changes; a
+                    // check still running is stale.
+                    voiceCards.forgetTrack(channel, rows: memoryRows)
+                    voiceGeneration += 1
                     if refreshed.isEmpty {
                         // The transcript HAS been rewritten at this point. Silently keeping the old
                         // rows would show a stale speaker list under a dialog that looked like it
@@ -640,6 +650,8 @@ struct RenameDialog: View {
                 echo = echoNow
                 sampleIndices = [:]
                 staleRowsChannel = nil
+                // The rows are back: the channel's voices are checked against them (#68).
+                recheckVoices(after: channel)
             }
         }
     }
@@ -706,7 +718,8 @@ struct RenameDialog: View {
                     let path = jsonPath
                     let voices = RenameVoicesSave(
                         plan: voiceCards.plan(mapping: mapping, rows: memoryRows,
-                                              isEchoVoice: { echo.voice(forRow: $0) != nil }, staleTracks: memory.staleTracks),
+                                              isEchoVoice: { echo.voice(forRow: $0) != nil },
+                                              isUnattributed: { memory.isUnattributed($0) }, staleTracks: memory.staleTracks),
                         policy: voiceCards.check?.policy, embedder: diarizer)
                     Task {
                         if case .notSaved(let now) = await onSave(mapping, name, path, voices) {
@@ -723,7 +736,7 @@ struct RenameDialog: View {
                 // Saving mid-re-detect is a lost-work race: onSave writes the speaker names, the
                 // dialog closes, and a re-diarization already past its last cancellation check then
                 // rewrites the whole transcript — wiping the names that were just applied.
-                .disabled(rediarizing != nil || saving || staleRowsChannel != nil)
+                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || recheckingTrack != nil)
             }
         }
         .padding(20)
@@ -927,7 +940,7 @@ struct RenameDialog: View {
 
             voiceRows(card: card, speaker: speaker)
 
-            if let row, voiceCards.offersMe(row: row, isEchoVoice: isEcho) {
+            if let row, voiceCards.offersMe(row: row, isEchoVoice: isEcho, isUnattributed: memory.isUnattributed(row)) {
                 Toggle(SpeakerMemoryNotice.thisIsMe, isOn: Binding(
                     get: { voiceCards.meRow == speakerId },
                     set: { voiceCards.setMe(speakerId, $0) }))
@@ -1037,6 +1050,8 @@ struct RenameDialog: View {
     /// in Core. Its fills land only in fields still holding a label that nobody typed in.
     private func checkVoices() async {
         guard rememberVoices else { return }
+        voiceGeneration += 1
+        let generation = voiceGeneration
         checkingVoices = true
         let (recording, rows) = (memory, memoryRows)
         let config = ConfigManager.shared.config
@@ -1045,6 +1060,7 @@ struct RenameDialog: View {
                                           store: VoiceprintStore.atDefaultLocation(for: config),
                                           policy: SpeakerMemoryPolicy.resolve(config))
         }.value
+        guard generation == voiceGeneration else { return }
         checkingVoices = false
         fill(voiceCards.apply(check, rows: memoryRows, fields: fieldsByRow))
     }
@@ -1054,10 +1070,14 @@ struct RenameDialog: View {
     private func recheckVoices(after channel: String) {
         guard rememberVoices else { return }
         let path = jsonPath
+        voiceGeneration += 1
+        let generation = voiceGeneration
+        recheckingTrack = channel
+        checkingVoices = true
         Task {
-            checkingVoices = true
             let config = ConfigManager.shared.config
             let recording = await Task.detached(priority: .userInitiated) { RenameWindowController.readMemoryRecording(path) }.value
+            guard generation == voiceGeneration else { return }
             memory = recording
             let rows = memoryRows
             let check = await Task.detached(priority: .userInitiated) {
@@ -1065,7 +1085,10 @@ struct RenameDialog: View {
                                               store: VoiceprintStore.atDefaultLocation(for: config),
                                               policy: SpeakerMemoryPolicy.resolve(config))
             }.value
+            // A newer re-detect began meanwhile: its own check answers for the rows on screen.
+            guard generation == voiceGeneration else { return }
             checkingVoices = false
+            recheckingTrack = nil
             fill(voiceCards.applyRedetect(check, track: channel, rows: memoryRows, fields: fieldsByRow))
         }
     }

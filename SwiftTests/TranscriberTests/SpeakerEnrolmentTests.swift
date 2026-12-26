@@ -76,13 +76,13 @@ import Testing
         _ = cards.apply(Self.check(["Remote Speaker 1": .recognised(Self.anna, score: 0.8, runnerUp: nil)]), rows: Self.rows, fields: Self.fields())
         #expect(cards.decline("Remote Speaker 1") == "Remote Speaker 1")
         #expect(cards.card(row: Self.remote1, field: "Remote Speaker 1", isEchoVoice: false) == .declined("Anna"))
-        let plan = cards.plan(mapping: Self.fields(), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let plan = cards.plan(mapping: Self.fields(), rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(plan.rejected == [Self.anna.id])
         #expect(plan.rows.isEmpty, "the label is nobody")
         #expect(plan.record.first?.outcome == .ignored)
 
         // Named again as Anna after all: confirmed, not rejected.
-        let again = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let again = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(again.rejected.isEmpty && again.record.first?.outcome == .confirmed)
     }
 
@@ -96,7 +96,7 @@ import Testing
             "Local Speaker 2": .suggested([(Self.ben, 0.55)]),
         ]), rows: Self.rows, fields: Self.fields())
         let plan = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Anna", "Remote Speaker 2": "Carla"]),
-                              rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+                              rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         let outcomes = Dictionary(uniqueKeysWithValues: plan.record.map { ($0.label, $0.outcome) })
         #expect(outcomes == ["Remote Speaker 1": .confirmed, "Remote Speaker 2": .corrected, "Local Speaker 2": .ignored])
         #expect(plan.rejected == [Self.ben.id], "the top suggestion changed away from; silence rejects nobody")
@@ -107,7 +107,7 @@ import Testing
     @Test func theRecordHoldsIdsAndNumbersNeverANameOrAVector() throws {
         var cards = SpeakerMemoryCards()
         _ = cards.apply(Self.check(["Remote Speaker 1": .suggested([(Self.anna, 0.6)])]), rows: Self.rows, fields: Self.fields())
-        let plan = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let plan = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         let entry = try #require(plan.record.first).json
         #expect(Set(entry.keys) == ["track", "label", "seconds", "outcome", "decision", "candidates"])
         let text = String(decoding: try JSONSerialization.data(withJSONObject: entry), as: UTF8.self)
@@ -121,14 +121,14 @@ import Testing
         #expect(cards.card(row: Self.local2, field: "Local Speaker 2", isEchoVoice: true) == .echoNotRemembered)
         #expect(!cards.offersMe(row: Self.local2, isEchoVoice: true))
         let plan = cards.plan(mapping: Self.fields(["Local Speaker 2": "Anna"]), rows: Self.rows,
-                              isEchoVoice: { $0 == "Local Speaker 2" }, staleTracks: [])
+                              isEchoVoice: { $0 == "Local Speaker 2" }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(plan.rows.isEmpty)
     }
 
     @Test func aStaleChannelsRowLearnsNoPrint() {
         var cards = SpeakerMemoryCards()
         _ = cards.apply(Self.check(["Remote Speaker 1": .suggested([(Self.anna, 0.6)])]), rows: Self.rows, fields: Self.fields())
-        let plan = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: ["remote"])
+        let plan = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: ["remote"])
         #expect(plan.rows.count == 1 && plan.rows[0].print == nil)
     }
 
@@ -136,7 +136,7 @@ import Testing
         var cards = SpeakerMemoryCards()
         _ = cards.apply(Self.check([:]), rows: Self.rows, fields: Self.fields())
         let plan = cards.plan(mapping: Self.fields(["Remote Speaker 2": "  ", "Local Speaker 1": "Local Unknown"]),
-                              rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+                              rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(plan.isEmpty)
     }
 
@@ -149,24 +149,24 @@ import Testing
         #expect(cards.offersMe(row: Self.local1, isEchoVoice: false) && !cards.offersMe(row: Self.remote1, isEchoVoice: false))
 
         let unchanged = cards.plan(mapping: Self.fields(["Local Speaker 1": "Sam", "Remote Speaker 1": "Anna"]), rows: Self.rows,
-                                   isEchoVoice: { _ in false }, staleTracks: [])
+                                   isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(unchanged.rows.first { $0.name == "Sam" }?.isMe == true)
         #expect(unchanged.rows.first { $0.name == "Anna" }?.isMe == nil, "a remote row never sets Me")
 
         cards.setMe("Local Speaker 2", true)
         let moved = cards.plan(mapping: Self.fields(["Local Speaker 1": "Sam", "Local Speaker 2": "Tom"]), rows: Self.rows,
-                               isEchoVoice: { _ in false }, staleTracks: [])
+                               isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(moved.rows.first { $0.name == "Tom" }?.isMe == true)
         #expect(moved.rows.first { $0.name == "Sam" }?.isMe == false, "the old Me row is cleared")
 
         // A remote row is never Me, whatever asked for it.
         var remote = cards
         remote.setMe("Remote Speaker 1", true)
-        let far = remote.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let far = remote.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(far.rows.first?.isMe == nil)
 
         cards.setMe("Local Speaker 2", false)
-        let none = cards.plan(mapping: Self.fields(["Local Speaker 2": "Tom"]), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let none = cards.plan(mapping: Self.fields(["Local Speaker 2": "Tom"]), rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         #expect(none.rows.first?.isMe == nil)
     }
 
@@ -195,6 +195,60 @@ import Testing
         #expect(cards.card(row: Self.remote1, field: "Anna", isEchoVoice: false) == .recognised("Anna"), "the other channel keeps its own")
         #expect(cards.check?.proposals["Local Speaker 2"] == nil)
         #expect(cards.card(row: newRows[2], field: "Local Speaker 3", isEchoVoice: false) == .none, "Anna is filled on another row")
+    }
+
+    // MARK: Review (#68)
+
+    @Test func theLinesNobodyCouldBeTiedToAreNeverLearnedWhateverTheyAreNamed() {
+        let unknown = Row(id: "Remote Unknown", track: "remote"), bob = Row(id: "Bob", track: "remote")
+        let localUnknown = Row(id: "Local Unknown", track: "local")
+        // An earlier Save named "Remote Unknown" Bob: the row is "Bob" now.
+        let recording = SpeakerRecognizer.Recording(json: ["metadata": ["speaker_names": ["Remote Unknown": "Bob"]]])
+        #expect(recording.isUnattributed(bob) && recording.isUnattributed(unknown) && recording.isUnattributed(localUnknown))
+        #expect(!recording.isUnattributed(Self.remote1))
+        var cards = SpeakerMemoryCards()
+        _ = cards.apply(Self.check([:]), rows: Self.rows + [bob, localUnknown], fields: Self.fields())
+        let plan = cards.plan(mapping: ["Bob": "Bob", "Local Unknown": "Sam", "Remote Speaker 1": "Anna"],
+                              rows: Self.rows + [bob, localUnknown], isEchoVoice: { _ in false },
+                              isUnattributed: recording.isUnattributed, staleTracks: [])
+        #expect(plan.rows.map(\.name) == ["Anna"])
+        #expect(!cards.offersMe(row: localUnknown, isEchoVoice: false, isUnattributed: true))
+        #expect(cards.offersMe(row: Self.local1, isEchoVoice: false, isUnattributed: false))
+    }
+
+    @Test func aProposalTheCardNeverShowedIsNeitherRejectedNorRecorded() {
+        var cards = SpeakerMemoryCards()
+        // The row was named Carla in an earlier Save: the suggestion of Anna is never shown.
+        let fields = Self.fields(["Remote Speaker 1": "Carla"])
+        _ = cards.apply(Self.check(["Remote Speaker 1": .suggested([(Self.anna, 0.6)])]), rows: Self.rows, fields: fields)
+        #expect(cards.card(row: Self.remote1, field: "Carla", isEchoVoice: false) == .none)
+        let plan = cards.plan(mapping: fields, rows: Self.rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
+        #expect(plan.rejected == [])
+        #expect(plan.record.isEmpty)
+        // Cleared back to its label, the suggestion shows: then naming someone else turns Anna away.
+        cards.edited("Remote Speaker 1", field: "Remote Speaker 1")
+        let later = cards.plan(mapping: Self.fields(["Remote Speaker 1": "Dora"]), rows: Self.rows,
+                               isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
+        #expect(later.rejected == [Self.anna.id])
+    }
+
+    @Test func aRedetectThatReturnsDropsItsChannelsProposalsAndPrintsAtOnce() {
+        var cards = SpeakerMemoryCards()
+        _ = cards.apply(Self.check([
+            "Remote Speaker 1": .suggested([(Self.anna, 0.6)]),
+            "Local Speaker 1": .suggested([(Self.ben, 0.6)]),
+        ]), rows: Self.rows, fields: Self.fields())
+        cards.setMe("Local Speaker 1", true)
+        cards.forgetTrack("local", rows: Self.rows)
+        // The re-detect reused "Local Speaker 1" for another voice; the user saves before the re-check.
+        let plan = cards.plan(mapping: Self.fields(["Local Speaker 1": "Tom", "Remote Speaker 1": "Anna"]), rows: Self.rows,
+                              isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
+        let tom = plan.rows.first { $0.name == "Tom" }
+        #expect(tom?.print == nil, "the old cluster's print is never filed under the new voice")
+        #expect(tom?.isMe == nil && cards.meRow == nil)
+        #expect(plan.record.map(\.track) == ["remote"])
+        #expect(plan.rejected == [], "nothing on the channel was offered any more")
+        #expect(plan.rows.first { $0.name == "Anna" }?.print != nil, "the other channel keeps its own")
     }
 }
 
@@ -258,7 +312,7 @@ import Testing
         let mapping = ["Remote Speaker 1": "Anna", "Local Speaker 1": "Sam"]
         // The names are written first, as the dialog's Save does.
         #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
-        let plan = named.plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let plan = named.plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         let outcome = await kit.learn(transcript, plan)
         #expect(outcome == .saved(printsLearned: 2, refusedNames: []))
         let people = try await kit.store.people()
@@ -277,7 +331,7 @@ import Testing
         let rows = try Self.rows(transcript)
         let mapping = ["Remote Speaker 1": "Anna", "Local Speaker 1": "Sam"]
         #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
-        let plan = SpeakerMemoryCards().plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let plan = SpeakerMemoryCards().plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         let outcome = await kit.learn(transcript, plan)
         #expect(outcome == .saved(printsLearned: 2, refusedNames: []))
         let anna = try #require(try await kit.store.people().first { $0.name == "Anna" })
@@ -292,9 +346,9 @@ import Testing
         let transcript = try library.add("2026-01-02", "101500", B.named("Remote Speaker 1", mic: nil))
         let mapping = ["Remote Speaker 1": "Anna"], rows = try Self.rows(transcript)
         #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
-        let plan = SpeakerMemoryCards().plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let plan = SpeakerMemoryCards().plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         let outcome = await kit.learn(transcript, plan)
-        #expect(outcome == .saved(printsLearned: 0, refusedNames: []))
+        #expect(outcome == .saved(printsLearned: 0, refusedNames: [], notRead: 1))
         #expect(kit.audio.reads.isEmpty && kit.embedder.embeds.isEmpty)
         #expect(kit.embedder.identityCalls == 0, "the extraction is not even started beside a recording")
         #expect(try await kit.store.people().isEmpty, "a new name is added only with a print")
@@ -312,7 +366,7 @@ import Testing
         }
         let mapping = ["Remote Speaker 1": "Carla"]
         #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
-        let plan = cards.plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, staleTracks: [])
+        let plan = cards.plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
         _ = await kit.learn(transcript, plan)
 
         let record = try #require(try B.record(transcript))
@@ -325,5 +379,84 @@ import Testing
         #expect(!text.contains("Anna"), "a suggestion never writes a name into the meeting")
         let anna = try #require(try await kit.store.people().first { $0.name == "Anna" })
         #expect(anna.isOnHold, "changed away from: suggest-only until confirmed again")
+    }
+
+    // MARK: Review (#68)
+
+    @Test func aRowOfLinesNobodyCouldBeTiedToIsNotReadFromTheArchiveEvenRenamed() async throws {
+        let library = try B.Library(), kit = Kit()
+        kit.audio.levels = ["a.m4a": 0.5]
+        // Bob is someone Parley knows: a confirmation on the unattributed lines would count this recording for him.
+        try await kit.store.replaceContribution(of: UUID(), with: VoiceprintContribution(
+            recorded: Date(timeIntervalSince1970: 1_000), namings: [.init(name: "Bob", print: R.print("Remote Speaker 1", "remote", level: 0.2), track: "remote")]))
+        let transcript = try library.add("2026-01-02", "101500", T.lines("Remote Unknown", "remote", from: 0, count: 6, seconds: 5))
+        #expect(TranscriptRenamer.applyRenames(["Remote Unknown": "Bob"], jsonPath: transcript))
+        // Whatever the dialog planned, the learning reads the row's origin from the transcript.
+        let row = SpeakerMemoryCards.PlannedRow(row: .init(id: "Remote Unknown", track: "remote"), name: "Bob", print: nil, isMe: nil, outcome: nil)
+        let renamed = SpeakerMemoryCards.PlannedRow(row: .init(id: "Bob", track: "remote"), name: "Bob", print: nil, isMe: nil, outcome: nil)
+        for planned in [row, renamed] {
+            _ = await kit.learn(transcript, .init(rows: [planned], rejected: [], record: []))
+        }
+        #expect(kit.embedder.embeds.isEmpty && kit.audio.reads.isEmpty)
+        let bob = try #require(try await kit.store.people().first { $0.name == "Bob" })
+        #expect(bob.confirmations.count == 1 && bob.prints.count == 1, "nothing from this recording")
+    }
+
+    @Test func theBackfillNeverLearnsARenamedUnattributedRow() async throws {
+        let library = try B.Library(), kit = B.Kit()
+        kit.audio.levels = ["a.m4a": 0.5]
+        let transcript = try library.add("2026-01-02", "101500", T.lines("Remote Unknown", "remote", from: 0, count: 6, seconds: 5))
+        #expect(TranscriptRenamer.applyRenames(["Remote Unknown": "Bob"], jsonPath: transcript))
+        let outcome = await kit.run(library)
+        #expect(outcome.rowsLearned == 0)
+        #expect(try await kit.store.people().isEmpty)
+        #expect(kit.embedder.embeds.isEmpty)
+    }
+
+    @Test func aConfirmationIsNotSavedWhenTheRowsAudioCouldNotBeRead() async throws {
+        let library = try B.Library(), kit = Kit()
+        try await kit.store.replaceContribution(of: UUID(), with: VoiceprintContribution(
+            recorded: Date(timeIntervalSince1970: 1_000), namings: [.init(name: "Anna", print: R.print("Remote Speaker 1", "remote", level: 0.2), track: "remote")]))
+        let transcript = try library.add("2026-01-02", "101500", B.named("Remote Speaker 1", mic: nil))
+        let mapping = ["Remote Speaker 1": "Anna"], rows = try Self.rows(transcript)
+        #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
+        let plan = SpeakerMemoryCards().plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
+        // No embedder (the CLI), and the gate closed (a recording): neither may confirm Anna on the name alone.
+        #expect(await kit.learn(transcript, plan, embedder: false) == .saved(printsLearned: 0, refusedNames: [], notRead: 1))
+        kit.gate.set(false)
+        #expect(await kit.learn(transcript, plan) == .saved(printsLearned: 0, refusedNames: [], notRead: 1))
+        let anna = try #require(try await kit.store.people().first { $0.name == "Anna" })
+        #expect(anna.confirmations.count == 1, "only the first recording's: none from this one")
+    }
+
+    @Test func aSaveWithNothingProposedClearsAnEarlierRecord() async throws {
+        let library = try B.Library(), kit = Kit()
+        let ref = UUID()
+        let transcript = try library.add("2026-01-02", "101500", B.named("Remote Speaker 1", mic: nil), metadata: [
+            "speaker_recognition": ["ref": ref.uuidString, "speakers": [["track": "remote", "label": "Remote Speaker 1"]],
+                                    "ran_at": "2026-01-02T10:00:00Z", "thresholds": ["auto": 0.7]],
+        ])
+        try await kit.store.storePending([R.print("Remote Speaker 1", "remote", level: 0.2)], of: ref)
+        let mapping = ["Remote Speaker 1": "Anna"], rows = try Self.rows(transcript)
+        #expect(TranscriptRenamer.applyRenames(mapping, jsonPath: transcript))
+        let plan = SpeakerMemoryCards().plan(mapping: mapping, rows: rows, isEchoVoice: { _ in false }, isUnattributed: { _ in false }, staleTracks: [])
+        _ = await kit.learn(transcript, plan)
+        let record = try #require(try B.record(transcript))
+        #expect(record["speakers"] == nil && record["ran_at"] == nil && record["thresholds"] == nil)
+        #expect(record["ref"] as? String == ref.uuidString)
+    }
+
+    @Test func aRedetectDropsItsChannelsEntriesFromTheRecord() {
+        let ref = UUID()
+        let onDisk: [String: Any] = ["ref": ref.uuidString, "ran_at": "x", "speakers": [
+            ["track": "local", "label": "Local Speaker 1"], ["track": "remote", "label": "Remote Speaker 1"],
+        ]]
+        let merged = SpeakerRecognitionRecord.merged(onDisk: onDisk, readRef: ref, track: "local", oldPrintsDropped: true, newRef: nil)
+        let speakers = merged.record?["speakers"] as? [[String: Any]]
+        #expect(speakers?.map { $0["track"] as? String } == ["remote"])
+        #expect(merged.record?["ran_at"] as? String == "x")
+        let both = SpeakerRecognitionRecord.merged(onDisk: merged.record, readRef: ref, track: "remote", oldPrintsDropped: true, newRef: nil)
+        #expect(both.record?["speakers"] == nil && both.record?["ran_at"] == nil)
+        #expect(both.record?["ref"] as? String == ref.uuidString)
     }
 }

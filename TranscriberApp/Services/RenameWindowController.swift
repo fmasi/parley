@@ -200,6 +200,9 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
         self.onDismissCallback = onDismiss
         self.presentedPath = jsonPath
         self.unsavedNames = []
+        // Speaker memory's back-fill never loads a second model stack beside this dialog's diarizer (#68).
+        SpeakerModelsInUse.renameDialog.begin()
+        modelsHeld = true
 
         let closePanel = { [weak self] in
             Logger.state.debug("Panel closed: RenameSpeakers")
@@ -294,6 +297,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// No path, no callback: the two are set together in `present` and cleared together here, so a panel that has
     /// already been dismissed has neither.
     private func dismissed() {
+        releaseModelsInUse()
         let path = presentedPath, callback = onDismissCallback
         onDismissCallback = nil
         presentedPath = nil
@@ -351,6 +355,15 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Speaker memory (#68)
 
+    /// Whether this panel holds `SpeakerModelsInUse.renameDialog` (released once, when it goes).
+    private var modelsHeld = false
+
+    private func releaseModelsInUse() {
+        guard modelsHeld else { return }
+        modelsHeld = false
+        SpeakerModelsInUse.renameDialog.end()
+    }
+
     /// The opt-in sheet, once ever (spec §2.1): "Remember Voices" turns the setting on (the Save that follows learns this
     /// recording's names from its audio); "Not Now" is never asked again. Not Now is the default button: the Return that
     /// pressed Save never opts in by accident.
@@ -383,23 +396,34 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
         // The CLI's rename-gui cannot see the app's recording: no archive read there.
         let gate: any SpeakerBackfillGating = LibraryIndexService.built?.gate ?? LibraryIndexGate(idle: false)
         let embedder = voices.embedder
+        // The dialog's diarizer stays in use until the learning ends, and a hand-over (an exit) waits for
+        // it. A Quit does not: the names are written, the store change is atomic, and a later Save redoes it.
+        SpeakerModelsInUse.renameDialog.begin()
+        PostRecordingWork.begin()
         Task.detached(priority: .utility) {
             let outcome = await SpeakerEnrolment.learn(
                 transcript: transcript, plan: voices.plan, policy: voices.policy, mode: config.speakerMemory,
                 store: store, embedder: embedder, gate: gate)
             await embedder.releaseModels(.voicesLearned)
+            await MainActor.run {
+                SpeakerModelsInUse.renameDialog.end()
+                PostRecordingWork.end()
+            }
             switch outcome {
-            case .storeFailed, .transcriptUnreadable: await Self.notifyVoicesNotSaved()
+            case .storeFailed, .transcriptUnreadable:
+                await Self.notify(title: SpeakerMemoryNotice.learningFailedTitle, body: SpeakerMemoryNotice.learningFailedBody)
+            case .saved(_, _, let notRead) where notRead > 0:
+                await Self.notify(title: SpeakerMemoryNotice.notReadTitle, body: SpeakerMemoryNotice.notReadBody(notRead))
             case .off, .nothingToLearn, .saved: break
             }
         }
     }
 
-    private nonisolated static func notifyVoicesNotSaved() async {
+    private nonisolated static func notify(title: String, body: String) async {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let content = UNMutableNotificationContent()
-        content.title = SpeakerMemoryNotice.learningFailedTitle
-        content.body = SpeakerMemoryNotice.learningFailedBody
+        content.title = title
+        content.body = body
         content.interruptionLevel = .active
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "speaker-memory-save", content: content, trigger: nil))

@@ -68,7 +68,7 @@ import Testing
         outcome.stop = .paused
         outcome.audioGone = 2
         #expect(SpeakerMemoryNotice.backfillOutcome(outcome)
-                == "Stopped: Parley is recording or transcribing. Start again later; it goes on where it was. 1 recording read, 3 voices saved. 2 recordings’ audio is gone.")
+                == "Stopped: Parley is recording or transcribing, or speakers are being named. Start again later; it goes on where it was. 1 recording read, 3 voices saved. 2 recordings’ audio is gone.")
         #expect(SpeakerMemoryNotice.backfillOutcome(.init(stop: .off)) == SpeakerMemoryNotice.backfillNeedsOn)
         #expect(SpeakerMemoryNotice.backfillRunning(looked: 2, found: 9) == "Learning from earlier recordings… 2 of 9")
     }
@@ -122,6 +122,8 @@ import Testing
         func forgetEveryone() async throws {
             lock.withLock { forgotEveryone = true; _people = [] }
         }
+        /// Someone saved behind the model's back (the dialog's Save, the back-fill).
+        func add(_ person: Person) { lock.withLock { _people.append(person) } }
     }
 
     static let other = VoiceprintModelIdentity(provider: "test", revision: "r0", digest: "old", dimension: 8, recipe: 1)
@@ -230,5 +232,76 @@ import Testing
         }
         #expect(outcome.stop == .cancelled)
         #expect(model.backfillLine?.hasPrefix("Stopped.") == true)
+    }
+
+    // MARK: Review (#68): a change beside the back-fill, the merge on a fresh list, one model stack
+
+    @Test func forgetWaitsForTheBackfillToStopSoNobodyComesBack() async throws {
+        let anna = Self.person("Anna")
+        let store = FakeStore([anna])
+        let model = VoicesSettingsModel(store: store)
+        await model.load()
+        let ended = LockedBox(false), forgottenWhenItEnded = LockedBox<Int?>(nil)
+        model.startBackfill { _ in
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+            // The run's last save: what it would write lands before the user's change, never after.
+            forgottenWhenItEnded.with { $0 = store.forgotten.count }
+            ended.with { $0 = true }
+            return SpeakerMemoryBackfill.Outcome(stop: .cancelled)
+        }
+        #expect(model.isBackfilling)
+        await model.forget(anna.id)
+        #expect(ended.value, "Forget stopped the back-fill and waited for it")
+        #expect(forgottenWhenItEnded.value == 0, "the back-fill ended before the forget was made")
+        #expect(store.forgotten == [anna.id] && !model.isBackfilling)
+
+        model.startBackfill { _ in
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+            return SpeakerMemoryBackfill.Outcome(stop: .cancelled)
+        }
+        await model.forgetEveryone()
+        #expect(store.forgotEveryone && !model.isBackfilling)
+    }
+
+    @Test func theMergeIsDecidedOnTheListAsItIsNow() async {
+        let ann = Self.person("Ann")
+        let store = FakeStore([ann])
+        let model = VoicesSettingsModel(store: store)
+        await model.load()
+        // Someone named "Anna" was saved after the list was read (a Save in the rename dialog).
+        store.add(Self.person("Anna"))
+        #expect(await model.rename(ann.id, to: "Anna") == .confirmMerge(SpeakerMemoryNotice.mergeConfirmation(from: "Ann", into: "Anna")))
+        #expect(store.renames.isEmpty)
+    }
+
+    @Test func theBackfillDoesNotStartBesideARenameDialogsModels() async {
+        let model = VoicesSettingsModel(store: FakeStore([]))
+        let inUse = SpeakerModelsInUse()
+        inUse.begin()
+        let ran = LockedBox(false)
+        model.startBackfill(models: inUse) { _ in
+            ran.with { $0 = true }
+            return SpeakerMemoryBackfill.Outcome(stop: .finished)
+        }
+        #expect(!model.isBackfilling && model.backfillRefusal == SpeakerMemoryNotice.backfillDialogOpen)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(!ran.value)
+        inUse.end()
+        model.startBackfill(models: inUse) { _ in SpeakerMemoryBackfill.Outcome(stop: .finished) }
+        #expect(model.backfillRefusal == nil)
+    }
+
+    @Test func theBackfillsGateClosesWhileADialogHoldsTheModels() {
+        let idle = TestBackfillGate(open: true), inUse = SpeakerModelsInUse()
+        let gate = SpeakerBackfillGate(idle: idle, models: inUse)
+        #expect(gate.mayRun)
+        inUse.begin()
+        inUse.begin()
+        inUse.end()
+        #expect(!gate.mayRun, "still held by one")
+        inUse.end()
+        #expect(gate.mayRun)
+        idle.set(false)
+        #expect(!gate.mayRun)
     }
 }

@@ -84,6 +84,12 @@ public enum SpeakerRecognizer {
             recordedAt = (metadata["recorded_at"] as? String).flatMap(Self.date(from:))
         }
 
+        /// Whether a dialog row holds the lines nobody could be tied to ("Remote Unknown", or the name
+        /// a Save gave it): never learned, never offered Me (`SpeakerPrintExtractor.isUnattributed`).
+        public func isUnattributed(_ row: Row) -> Bool {
+            SpeakerPrintExtractor.isUnattributed(label: row.id, track: row.track, names: speakerNames)
+        }
+
         static func date(from raw: String) -> Date? {
             let fractional = ISO8601DateFormatter()
             fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

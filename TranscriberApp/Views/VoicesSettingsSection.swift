@@ -131,6 +131,12 @@ struct VoicesSettingsSection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if let refusal = model.backfillRefusal {
+                Text(refusal)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let line = model.backfillLine {
                 Text(line)
                     .font(.caption)
@@ -188,7 +194,8 @@ struct VoicesSettingsSection: View {
     private func startBackfill() {
         let config = configManager.config
         let root = URL(fileURLWithPath: config.recordingDirectory, isDirectory: true)
-        let gate: any SpeakerBackfillGating = LibraryIndexService.built?.gate ?? LibraryIndexGate(idle: false)
+        // Idle, and no rename dialog's voice model loaded beside this one's (one model stack at a time).
+        let gate = SpeakerBackfillGate(idle: LibraryIndexService.built?.gate ?? LibraryIndexGate(idle: false))
         let store = VoiceprintStore.atDefaultLocation(for: config)
         let embedder = FluidAudioDiarizer(computeUnits: config.diarizationComputeUnits)
         model.startBackfill { report in
