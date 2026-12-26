@@ -39,6 +39,11 @@ final class RecordingLauncher {
     /// `suggestedName` is a title the caller already holds — meeting sensing warms the lookup when the
     /// offer appears, so "Name it first…" reuses that answer instead of querying EventKit again.
     func promptAndStart(suggestedName: String? = nil) async {
+        // No surprise prompts: a capture permission never asked for would be prompted by the capture itself, at
+        // the start. The repair window asks first, and the naming panel opens once it is granted.
+        if await PermissionRepairWindowController.shared.holdStartIfItWouldPrompt(start: { [weak self] in
+            await self?.promptAndStart(suggestedName: suggestedName)
+        }) { return }
         let lookaheadMinutes = configManager.config.calendarLookaheadMinutes
         let calendarService = calendarService
         SessionNameWindowController.shared.show(
@@ -70,6 +75,13 @@ final class RecordingLauncher {
     /// default device if it is gone — `MicCaptureSession.buildAndStart`). Returns whether the coordinator started (false = not idle / start in flight).
     func quickStart(app: MeetingApp, calendarTitle: String?) async -> Bool {
         let name = calendarTitle ?? "\(app.displayName) call"
+        // As in `promptAndStart`: never a system prompt at the start. Held, the recording starts once granted.
+        if await PermissionRepairWindowController.shared.holdStartIfItWouldPrompt(start: { [weak self] in
+            _ = await self?.quickStart(app: app, calendarTitle: calendarTitle)
+        }) {
+            Logger.state.info("Quick start held until a permission is granted")
+            return false
+        }
         // Logged after the outcome so a refusal can never leave a "Quick start" line with no counter-entry.
         // The app name is `.private`, like every other bundle ID this feature logs: "which meeting app
         // this user is on" is exactly what an airgapped product must not write into the unified log in

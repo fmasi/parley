@@ -59,6 +59,14 @@ final class LaunchGate {
         // Folder access is NOT checked here — the user hasn't confirmed their
         // recording directory until they click Continue in the setup window.
         // Folder TCC is verified in SetupView.verifyFolderAccess() on Continue.
+        // Every launch knows the whole state, optional rows included (no window for those: the menu and Settings read
+        // them).
+        let report = permissionManager.launchReport(screenshots: ScreenshotPermission.featureShipped)
+        Logger.permissions.notice("""
+            Launch permission check — mandatory missing: \(report.missingMandatory.map(\.rawValue), privacy: .public), \
+            optional missing: \(report.missingOptional.map(\.rawValue), privacy: .public), \
+            skipped: \(report.skippedOptional.map(\.rawValue), privacy: .public)
+            """)
         switch CaptureReadiness.launchDecision(
             onboardingCompleted: onboarded,
             missing: permissionManager.missingRequired,
@@ -185,7 +193,14 @@ struct TranscriberApp: App {
             },
             notifyAlarm: { alarm in CaptureAlarmWindowController.shared.notify(alarm) }
         )
-        _launchGate = State(initialValue: LaunchGate(captureClient: client))
+        let gateForLaunch = LaunchGate(captureClient: client)
+        _launchGate = State(initialValue: gateForLaunch)
+        // No surprise prompts (`PermissionPromptPolicy`): every prompt asks what Parley is doing first.
+        let activityCoordinator = coordinator
+        gateForLaunch.permissionManager.activity = { @MainActor in
+            PermissionActivity.of(isIdle: state.isIdle, startInFlight: activityCoordinator.isStartInFlight)
+        }
+        PermissionSkips.load(into: gateForLaunch.permissionManager)
         Self.busyCoordinator = coordinator
         // An import waits while a Record is being named (the dialog would commit a start that stops it).
         coordinator.isNamingRecording = { SessionNameWindowController.shared.isShowing }
@@ -283,8 +298,13 @@ struct TranscriberApp: App {
         // notification (`RecordingsFolderSync`). Never moves anything.
         let syncCheckConfig = ConfigManager.shared
         RecordingsFolderSyncCheck.attach(state)
-        Task { @MainActor in
-            await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: LaunchGate.isOnboarded)
+        // Not before onboarding: on a fresh install the Documents folder's prompt would come before Setup shows
+        // which folder it is for (Setup checks the folder itself, its Continue asks for access, and
+        // `SetupWindowController` runs this check once Setup is done).
+        if PermissionPromptPolicy.mayTouchRecordingsFolderAtLaunch(onboarded: LaunchGate.isOnboarded) {
+            Task { @MainActor in
+                await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: true)
+            }
         }
 
         Task.detached(priority: .background) {

@@ -384,7 +384,7 @@ struct MenuView: View {
             break
         case .canRequest:
             // Never denied — the system prompt can still be shown directly.
-            Task { await permissionManager.requestNotifications() }
+            Task { await grantPermission(PermissionKind.notifications, using: permissionManager, origin: .menuBanner) }
         case .openSettings:
             // Once denied, macOS won't re-prompt: the only path is System Settings.
             dismissPanel()

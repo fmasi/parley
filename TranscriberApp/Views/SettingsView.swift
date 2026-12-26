@@ -517,6 +517,12 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
+                if LocalNetworkEndpoint.needsPermission(trimmedSummaryEndpoint) {
+                    // macOS 15+ asks before an app reaches the local network: asked on Save, not after a meeting.
+                    Text("This address is on your local network. On Save, macOS asks once to let Parley reach it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 SecureField("API Key", text: $summaryApiKey)
                 Text("Leave the key empty for local providers.")
                     .font(.caption)
@@ -547,7 +553,8 @@ struct SettingsView: View {
                 detail: "Record your voice during meetings",
                 status: permissionManager.microphone,
                 pane: .microphone,
-                onGrant: { Task { await permissionManager.requestMicrophone() } }
+                grantEnabled: appState.isIdle,
+                onGrant: { Task { await grantPermission(PermissionKind.microphone, using: permissionManager, origin: .settings) } }
             )
             // The system-audio permission that matters depends on the capture method (#220).
             let systemAudio: CapturePermission = permissionManager.systemAudioSource == .coreAudioTap
@@ -557,7 +564,8 @@ struct SettingsView: View {
                 detail: systemAudio.detail,
                 status: permissionManager.status(of: systemAudio),
                 pane: systemAudio.pane,
-                onGrant: { Task { await grantPermission(systemAudio, using: permissionManager) } }
+                grantEnabled: appState.isIdle,
+                onGrant: { Task { await grantPermission(systemAudio, using: permissionManager, origin: .settings) } }
             )
         }
         Section("Optional") {
@@ -566,15 +574,33 @@ struct SettingsView: View {
                 detail: "Suggest recording name from current meeting",
                 status: permissionManager.calendar,
                 pane: .calendar,
-                onGrant: { Task { await permissionManager.requestCalendar() } }
+                grantEnabled: appState.isIdle,
+                onGrant: { Task { await grantPermission(PermissionKind.calendar, using: permissionManager, origin: .settings) } }
             )
             PermissionSettingsRow(
                 name: "Notifications",
                 detail: "Alert you when transcription finishes",
                 status: permissionManager.notifications,
                 pane: .notifications,
-                onGrant: { Task { await permissionManager.requestNotifications() } }
+                grantEnabled: appState.isIdle,
+                onGrant: { Task { await grantPermission(PermissionKind.notifications, using: permissionManager, origin: .settings) } }
             )
+            if ScreenshotPermission.featureShipped, permissionManager.systemAudioSource != .screenCaptureKit {
+                PermissionSettingsRow(
+                    name: PermissionKind.screenshotScreenRecording.displayName,
+                    detail: PermissionKind.screenshotScreenRecording.why,
+                    status: permissionManager.status(for: .screenshotScreenRecording),
+                    pane: .screenRecording,
+                    grantEnabled: appState.isIdle,
+                    onGrant: { Task { await grantPermission(PermissionKind.screenshotScreenRecording, using: permissionManager, origin: .settings) } }
+                )
+            }
+            if !appState.isIdle {
+                // No surprise prompts: a system prompt can sit over a shared screen mid-call.
+                Text("Grant is available when Parley isn't recording or transcribing.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if permissionManager.notificationWarning.shouldWarn {
                 // #150: notifications off means every "Recording Failed" / "Summary
                 // Failed" alert silently vanishes — say so where the row lives.
@@ -802,10 +828,30 @@ struct SettingsView: View {
     /// The remainder of Save once the chosen engine has been preflighted successfully: persists
     /// the Keychain-only API key (review fix 1, item 2 — the last persistent side effect that used
     /// to run before the preflight gate), commits `config` to disk, and everything that follows.
+    /// One request with no body to the user's own endpoint (no meeting content): its only purpose is that macOS
+    /// shows the Local Network prompt now. The answer is ignored.
+    private static func reachLocalEndpoint(_ endpoint: String) {
+        let text = endpoint.contains("://") ? endpoint : "http://" + endpoint
+        guard let url = URL(string: text) else { return }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.httpMethod = "HEAD"
+        Task.detached(priority: .utility) {
+            _ = try? await URLSession.shared.data(for: request)
+            Logger.config.info("Local-network summary endpoint reached on Save (for the macOS prompt)")
+        }
+    }
+
     private func commitSave(apiKeyToPersist: String?) {
         if let apiKeyToPersist {
             // #48: the key never goes into `config`/config.json — Keychain only.
             SummaryAPIKeyStore.save(apiKeyToPersist)
+        }
+        // No surprise prompts: an endpoint on the local network raises macOS's Local Network prompt at the first
+        // connection. Reach it now, from the Save the user just clicked, so it is not asked after a meeting.
+        if let endpoint = config.summary?.endpoint, config.summary?.enabled == true,
+           endpoint != configManager.config.summary?.endpoint || configManager.config.summary?.enabled != true,
+           LocalNetworkEndpoint.needsPermission(endpoint) {
+            Self.reachLocalEndpoint(endpoint)
         }
         config.lastMicrophoneDeviceId = settingsMicId
         // Remembered by recordings since Settings opened (#315): never rolled back by this older copy.
@@ -972,6 +1018,8 @@ private struct PermissionSettingsRow: View {
     let detail: String
     let status: PermissionStatus
     let pane: PrivacyPane
+    /// False while Parley records or transcribes: no prompt is raised then (`PermissionPromptPolicy`).
+    var grantEnabled = true
     let onGrant: () -> Void
 
     var body: some View {
@@ -996,6 +1044,7 @@ private struct PermissionSettingsRow: View {
         case .notDetermined:
             Button("Grant") { onGrant() }
                 .controlSize(.small)
+                .disabled(!grantEnabled)
         case .denied:
             // A fresh request can't re-prompt once denied — send the user to
             // the only place it can actually be changed.

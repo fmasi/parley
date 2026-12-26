@@ -49,6 +49,16 @@
     <key>NSCalendarsUsageDescription</key>
     <string>Parley uses your calendar to suggest a name for the recording based on your current meeting.</string>
 
+    <!-- macOS 14+: requestFullAccessToEvents (the only calendar request Parley makes) reads THIS key, not the one
+         above (kept for older readers). Without it the request is refused with no prompt (permission sweep). -->
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Parley uses your calendar to suggest a name for the recording based on your current meeting.</string>
+
+    <!-- macOS 15+ Local Network privacy: asked only when a summary endpoint is on the local network (not loopback),
+         from Settings' Save (permission sweep). -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Parley sends a transcript to the summary server you set up on your local network, when you have chosen one.</string>
+
     <key>SUFeedURL</key>
     <string>https://github.com/fmasi/parley/releases/latest/download/appcast.xml</string>
 
