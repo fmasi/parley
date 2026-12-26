@@ -122,4 +122,41 @@ import Foundation
         let all = LiveTranscriptConditions(thermal: .critical, lowPowerMode: true, memoryPressure: true)
         #expect(decide(.on, smallMac, .recording, all) == .finishedParts)
     }
+
+    // MARK: - The minimum pause
+
+    @Test func streamingResumesOnlyAfterSixtyClearSeconds() {
+        var hold = LiveTranscriptPauseHold()
+        #expect(hold.apply(.streaming, now: 0) == .streaming, "nothing held: streams at once")
+        #expect(hold.apply(.streamingPaused(.thermal), now: 10) == .streamingPaused(.thermal))
+        #expect(hold.apply(.streaming, now: 20) == .streamingPaused(.thermal), "clear, the wait starts")
+        #expect(hold.apply(.streaming, now: 79) == .streamingPaused(.thermal))
+        #expect(hold.apply(.streaming, now: 80) == .streaming, "60 s clear")
+        #expect(hold.held == nil)
+        #expect(hold.apply(.streaming, now: 81) == .streaming)
+    }
+
+    @Test func aConditionThatReturnsRestartsTheWait() {
+        var hold = LiveTranscriptPauseHold()
+        _ = hold.apply(.streamingPaused(.memoryPressure), now: 0)
+        #expect(hold.apply(.streaming, now: 10) == .streamingPaused(.memoryPressure))
+        #expect(hold.apply(.streamingPaused(.lowPowerMode), now: 50) == .streamingPaused(.lowPowerMode))
+        #expect(hold.apply(.streaming, now: 60) == .streamingPaused(.lowPowerMode), "the latest reason is held")
+        #expect(hold.apply(.streaming, now: 100) == .streamingPaused(.lowPowerMode), "the wait restarted at 60")
+        #expect(hold.apply(.streaming, now: 120) == .streaming)
+    }
+
+    @Test func offAndFinishedPartsClearTheHold() {
+        for clearing in [LiveTranscriptDecision.off, .finishedParts] {
+            var hold = LiveTranscriptPauseHold()
+            _ = hold.apply(.streamingPaused(.thermal), now: 0)
+            #expect(hold.apply(clearing, now: 1) == clearing)
+            #expect(hold.held == nil && hold.clearSince == nil)
+            #expect(hold.apply(.streaming, now: 2) == .streaming, "a new stream is not held back by an old pause")
+        }
+    }
+
+    @Test func theMinimumPauseIsSixtySeconds() {
+        #expect(LiveTranscriptPauseHold.minimumPause == 60)
+    }
 }

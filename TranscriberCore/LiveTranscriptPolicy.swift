@@ -105,8 +105,9 @@ public enum LiveTranscriptDecision: Equatable, Sendable {
 }
 
 /// The preview's one decision, pure (spec §7). The preview is the first thing to stop: capture and the offline pass are
-/// never slowed to keep it running. Precedence of the pauses: memory pressure (what can hurt the record), then heat,
-/// then Low Power Mode.
+/// never slowed to keep it running. Precedence of the pauses: memory pressure (what can hurt the record), then heat
+/// (from `.serious`), then Low Power Mode. This answers for the conditions now; the minimum pause before streaming
+/// resumes is `LiveTranscriptPauseHold`'s, which the app runs every decision through.
 public enum LiveTranscriptPolicy {
     public static func decide(
         mode: LiveTranscriptMode,
@@ -133,5 +134,45 @@ public enum LiveTranscriptPolicy {
         }
         if conditions.lowPowerMode { return .lowPowerMode }
         return nil
+    }
+}
+
+/// The minimum pause (spec §7, hysteresis): once streaming is paused it resumes only after every pause condition has
+/// been clear for `minimumPause` on a monotonic clock, so a thermal state at the `.serious` edge or a burst of
+/// memory-pressure warnings never loads and drops the models every few seconds. A condition that returns during the
+/// wait restarts it. `off` and `finishedParts` clear the hold: there is no stream to hold back. Pure: the caller passes
+/// the time (seconds on a monotonic clock, e.g. `ContinuousClock` awake time).
+public struct LiveTranscriptPauseHold: Equatable, Sendable {
+    public static let minimumPause: TimeInterval = 60
+
+    /// The reason the stream is held back; nil when it is not.
+    public private(set) var held: LiveTranscriptPauseReason?
+    /// When every condition was last seen clear while held; nil while a condition holds.
+    public private(set) var clearSince: TimeInterval?
+
+    public init() {}
+
+    /// `decision` as it stands once the minimum pause is applied.
+    public mutating func apply(_ decision: LiveTranscriptDecision, now: TimeInterval) -> LiveTranscriptDecision {
+        switch decision {
+        case .streamingPaused(let reason):
+            held = reason
+            clearSince = nil
+            return decision
+        case .streaming:
+            guard let reason = held else { return .streaming }
+            let since = clearSince ?? now
+            clearSince = since
+            if now - since >= Self.minimumPause {
+                held = nil
+                clearSince = nil
+                return .streaming
+            }
+            return .streamingPaused(reason)
+        case .off, .finishedParts:
+            held = nil
+            clearSince = nil
+            return decision
+        }
     }
 }

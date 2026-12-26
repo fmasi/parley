@@ -17,7 +17,7 @@ Owner decisions this spec needs are marked **OWNER:**. Section 11 lists them all
   - **Finished parts** (tier 1, step 1 of #406): the chunks already processed for the recording in progress,
     shown in the Meetings window and served to agents. No extra model, no extra CPU. Lag: one chunk plus its
     processing, up to ~32 min at 30-min chunks.
-  - **Streaming** (tier 2, step 2 of #406): words within about 13 s. It runs FluidAudio's sliding-window
+  - **Streaming** (tier 2, step 2 of #406): words within 13 s. It runs FluidAudio's sliding-window
     Parakeet TDT v3, the model Parley already loads, on both streams. Lines are labelled "You" / "Them", with no
     live diarization.
 - **No change to the capture path.** The preview reads the WAV files the helper is already writing, from the
@@ -43,7 +43,7 @@ Non-goals
 - Live captions as the record, or any path that writes preview text into the transcript, `session.json`, the
   summary, the library index or the voice-print store.
 - Live diarization. Sortformer streaming was rejected for quality and stays rejected
-  (`project_no_streaming_decision`). The preview says "You" and "Them" only.
+  (#406). The preview says "You" and "Them" only.
 - Live summaries, live action items, or a live search index.
 - Translation, or a floating caption window over the call app. That could come later, as its own spec.
 - Changing how chunks rotate, the chunk length's minimum (10 min), or anything the helper does.
@@ -57,7 +57,7 @@ Non-goals
 | 3 | Streaming ASR on both streams, "You" / "Them" | **Approved**: tier 2 |
 
 **OWNER:** the brief said "options 1 and 3 are OK, option 2 dropped". This spec reads them as the rows above,
-which match the memory note of 2026-12-21. Confirm. If "options" meant the per-Mac settings list instead, sections
+which match #406's "Step 1", "Dropped" and "Step 2". Confirm. If "options" meant the per-Mac settings list instead, sections
 6 and 8 change.
 
 ## 4. What the user sees
@@ -69,7 +69,7 @@ Live transcript                                              [ off ]
   Shows what is being said while you record. A draft: the transcript written when the
   recording finishes is the record, and the draft is deleted then.
   On this Mac: finished parts every 30 minutes.        (8 GB Mac)
-  On this Mac: words within about 15 seconds.          (16 GB or more)
+  On this Mac: words within 13 seconds.                (more than 8 GB)
 ```
 
 - One toggle (`live_transcript`, default `off`). The line beneath it says which tier this Mac's profile picks
@@ -104,17 +104,28 @@ strip there would invite the user to treat the draft as the record.
 
 ### 4.4 Agents (MCP)
 
+**OWNER:** serving live items to agents widens what the user agreed to when they turned on Agents
+(`AgentAccessSetup`'s consent copy speaks of their meetings, not of a call still going on). The choices:
+(a) no live items for agents; (b) yes, under the existing `agent_access: read`; (c) its own switch
+(`agent_access_live`, off by default) with consent copy that says calls in progress are readable. **Proposed:
+(a) until (c) exists.** Everything below in this section applies only once the owner picks (b) or (c).
+
 - `list_meetings` and `search_meetings` show the recording in progress as one item with `"live": true` and
   `"draft_until": "<when the transcript is written>"` (null while recording). `index.recording_in_progress_since`
   stays as it is today.
 - `get_transcript` on that item's id returns the draft lines, fenced like every body. The first fenced line is
   `DRAFT — live preview, not the record. Speakers are provisional.` Every line carries `live` and its tier.
   Tier 2 lines read `[~00:12:34] Them (live): text`. The `~` marks a time that is approximate to about a second.
-- `search_meetings` matches draft lines with the same grammar. Its hits are in their own `live_hits` array, never
-  mixed into a finished meeting's hits.
+- `search_meetings` matches draft lines with the same grammar (`LibrarySearchQuery`), by a bounded in-memory scan
+  of the draft file's lines, not FTS: the draft is never indexed. Its hits are in their own `live_hits` array,
+  never mixed into a finished meeting's hits.
 - `get_summary` on a live item answers "no summary until the recording finishes".
 - Every read is logged before it is answered, as today (`AgentAccessLog`, kind `transcript` / `excerpt`, the live
   item's id). The stamper folds it into the transcript once that exists (section 8.3).
+- Polling cost: each answered read appends one log line with `F_FULLFSYNC`. An agent polling a live item every
+  few seconds would turn that into a steady stream of full flushes during the call. M-1 measures it at one read
+  every 5 s; until then the server answers a live item at most once per 5 s per client, and a read within that
+  window gets the previous answer's `as_of` and "unchanged" (still logged as a metadata read).
 
 ## 5. How audio reaches the preview (real-time constraints)
 
@@ -162,12 +173,12 @@ Rejected alternatives:
 
 ### 6.1 What the pinned FluidAudio (0.18.7, `a4a2679`) offers
 
-I read the sources at that commit (`Sources/FluidAudio/ASR/Parakeet/{Streaming,SlidingWindow}`) and
+From the sources at that commit (`Sources/FluidAudio/ASR/Parakeet/{Streaming,SlidingWindow}`) and its
 `Documentation/Benchmarks.md`. The WER figures are LibriSpeech test-clean (read English), not meeting audio.
 
 | Option | API | Languages | Extra model resident | Latency | Published cost |
 |---|---|---|---|---|---|
-| **A. Sliding-window Parakeet TDT v3** | `SlidingWindowAsrManager`, `loadModels(_ models: AsrModels)`, `streamAudio`, `tokenUpdates` | the 25 European languages Parley already transcribes | **none if it shares the loaded `AsrModels`** | `chunkSeconds + rightContextSeconds`: 13 s with `.default` (2 + 11 + 2 s window, fits the model's 15 s input) | each 15 s window is encoded once per 11 s of audio, 1.36× the audio. At TDT v3's ~110× RTFx (M5 Pro) that is ~1.2 % of real time per stream |
+| **A. Sliding-window Parakeet TDT v3** | `SlidingWindowAsrManager`, `loadModels(_ models: AsrModels)`, `streamAudio`, `tokenUpdates` | the 25 European languages Parley already transcribes | **none if it shares the loaded `AsrModels`** | `chunkSeconds + rightContextSeconds`: 13 s with `.default` (2 + 11 + 2 s window, fits the model's 15 s input) | each 15 s window is encoded once per 11 s of audio, 1.36× the audio. At TDT v3's published 110× RTFx (FluidAudio's batch benchmark, M5 Pro), an **estimate** of ~1.2 % of real time per stream; M-1 measures it |
 | B. Parakeet EOU 120M | `StreamingEouAsrManager`, `StreamingChunkSize` 160/320/1280 ms | English | 120M params, a second download | 0.32 s at 320 ms | 4.88 % WER, 19.3× RTFx at 320 ms (M2) |
 | C. Nemotron Speech Streaming 0.6B (English) | `StreamingNemotronAsrManager`, 560/1120/2240 ms | English | 0.6B, second download | 2.24 s default | 2.64 % WER, 87.4× RTFx at 2240 ms |
 | D. Nemotron multilingual 0.6B | `StreamingNemotronMultilingualAsrManager` | ~40 | 0.6B | 0.56–2.24 s | **no published model**: local conversion only (Linux + CUDA). Not usable |
@@ -182,10 +193,10 @@ I read the sources at that commit (`Sources/FluidAudio/ASR/Parakeet/{Streaming,S
   get either nothing or the wrong script (FluidAudio's own note on #512 says streaming windows are more prone to
   wrong-script tokens; `SlidingWindowAsrConfig.language` filters them). Pass the language the record uses when
   there is one.
-- **Cheapest on compute.** The audio is encoded 1.36 times at ~110× RTFx, so about 2.5 % of the Neural Engine for
-  both streams, in one burst per 11 s. B costs a continuous model at 19× RTFx.
-- **Its cost is latency** (~13 s), and the preview does not need words in under a second. If the owner wants
-  them faster, `chunkSeconds` 6 s (2 + 6 + 2) gives ~8 s at 1.7× encode. That is a constant, not a key.
+- **Cheapest on compute.** The audio is encoded 1.36 times; at the published 110× RTFx that is an **estimated**
+  2.5 % of the Neural Engine for both streams, in one burst per 11 s. M-1 measures the real share. B costs a continuous model at 19× RTFx.
+- **Its cost is latency** (13 s), and the preview does not need words in under a second. If the owner wants
+  them faster, `chunkSeconds` 6 s (2 + 6 + 2) gives 8 s at 1.7× encode. That is a constant, not a key.
 - **What it costs in memory**: the ASR stays loaded for the whole call. Today it is released between chunks
   (#400, `ModelReleaseReason.pipelineIdle`). With the preview on, the preview holds a `ModelResidency` pass from
   the first block to the stop. The ASR's own footprint (mostly clean mapped model files, reclaimable) then stays
@@ -197,7 +208,7 @@ I read the sources at that commit (`Sources/FluidAudio/ASR/Parakeet/{Streaming,S
   - If it is not safe, the preview **pauses while a chunk is processed** (about 30–60 s every 30 min) and never
     loads a second copy. `ModelResidency` already forbids a second copy beside a released one.
 
-**OWNER:** option A (multilingual, ~13 s, no new model), or B/C for English only at under 3 s with a second model
+**OWNER:** option A (multilingual, 13 s, no new model), or B/C for English only at under 3 s with a second model
 and a download? Proposed: A. B and C stay behind the seam (`LivePreviewEngine`), for if a measurement says A
 falls short.
 
@@ -216,7 +227,7 @@ The preview is the first thing to stop. Capture and the offline pass are never s
 |---|---|---|
 | `live_transcript` off | nothing | nothing |
 | Recording, all nominal | shown | shown |
-| Thermal `.serious` / `.critical` (`ProcessInfo.thermalState`) | shown | **paused**, resumes at `.fair` or better |
+| Thermal `.serious` / `.critical` (`ProcessInfo.thermalState`) | shown | **paused**, resumes at `.fair` or better (after the minimum pause) |
 | Low Power Mode | shown | **paused** |
 | Memory pressure (the `DispatchSource` warning `ResidentModels` already watches) | shown | **paused**: releases its residency pass, so the ASR can be released |
 | Stopped, transcript not written yet (finishing) | shown | stopped: no new words |
@@ -229,14 +240,23 @@ The preview is the first thing to stop. Capture and the offline pass are never s
 The decision is pure: `LiveTranscriptPolicy.decide` (M1, landed with this spec). Its precedence is memory
 pressure, then thermal, then Low Power Mode, because memory is what can hurt the record.
 
+**Minimum pause (hysteresis).** A paused stream resumes only after every pause condition has been clear for
+60 s on a monotonic clock (`LiveTranscriptPauseHold.minimumPause`, M1). A condition that returns within those
+60 s restarts the wait. This stops a thermal state hovering at the `.serious` edge, or a burst of
+memory-pressure warnings, from loading and dropping the residency pass every few seconds. The app feeds every
+decision through the hold (`LiveTranscriptPauseHold.apply`); `off` and `finishedParts` clear it.
+
 ## 8. Design details
 
 ### 8.1 Where draft text lives
 
-- **Tier 1** reads `session.json`'s `ProcessedChunk` segments. It never reads the per-chunk speaker vectors (the
-  voice-print rule in `AGENTS.md`). It merges them with `TranscriptMerger.merge` on the chunks done so far, so the
-  labels are the ones the finalize would give at that point. Lines flagged `filtered`, `echo` or `duplicate` are
-  hidden, as in the record.
+- **Tier 1** reads `session.json`'s `ProcessedChunk` segments and reconciles speakers across the chunks done so
+  far in-process, exactly as the finalize does: `SpeakerReconciler`'s mapping from the per-chunk speaker vectors,
+  then `TranscriptMerger.merge`. `AGENTS.md` allows those vectors for exactly this, cross-chunk matching under
+  chunk-local labels. They stay in the app's memory for the merge and are dropped after it: **no vector ever
+  reaches the draft file**, the Meetings window or the MCP server (T5 checks the file). Nothing builds or matches a
+  voice print from them. The labels are the ones the finalize would give at that point. Lines flagged
+  `filtered`, `echo` or `duplicate` are hidden, as in the record.
 - **One draft file for both readers**:
   - Path: `<Application Support>/Parley/live/<session-id>.json`, mode 0600 in a 0700 folder, excluded from
     backup, atomic temp + rename.
@@ -264,8 +284,16 @@ pressure, then thermal, then Low Power Mode, because memory is what can hurt the
 - Draft reads are logged with the live item's `MeetingKey` (day + `HHMMSS[-name]` of the session).
 - The recording may be renamed at the stop (#358). `AgentAccessStamp.locate` already falls back to
   `MeetingKey.resolve` by day and start time, so the stamp lands on the final transcript under its new name.
-- A read of a recording whose transcript is never written (a crash, then no salvage) stays "owed", as today.
-  `AgentAccessSetup.owed` counts it.
+- **A recording that never gets a transcript** (discarded, or a crash that recovery cannot finish): the access
+  log line is the record of that read, and nothing else is. The terminal state is defined so it does not stay
+  owed for ever:
+  - A session **known discarded** (the user discarded it, or recovery finished it with no transcript: a
+    `SalvageOutcome` that wrote none) is marked in the stamper's state as `no_transcript` with the time. Its
+    reads stop counting in `AgentAccessSetup.owed`, and Settings → Agents shows "read while recording, then not
+    kept" for it from the log.
+  - A session whose fate is unknown (no transcript, no discard known, the recovery not run yet) stays owed, as
+    today, until recovery decides it.
+  - T6 covers both.
 - **OWNER:** should the transcript also say "read by an agent while recording" (`agent_access.kinds` +
   `live_transcript`)? Proposed: yes, as a new kind value. `TranscriptDisclosure.merged` keeps unknown kinds.
 
@@ -302,13 +330,19 @@ Candidates later, in the same struct: the thermal thresholds above, and the re-d
 
 | Class | RAM | Live tier when on | `diarization_compute_units` | `chunk_duration_minutes` |
 |---|---|---|---|---|
-| `constrained` | ≤ 8 GB | finished parts | `neural_engine` | 30 |
-| `standard` | ≤ 16 GB | streaming | `neural_engine` | 30 |
+| `constrained` | ≤ 8 GB | finished parts | `all` until measured (candidate: `neural_engine`) | 30 |
+| `standard` | ≤ 16 GB | streaming | `all` until measured (candidate: `neural_engine`) | 30 |
 | `roomy` | > 16 GB | streaming | `all` | 30 |
 
-- **OWNER:** the diarizer default on 8 and 16 GB. The figures come from the M5 Pro. The M1's Neural Engine is
-  older, and the owner has no M1 Air to measure on. Proposed: `neural_engine` at ≤ 16 GB, since the speakers were
-  identical and it is half the memory for +3 s.
+The diarizer figures today are from the M5 Pro only. With the current `segmentation.batchSize` of 8
+(`docs/parameters.md`), one diarization peaks at GPU 755 MB vs Neural Engine 362 MB on a 30-min file, and GPU
+708 MB vs Neural Engine 306 MB on AMI ES2004a (17.5 min), time within noise. The whole-pipeline figures quoted
+for `diarization_compute_units` (1.41 vs 0.88 GB) were measured at batch size 32. None of it was measured on a
+≤ 16 GB Mac or on an M1's older Neural Engine. **Existing installs keep `all`**; the profile moves a class to
+`neural_engine` only after it is measured on a Mac of that class (the M1 Air test, or another ≤ 16 GB Mac).
+
+- **OWNER:** who measures the diarizer on a Mac with 16 GB or less, and when? Until then every Mac stays on
+  `all`. Proposed: keep `all`, and switch a class only after that measurement.
 - **OWNER:** the chunk length stays 30 everywhere until the 15-vs-30 measurement (M-3).
 - The chip does not enter the defaults yet (only RAM does). It is in the fingerprint so a later rule can use it
   without a migration.
@@ -326,10 +360,13 @@ Candidates later, in the same struct: the thermal thresholds above, and the re-d
 Unit (Swift Testing, `SwiftTests/TranscriberTests/`, fakes only):
 
 - **T1 Record untouched.** The same synthetic two-stream recording (`say`) through the chunked pipeline, with the
-  preview off and on (fake engine, real tailer): identical transcript JSON except `metadata.disclosure`.
+  preview off and on (fake engine, real tailer), and no agent read: the transcript JSON is byte-for-byte
+  identical. (An agent's read changes `metadata.disclosure` by design; that is T6's.)
 - **T2 Source scan.** Pipeline files reference no `LiveTranscript*` type other than the policy. Live files contain
   no network symbols.
-- **T3 Policy.** Every row of section 7's table, the precedence, the RAM-class edges (8 GiB exactly,
+- **T3 Policy.** The rows of section 7's table the policy decides (mode, activity, tier, the three pauses),
+  the precedence, the minimum pause (held for 60 s after the last condition clears; a condition that returns
+  restarts the wait; `off` and `finishedParts` clear it), the RAM-class edges (8 GiB exactly,
   8 GiB + 1 byte, 16 GiB, 0), decode tolerance (`"on"`, `"ON"`, `1`, `null`, an object). Landed in M1.
 - **T4 Tailer.** Against a `WavFileWriter` written by the test:
   - reads only whole frames, and never past the size;
@@ -337,17 +374,22 @@ Unit (Swift Testing, `SwiftTests/TranscriberTests/`, fakes only):
   - turns an unreadable file into a gap;
   - a file shorter than its last offset (replaced) starts again at 44;
   - bounded reads on a fake hung folder.
-- **T5 Draft file.** 0600 in a 0700 folder, no vectors, deleted on finalize, discard and the launch sweep. Never
+- **T5 Draft file.** 0600 in a 0700 folder, no speaker vector or any number-array field (a scan of the written
+  file), deleted on finalize, discard and the launch sweep. Never
   under the recordings folder.
 - **T6 MCP.** A live item in `list` and `search` with `live: true`, the fenced DRAFT line, `get_summary`'s answer,
-  the log line written before the answer, no answer when the log fails, and the stamp landing on the renamed
-  transcript.
+  the log line written before the answer, no answer when the log fails, the stamp landing on the renamed
+  transcript, a read inside the 5 s window answered "unchanged", the transcript's `metadata.disclosure` gaining
+  the live read, and the two terminal states of §8.3: a session known discarded stops counting in `owed`, one of
+  unknown fate keeps counting. With live items off for agents (§4.4 (a)), no live item in any answer.
 - **T7 Echo filter.** A mic line matching a system line ±2 s is hidden from the draft only.
 - **T8 Profile.** Fingerprint match and mismatch, an upgrade with explicit old defaults, an override kept.
 
 Device (owner's Mac, release build, real call; the numbers go in the PR):
 
-- **M-1**: peak and average physical footprint (`/usr/bin/time -l` / `vmmap --summary`, not RSS), and CPU / ANE
+- **M-1**: peak and average physical footprint, the Neural Engine share of tier 2 (estimated at 2.5 % in §6.2),
+  the cost of an agent reading a live item every 5 s (log `F_FULLFSYNC` writes per minute, and their I/O beside
+  the helper's WAV writes), (`/usr/bin/time -l` / `vmmap --summary`, not RSS), and CPU / ANE
   load (`powermetrics`), for a 1-hour call: (a) preview off, (b) tier 1, (c) tier 2.
   - Target: (b) = (a) within noise.
   - Target: (c) at most +150 MB average over (a), and no new peak over (a)'s chunk peak.
@@ -364,8 +406,8 @@ Device (owner's Mac, release build, real call; the numbers go in the PR):
 
 | M | Content | Capture path | Ships to users |
 |---|---|---|---|
-| **M1** (this branch) | `live_transcript` key (default off, decode-tolerant), `MachineClass`, `SettingsProfile` (live tier only), `LiveTranscriptPolicy.decide` + tests. Nothing reads them yet | untouched | no |
-| M2 | Tier 1: draft built from `session.json` after each chunk (`TranscriptMerger`), the draft file, the Meetings window's in-progress pane, the MCP live item, the log and the stamp, the launch sweep | untouched | yes, behind the toggle |
+| **M1** (this branch) | `live_transcript` key (default off, decode-tolerant), `MachineClass`, `SettingsProfile` (live tier only), `LiveTranscriptPolicy.decide`, `LiveTranscriptPauseHold` + tests. Nothing reads them yet | untouched | no |
+| M2 | Tier 1: draft built from `session.json` after each chunk (`SpeakerReconciler` + `TranscriptMerger`, as the finalize), the draft file, the Meetings window's in-progress pane, the launch sweep; the MCP live item, the log and the stamp only after OWNER q10 | untouched | yes, behind the toggle |
 | M3 | Tier 2 spike: `LiveAudioTailer`, option A sharing `AsrModels`, T1 under concurrency, M-1/M-2 measured. Go or no-go | untouched | no |
 | M4 | Tier 2: "You" / "Them" tail, echo text filter, pauses, Settings toggle and tier line | untouched | yes, on the profile's classes |
 | M5 | Per-Mac profile for `diarization_compute_units` and `chunk_duration_minutes`, `profile_overrides`, the migration notice | untouched | yes, after M-3 |
@@ -373,12 +415,15 @@ Device (owner's Mac, release build, real call; the numbers go in the PR):
 ## 11. OWNER questions
 
 1. Section 3: are options 1 / 2 / 3 the finished parts / rolling re-run / streaming (as read here)?
-2. Section 6.2: engine option A (multilingual, ~13 s, no new model), or English-only B/C (< 3 s, second model and
+2. Section 6.2: engine option A (multilingual, 13 s, no new model), or English-only B/C (< 3 s, second model and
    download)?
 3. Section 4.1: may an 8 GB Mac override up to streaming before the measurement? Proposed: no.
 4. Section 8.1: is a draft file in Application Support acceptable, so agents can read tier 2? Proposed: yes.
 5. Section 8.3: stamp "read by an agent while recording" as its own kind? Proposed: yes.
 6. Section 8.4: on a new Mac (migration), drop the overrides? Proposed: yes, with a one-time notice.
-7. Section 8.4: `diarization_compute_units` default `neural_engine` at ≤ 16 GB? Proposed: yes.
+7. Section 8.4: who measures the diarizer on a Mac with 16 GB or less, and when? Until then every Mac keeps
+   `all`. Proposed: keep `all`, switch a class only after that measurement.
 8. Section 8.4: chunk length stays 30 min everywhere until M-3? Proposed: yes.
 9. Section 4.3: no "last thing said" line in the menu panel? Proposed: none.
+10. Section 4.4: serve live items to agents: (a) no, (b) yes under `agent_access: read`, or (c) its own switch
+    with consent copy that names calls in progress? Proposed: (a) until (c) exists.
