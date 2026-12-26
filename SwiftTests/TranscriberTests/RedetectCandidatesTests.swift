@@ -183,8 +183,10 @@ struct RedetectCandidatesTests {
 
     /// Six remote lines of 10 s: RS1 the first four, RS2 the last two.
     private var segments: [[String: Any]] {
-        (0..<4).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
-            + (4..<6).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 2") }
+        // Built in steps: Swift 6.3 (CI) times out type-checking the chained form.
+        let first: [[String: Any]] = (0..<4).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
+        let second: [[String: Any]] = (4..<6).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 2") }
+        return first + second
     }
 
     private func spans(_ indices: [Int]) -> [RedetectCandidate.Span] {
@@ -447,8 +449,9 @@ struct RedetectCandidatesTests {
     func takingAllOfAnotherLabelIsNotOffered() throws {
         // RS1 50 s (lines 0-4), RS2 20 s (lines 5-6). Lines 1-3 and 5-6: mostly RS1's, which keeps lines 0 and 4,
         // and every line of RS2's.
-        let segs = (0..<5).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
-            + (5..<7).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 2") }
+        let rs1: [[String: Any]] = (0..<5).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 1") }
+        let rs2: [[String: Any]] = (5..<7).map { line(Double($0) * 10, Double($0) * 10 + 10, "Remote Speaker 2") }
+        let segs = rs1 + rs2
         let big = RedetectCandidate(id: 1, lines: spans([1, 2, 3, 5, 6]), seconds: 50, foldsInto: "Remote Speaker 1", likeness: 0.6)
         #expect(RedetectCandidates.make(id: 1, lines: big.lines, likeness: 0.6, in: segs, track: "remote", echoLabels: [])
                 == .failure(.wholeVoice))
