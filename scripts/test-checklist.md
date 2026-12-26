@@ -654,6 +654,38 @@ other new speaker took a quarter or more of them; every other name is a Suggeste
       side" again at 2 without clicking "Anna (2)". PASS: the outcome line still lists "Anna (2)" as
       not kept. A re-detect that fails or is cancelled leaves the Suggested buttons where they were.
 
+## Who the invite lists (#408) — added 2026-12-26
+
+Calendar access must be Full Access (System Settings → Privacy & Security → Calendars → Parley). Use a
+test event in your own calendar with synthetic guests you control (your own second address, a
+colleague who agreed), never a real third party's meeting. The remote audio is a public podcast or
+video with two clear voices.
+
+- [ ] **RH-01 The count starts at the invite.** Event in progress, 4 guests besides you (all
+      accepted or pending), recording named by it. Record ~3 min of the 2-voice podcast, stop. PASS:
+      the rename dialog opens at once; within a moment "Other side" shows 4 with the line "The
+      calendar invite lists 4 other people, so the count starts at 4. Not everyone invited joins:
+      lower it if fewer spoke."; "This side" shows what was found. Nothing re-detects on its own.
+- [ ] **RH-02 Never fewer than found.** Same, but an event with 1 other guest. PASS: "Other side"
+      shows the 2 voices found, no invite line.
+- [ ] **RH-03 Names offered, never filled.** In RH-01, each "Remote Speaker N" card shows "On the
+      invite:" with the guests' names (a "Choose a name" menu above three); your own card shows your
+      name. PASS: no field changes until you click; a clicked name disappears from the other cards;
+      a card you typed a name into shows none.
+- [ ] **RH-04 Left out of the count.** Add a declined guest, a room and a guest named "Notetaker
+      (test)". PASS: the count and the names leave all three out.
+- [ ] **RH-05 A stated count stands.** Re-detect "Other side" at 2, close without saving, reopen the
+      recording from Rename Speakers…. PASS: "Other side" starts at the count found, no invite line.
+- [ ] **RH-06 No access, no change.** Set Calendars to None (or "Add Events Only"), reopen. PASS: the
+      dialog is as before #408; `log show --last 5m --predicate 'subsystem == "eu.fmasi.parley"' | grep
+      "Calendar"` shows "Calendar lookup (rename dialog): no calendar access (…)".
+- [ ] **RH-07 The log keeps names private.** After RH-01, the same `log show` line reads
+      "Calendar roster (rename dialog): … chose “<private>” — 4 other people on the invite (4 named), 0
+      left out, own name known"; no guest's name appears anywhere. An imported file asks nothing (no
+      such line).
+- [ ] **RH-08 A broadcast offers nothing.** An event with 11 or more other guests. PASS: no invite
+      line, no "On the invite:" buttons.
+
 ## Re-detect keeps the echo voice apart (#243) — added 2026-10-01
 
 Needs the echo cluster detection above (#242). The remote audio is a public podcast or video with

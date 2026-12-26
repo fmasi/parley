@@ -31,6 +31,10 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// A name chosen while the recording ran that its finish could not apply (#358,
     /// `RecordingCoordinator.unappliedSessionName`): the dialog's name field starts from it. Unset in the CLI.
     var unappliedSessionName: ((URL) -> String?)?
+    /// Who the calendar invite of the recording's meeting lists (#408, `CalendarService.roster`): asked when the panel
+    /// opens, for the count the other side's re-detect starts from and the names the cards offer. Unset in the CLI's
+    /// `rename-gui` (a process of its own, with no calendar access of its own): no roster.
+    var rosterLookup: ((DateInterval, String?) async -> MeetingRoster?)?
     /// The in-flight parse+present task. A second `show()` cancels the first, so two rapid calls
     /// cannot both reach `present()` and leave an orphaned panel on screen.
     private var showTask: Task<Void, Never>?
@@ -153,7 +157,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 onDismiss?(jsonPath)
                 return
             }
-            guard let (speakers, channelNames, echo, audio, candidates) = parsed else {
+            guard let (speakers, channelNames, echo, audio, candidates, rosterWindow) = parsed else {
                 Logger.files.error("Rename: the transcript could not be read in time — its panel is skipped")
                 let alert = NSAlert()
                 alert.messageText = "Speaker names can be set later"
@@ -178,7 +182,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 return
             }
             self.present(jsonPath: jsonPath, speakers: speakers, channelNames: channelNames, echo: echo, audio: audio,
-                         candidates: candidates, pastPick: pastPick, onDismiss: onDismiss)
+                         candidates: candidates, rosterWindow: rosterWindow, pastPick: pastPick, onDismiss: onDismiss)
         }
     }
 
@@ -195,7 +199,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     private func present(
         jsonPath: URL, speakers: [SpeakerEntry], channelNames: [String: [String: String]],
         echo: EchoNotice.Findings, audio: RecordingAudioAvailability, candidates: [String: [RedetectCandidates.Offer]],
-        pastPick: Bool, onDismiss: ((URL) -> Void)?
+        rosterWindow: DateInterval?, pastPick: Bool, onDismiss: ((URL) -> Void)?
     ) {
 
         self.onDismissCallback = onDismiss
@@ -219,6 +223,13 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
             initialEcho: echo,
             initialCandidates: candidates,
             audio: audio,
+            // The panel shows at once; the invite's names and count arrive when the calendar answers (#408). An import, a
+            // transcript with no start time or the CLI asks nothing.
+            loadRoster: rosterWindow.flatMap { window in
+                rosterLookup.map { lookup in
+                    { await lookup(window, SessionRenamer.sessionName(ofTranscript: jsonPath)) }
+                }
+            },
             redetectBlockedReason: { [weak self] in self?.redetectBlockedReason?() },
             onSave: { [weak self] mapping, sessionName, path in
                 // The session's files first (#357): a refusal leaves everything as it was, the panel open.
@@ -442,15 +453,18 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
 
     /// What the panel opens with: `parseSpeakersAndChannelNames`, and whether the recording's audio is still on disk for
     /// Play and Re-detect (#29), from the same single read. Off the main thread: it looks for every audio file.
+    ///
+    /// And the span it recorded (`MeetingRoster.recordingWindow`, #408), which the calendar's roster is looked up for.
     nonisolated static func parseForPanel(from jsonPath: URL) -> (
         speakers: [SpeakerEntry], channelNames: [String: [String: String]], echo: EchoNotice.Findings,
-        audio: RecordingAudioAvailability, candidates: [String: [RedetectCandidates.Offer]]
+        audio: RecordingAudioAvailability, candidates: [String: [RedetectCandidates.Offer]], rosterWindow: DateInterval?
     ) {
         guard let json = readTranscript(jsonPath) else {
-            return ([], [:], .none, RecordingAudioAvailability(status: .notListed, redetectable: []), [:])
+            return ([], [:], .none, RecordingAudioAvailability(status: .notListed, redetectable: []), [:], nil)
         }
         return (parseSpeakers(json: json), loadChannelNames(json: json), EchoNotice.Findings(json: json),
-                RecordingAudioAvailability.of(json: json), RedetectCandidates.offers(json: json))
+                RecordingAudioAvailability.of(json: json), RedetectCandidates.offers(json: json),
+                MeetingRoster.recordingWindow(json: json))
     }
 
     private nonisolated static func readTranscript(_ jsonPath: URL) -> [String: Any]? {

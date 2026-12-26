@@ -219,6 +219,18 @@ No limit from 0.4 to 0.6 recovers a voice more on these mixes; each step adds a 
 
 The echo stand-in cannot see one case the real check can miss: the echo of a second remote speaker whose lines matched no line on the other side, cut off as a voice of its own, is nobody's echo to the check (neither `EchoJudgement.coverage` nor the lines handed to the echo voices count it) and holds as a person when it clears the floor and the limit; it is unlike this side's voices (a person and the other side sat at 0.30 or less), so the likeness limit does not stop it. Nor can the stand-in see residue: its lines are the voiced 100 ms frames, and every frame of the other side counts as matched, so what it measures of `handedToEcho` is people's speech handed to the echo voices only. On a real call the check misses some of the echo's lines, and a regrouping that moves 20 s of them out of a person's voice into the echo voice is refused (above); how often that costs a recovery on a long call through the speakers is not measured here. RD-01–RD-05 in scripts/test-checklist.md check real calls.
 
+### Who the invite lists (#408)
+
+Hardcoded in `MeetingRoster` (not `config.json`). When the rename dialog opens, the calendar event of the recording's meeting is read through EventKit (full access only, `CalendarEventPicker.canRead`) and kept in the dialog's memory only. Nothing is written to the transcript and nothing leaves the Mac.
+
+| Constant | Value | Why |
+|----------|-------|-----|
+| `MeetingRoster.lookaheadMinutes` | `10` | How long after the recording started an event may start and still be its meeting: the naming lookup's own default lookahead. An event the recording is named after wins; otherwise the one in progress at the start that started last, else the earliest within the lookahead. |
+| `MeetingRoster.maxOthers` | `10` | The most people on the other side the invite aims a count or offers names for. Above it the invite is a broadcast (an all-hands, a webinar), not a list of who speaks: nothing is offered. |
+| `RosterHints.maxButtons` | `3` | Above this many names a card offers them in a menu instead of a row of buttons. |
+
+Who counts: guests that are people (or of unknown kind), not declined and not "non-participant", and not a note-taker or recording bot (`MeetingRoster.noteTakerMarkers`, matched as whole words: "bot", "notetaker", "fireflies.ai", "read.ai", "tl;dv"…). The organizer counts once. With no guest marked as the user (invited through a group or an alias), one of them is taken to be the user: the count is one less, never more (gotcha 128). The other side's re-detect count starts at that number only when it is more than the voices found, and never once a re-detect stated a count on the channel; the mic's side is left as found. An imported file, or a transcript with no `recorded_at`, asks nothing.
+
 ## Debugging
 
 | Key | Type | Default | Description |

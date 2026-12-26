@@ -15,6 +15,8 @@ final class CalendarService {
         case islandOffer = "island offer"
         case afterQuickStart = "after a one-click start"
         case namingPanel = "naming panel"
+        /// The roster of the meeting a recording was of (#408).
+        case renameDialog = "rename dialog"
     }
 
     func currentEventTitle(
@@ -76,6 +78,86 @@ final class CalendarService {
                 continuation.resume(returning: pick.event?.title)
             }
         }
+    }
+
+    /// Who the invite of the meeting a recording was of lists (#408): the event `MeetingRoster.pick` chooses for the
+    /// recording's start, read when the rename dialog opens and never kept. nil without full calendar access (the same
+    /// rule and log line as the naming lookup, #358), with no event, or with nobody else on it. Same queue hop as
+    /// `currentEventTitle`. One `.notice` line: counts `.public`, the title `.private`, never a guest's name.
+    func roster(for window: DateInterval, sessionName: String?) async -> MeetingRoster? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let status = EKEventStore.authorizationStatus(for: .event)
+                guard CalendarEventPicker.canRead(status) else {
+                    Self.log(CalendarEventPicker.noAccess(status), purpose: .renameDialog)
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let store = EKEventStore()
+                // The naming lookup's window, at the recording's start: in progress then, or starting within the lookahead.
+                let predicate = store.predicateForEvents(
+                    withStart: window.start.addingTimeInterval(-TimeInterval(CalendarEventPicker.lookbackHours) * 3600),
+                    end: window.start.addingTimeInterval(TimeInterval(MeetingRoster.lookaheadMinutes) * 60 + 60),
+                    calendars: nil
+                )
+                let events = store.events(matching: predicate).map(Self.rosterEvent)
+                let event = MeetingRoster.pick(from: events, window: window, sessionName: sessionName)
+                let roster = event.flatMap(MeetingRoster.make(from:))
+                let found = "\(events.count) event\(events.count == 1 ? "" : "s") in the window"
+                if let event {
+                    Logger.state.notice("""
+                        Calendar roster (\(Purpose.renameDialog.rawValue, privacy: .public)): \(found, privacy: .public), \
+                        chose “\(event.title ?? "", privacy: .private)” — \
+                        \(roster?.summary ?? "nobody else on the invite", privacy: .public)
+                        """)
+                } else {
+                    Logger.state.notice("""
+                        Calendar roster (\(Purpose.renameDialog.rawValue, privacy: .public)): \(found, privacy: .public), \
+                        none was the recording's
+                        """)
+                }
+                continuation.resume(returning: roster)
+            }
+        }
+    }
+
+    /// What the roster needs of an event, on the queue that read it: names, response, kind and role, whether the user
+    /// declined. The participant's URL only tells the organizer from a guest; it goes no further than `MeetingRoster.make`.
+    private static func rosterEvent(_ event: EKEvent) -> MeetingRoster.Event {
+        let attendees = (event.attendees ?? []).map(attendee)
+        let declinedByMe = event.attendees?.first(where: \.isCurrentUser)?.participantStatus == .declined
+        return MeetingRoster.Event(
+            title: event.title, start: event.startDate, end: event.endDate, isAllDay: event.isAllDay,
+            declinedByMe: declinedByMe, attendees: attendees, organizer: event.organizer.map(attendee))
+    }
+
+    private static func attendee(_ participant: EKParticipant) -> MeetingRoster.Attendee {
+        let kind: MeetingRoster.Attendee.Kind
+        switch participant.participantType {
+        case .person: kind = .person
+        case .room: kind = .room
+        case .resource: kind = .resource
+        case .group: kind = .group
+        default: kind = .unknown
+        }
+        let response: MeetingRoster.Attendee.Response
+        switch participant.participantStatus {
+        case .accepted: response = .accepted
+        case .tentative: response = .tentative
+        case .pending: response = .pending
+        case .declined: response = .declined
+        default: response = .unknown
+        }
+        let role: MeetingRoster.Attendee.Role
+        switch participant.participantRole {
+        case .required: role = .required
+        case .optional: role = .optional
+        case .chair: role = .chair
+        case .nonParticipant: role = .nonParticipant
+        default: role = .unknown
+        }
+        return MeetingRoster.Attendee(name: participant.name, identity: participant.url.absoluteString,
+                                      isCurrentUser: participant.isCurrentUser, kind: kind, response: response, role: role)
     }
 
     /// One line per lookup (#358): whether an event was found and why not, in counts (`.public`); the title `.private`.
