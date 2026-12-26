@@ -112,7 +112,9 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             tabPage(height: 560) { audioSections }
                 .tabItem { Label("Audio", systemImage: "waveform") }
-            tabPage(height: 440) { transcriptionSections }
+            // 440 before Voices (#68): its toggle, two captions, a few people and the back-fill need roughly 280pt more.
+            // ESTIMATED by counting rows, not measured on screen; the form scrolls past it.
+            tabPage(height: 720) { transcriptionSections }
                 .tabItem { Label("Transcription", systemImage: "text.quote") }
             tabPage(height: summaryTabHeight) { summarySections }
                 .tabItem { Label("Summary", systemImage: "doc.text") }
@@ -466,6 +468,9 @@ struct SettingsView: View {
                 redownloadRow
             }
         }
+
+        // Speaker memory (#68): off by default; the toggle is applied by Save, Forget acts at once.
+        VoicesSettingsSection(mode: $config.speakerMemory, configManager: configManager, appState: appState)
     }
 
     @ViewBuilder

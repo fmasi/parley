@@ -13,6 +13,8 @@ public enum ModelReleaseReason: String, Sendable {
     case redetectEnded = "the re-detect ended"
     /// The rename dialog closed.
     case dialogClosed = "the rename dialog closed"
+    /// Speaker memory's work on its own diarizer ended: a Save's learning, or the back-fill (#68).
+    case voicesLearned = "the voices were learned"
 }
 
 /// Something that holds loaded models and can let them go: `FluidAudioEngine`, `FluidAudioDiarizer`, `VadSpeechMap`.
