@@ -155,6 +155,13 @@ public enum SpeakerMemoryBackfill {
     public static let refKey = "ref"
     /// In it: `{at, recipe, rows}`, written once the back-fill has done a recording.
     public static let stampKey = "backfill"
+    /// In it, from a rename dialog's Save (spec §4.5): what was proposed per row and what the user did —
+    /// person ids, scores, outcomes; never a name, never a vector.
+    public static let speakersKey = "speakers"
+    /// In it: when that Save's check ran.
+    public static let ranAtKey = "ran_at"
+    /// In it: the thresholds that check scored against.
+    public static let thresholdsKey = "thresholds"
 
     /// How long one recording's folder reads, and its extraction, may take before the run stops.
     static let readSeconds: Double = 30
@@ -357,15 +364,22 @@ public enum SpeakerMemoryBackfill {
     }
 
     /// `written` carries the reference the transcript holds after the write.
-    private enum StampResult: Sendable { case written(ref: String?), failed, notAnswering }
+    enum StampResult: Sendable { case written(ref: String?), failed, notAnswering }
 
     /// Changes `metadata.speaker_recognition` of the transcript as it is on disk NOW, under the
     /// transcript's lock: a rename or a re-detect made since it was read is kept.
     private static func stamp(
         _ transcript: URL, root: URL, reads: FolderReads, _ update: @escaping (inout [String: Any]) -> Void
     ) async -> StampResult {
+        await stamp(transcript, folder: root.path, reads: reads, update)
+    }
+
+    /// The same, the read bounded on `folder`'s reader (a rename dialog's Save: the transcript's own folder).
+    static func stamp(
+        _ transcript: URL, folder: String, reads: FolderReads, _ update: @escaping (inout [String: Any]) -> Void
+    ) async -> StampResult {
         let update = Unchecked(value: update)
-        let result = await reads.read("back-fill: stamp", folder: root.path, seconds: readSeconds) { () -> StampResult in
+        let result = await reads.read("speaker memory: stamp", folder: folder, seconds: readSeconds) { () -> StampResult in
             let written: StampResult? = try? TranscriptWrites.exclusive(transcript) {
                 guard var json = try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any] else { return .failed }
                 var metadata = json["metadata"] as? [String: Any] ?? [:]
@@ -386,4 +400,10 @@ public enum SpeakerMemoryBackfill {
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
     }
+}
+
+/// The library index's gate is the back-fill's (spec §4.9.5: "the same signal as the library index's
+/// `LibraryIndexGating`"): open only while Parley neither records nor transcribes.
+extension LibraryIndexGate: SpeakerBackfillGating {
+    public var mayRun: Bool { mayIndex }
 }
