@@ -144,56 +144,64 @@ software.
 - A press is debounced (one shot per 1 s; a held key repeats `kEventHotKeyPressed` only once, but a stuck
   key or a mouse macro must not fill the disk) and capped per recording (§5.4).
 
-**OWNER:** the default combination. Recommended ⌃⌥⌘S (free in Zoom, Teams, Meet and macOS as far as
-known; M0 checks), shown in the menu row so it is discoverable. With the feature on by default (below) a
-default combination is needed, or nobody would find the shortcut.
+**Decided: the default combination is ⌃⌥⌘S**, shown in the menu row so it is discoverable (M0 checks it
+is free in Zoom, Teams, Meet and macOS).
 
-**Decided: the feature is on by default** (`screenshots` = `on`). What that means in practice is §3.3: the
-shortcut and the menu row are live during every recording from the first one, and the Screen Recording
-grant is asked for only when the user first presses, never at Setup and never by blocking anything.
+**Decided: the feature is on by default** (`screenshots` = `on`): the shortcut and the menu row are live
+during every recording from the first one. Its one permission is asked for at onboarding, never mid-flow
+(§3.3).
 
-### 3.3 Screen Recording, the one grant
+### 3.3 Screen Recording, the one grant: asked at onboarding, never mid-flow
 
-- Parley already lists Screen Recording in `CaptureReadiness`, but only for the legacy ScreenCaptureKit
-  audio path (to be retired in #221). For screenshots it is optional, like Calendar, never asked at Setup
-  (gotcha 12). It must **never** become a requirement for recording: `CaptureReadiness.required(for:)`
-  stays as it is, and the repair window does not list it for a tap user. A test pins this.
+**Owner rule: no surprise permissions.** Every permission is asked for at onboarding and checked at every
+launch, never in the middle of a flow. A separate builder is sweeping the app's permissions to that rule;
+screenshots fit into it as follows.
 
-**On by default without the grant.** The feature is on, the grant is not there yet (most users):
+- **Onboarding (Setup).** Screen Recording appears as an **optional** row, below the mandatory ones:
+  "Screenshots during meetings (optional). Lets your screenshot shortcut save the call window. Skip if
+  you don't need it." with Allow and Skip. Allow calls `CGRequestScreenCaptureAccess` there, at Setup,
+  where a System Settings round trip and a relaunch cost nothing. Skip is remembered. Continue is never
+  gated on it (only the mandatory rows gate Continue).
+- **Every launch.** The launch check reads it with the others. Missing and optional: no window, no
+  repair panel; the screenshot menu row says "Take Screenshot (needs Screen Recording)" and Settings →
+  Screenshots shows a Grant… button (idle only).
+- **Never during a recording.** Parley does not call `CGRequestScreenCaptureAccess` while recording,
+  starting or transcribing: the system prompt can sit over a shared screen, and System Settings ends in a
+  "Quit & Reopen" offer that would stop the recording (an outside quit stops within 5 s,
+  `TerminationPolicy`).
+- **It is never a requirement for recording.** The same TCC grant is mandatory for the legacy
+  ScreenCaptureKit audio path (#221) and optional for screenshots. `CaptureReadiness.required(for:
+  .coreAudioTap)` must never contain it, and the repair window never lists it for a tap user. A test pins
+  both.
+- **A press without the grant** (skipped at onboarding, or revoked since): refused, nothing captured,
+  recorded as refused (`screen_recording_not_granted`) and told as §3.5 tells every refusal. **Fallback
+  for users who skipped:** the first recording in which they press the shortcut ends with one offer,
+  once ever, when Parley is idle again (after the rename dialog): "You pressed the screenshot shortcut,
+  but Screen Recording is off. Allow it now?" (Allow / Not now). That is the only ask outside onboarding,
+  and it is never during a recording.
+- **Source of truth.** The capture's own error (`SCStreamError.userDeclined`), not
+  `CGPreflightScreenCaptureAccess` alone, which may cache its answer per process the way
+  `TCCAccessPreflight` does (gotcha 70; M0 checks). A grant given at Setup that needs a relaunch is
+  relaunched there, before any recording.
 
-1. The shortcut is registered and the menu row "Take Screenshot ⌃⌥⌘S" is shown during every recording.
-   Neither needs the grant.
-2. **The first press without the grant asks, once.** It is refused (nothing captured), recorded as
-   refused (§6, reason `screen_recording_not_granted`), and the confirmation panel says, in place of the
-   thumbnail: "Screenshots need Screen Recording permission. Your recording goes on either way. Parley
-   will ask when this recording ends." with **Allow after this call** and **Don't ask again**.
-   Parley does **not** call `CGRequestScreenCaptureAccess` during a recording: the system prompt can sit
-   over a shared screen, and the System Settings flow ends in a "Quit & Reopen" offer that would stop the
-   recording (an outside quit stops within 5 s, `TerminationPolicy`). Never during a recording.
-3. When the recording has ended and Parley is idle (the rename dialog closed), "Allow after this call"
-   opens Parley's own explanation and then the system request (`CGRequestScreenCaptureAccess`, which
-   opens System Settings on current macOS). If the grant needs a relaunch, Parley relaunches only while
-   idle (it already can hand over to launchd when idle, `LaunchAgentHealth`).
-4. Every later press without the grant is still refused and recorded, and still says so: a short panel
-   "Screenshot not taken: Screen Recording is off. Settings → Screenshots" (6 s). Never silent, never a
-   second ask in the same recording. "Don't ask again" stops step 3's offer, not the refusal panel; the
-   user turns the feature off in Settings to stop presses doing anything.
-5. Settings → Screenshots shows the toggle, the shortcut, the grant's state with a "Grant…" button
-   (idle only), and the privacy line (§8).
+**What the permission sweep must provide** (the other builder's deliverable, which this feature uses):
 
-`ScreenshotGrantFlow` (Core, pure) holds this: states `notAsked / askedDuringRecording / declinedForever /
-granted`, the input "press while recording", "recording ended", "grant checked", and what to show. Tested
-against every phase so that no path asks the system during a recording.
+1. A permission entry for Screen Recording **with a purpose and a tier**: mandatory for
+   `system_audio_source: sck`, **optional** for screenshots (`screenshots` on). One TCC item, two
+   purposes; onboarding shows it once, in the tier of the strictest purpose that applies.
+2. An optional tier in onboarding: rows that never gate Continue, with a remembered Skip
+   (`permission_skipped: ["screen_recording"]` or equivalent), so a skipped optional row is not asked
+   again at launch.
+3. A launch check that reports optional rows without opening any window (a status the menu and Settings
+   read), and mandatory rows as today (the repair window).
+4. A `PermissionManager` query the screenshot controller can read at a press without prompting, and a
+   way to feed it the capture's own `userDeclined` error, so a stale cached answer is corrected.
+5. A guarantee, tested: nothing in the sweep requests any permission while
+   `AppState.phase != .idle` or a start is in flight.
 
-- Denied or revoked mid-recording: same as 4. The recording is untouched. The source of truth is the
-  capture's own error (`SCStreamError.userDeclined`), not `CGPreflightScreenCaptureAccess`, which may
-  cache its answer per process the way `TCCAccessPreflight` does (gotcha 70; verify in M0).
-- macOS 15 asks again periodically ("…is requesting to bypass the system private window picker and
-  directly access your screen and audio"), monthly since 15.1. If that dialog can appear mid-call, on a
-  shared screen, that is a real cost. M0 measures when it appears on 15, 26 and 27 (at a capture? at
-  launch?) and whether `SCScreenshotManager` triggers it like a stream does.
-- macOS shows its screen-capture indicator in the menu bar while it captures. For a screenshot that is
-  a brief flash; it is honest and stays.
+`ScreenshotPermissionFallback` (Core, pure) holds the only screenshot-specific decision left: whether to
+show the one after-call offer (skipped at onboarding, pressed during this recording, never offered
+before, Parley idle). Tested over every phase.
 
 ### 3.4 The alternative without a persistent grant (M0 spike)
 
@@ -205,20 +213,42 @@ every later press captures that window with no TCC entry. It loses the pointer r
 for the recording). **OWNER:** after M0, grant mode (recommended for v1, simpler, follows the pointer),
 picker mode, or both.
 
-### 3.5 Confirmation
+### 3.5 Confirmation: discreet
 
-No sound (§1). A small non-activating panel near the top centre, the island's position, for 1.5 s:
-a thumbnail of the image, "Screenshot 3 · Zoom" and the recording time ("12:34"). The menu-bar icon
-pulses once and the menu shows the count ("3 screenshots"). A failed press shows the same panel with the
-reason and stays until dismissed or 6 s.
+**Owner rule: Parley is discreet.** Nothing a screen share could show the other participants, and never a
+sound (the tap would record it into the remote track, the mic into the local one). So no on-screen panel,
+no toast, no notification during the recording.
 
-The panel opens after the capture, so it is never in the image; window capture excludes it anyway, and
-display capture excludes Parley's windows.
+**`sharingType = .none` is not a way out, and Parley does not rely on it.** The SDK's `NSWindow.h` still
+says "Window contents may not be read by another process" for `NSWindowSharingNone`, but
+`ScreenCaptureKit`'s headers say nothing about honouring it, and developers report that ScreenCaptureKit
+captures such windows on macOS 15.4+ and 26 (Apple's DTS answered that there are no public APIs to prevent
+screen capture; Apple frames the flag as acting "at the CGWindow level"). Zoom, Teams and Meet share
+screens with ScreenCaptureKit on current macOS, so a panel marked `.none` would still be seen. The
+island's own code already notes this is unverified. M0 checks it on 15, 26 and 27 for the record only.
+Sources: [Apple forums 792152](https://developer.apple.com/forums/thread/792152),
+[859592](https://developer.apple.com/forums/thread/859592),
+[760234](https://developer.apple.com/forums/thread/760234),
+[808016](https://developer.apple.com/forums/thread/808016).
 
-**OWNER:** whether the confirmation may be seen by the other participants when the user shares their
-whole screen. With `sharingType = .none` (what the island does) they would not see it, but the island's
-own note says that is unverified for ScreenCaptureKit-based sharing, and macOS 15+ is reported to ignore
-it there. Recommended: do not try to hide it; a participant seeing "Screenshot 3" is the honest outcome.
+What the user gets instead, all of it small:
+
+- **The menu-bar icon** (already in the recording state) changes for ~1 s: the recording glyph with a
+  small filled frame for "taken". A refused press puts a small dot badge on the icon that **stays** until
+  the menu is opened. On a shared whole display the menu bar is visible, but a 1-second glyph change or a
+  dot means nothing to a viewer.
+- **The menu**: the row reads "Take Screenshot ⌃⌥⌘S · 3 taken"; after a refusal a row under it says
+  "1 not taken: Screen Recording is off" (or the disk, or the cap), with its action (Settings →
+  Screenshots; Grant… only once idle).
+- **The mouse, through the plugin (M7)**: `happy_alert` on taken, `angry_alert` on refused, through the
+  MX Master 4's haptics. Felt, not seen or heard.
+- **The record**: every refusal is in `metadata.screenshots.refused` with its time and reason, and the
+  Meetings window shows it at its line ("Screenshot not taken: Screen Recording was off").
+- **After the call**: the completion notification (already sent when the transcript is ready, after the
+  recording) adds "3 screenshots" and, when any failed, "1 screenshot not taken (Screen Recording off)".
+
+So a refused press is never silent: it is on the icon until looked at, in the menu, felt on the mouse
+with the plugin, in the record, and in the notice after the call. **Decided** (owner: discreet).
 
 ### 3.6 Logitech MX Master 4 (the owner's mouse)
 
@@ -266,11 +296,11 @@ shows these steps (M0 confirms the wording against the current Options+):
 Parley's Carbon hotkey receives the keystroke Options+ posts like a typed one (M0 verifies), and consumes
 it, so the call app never sees it. No haptic answer in v1: the pulse would have to come from a plugin.
 
-**Later (M7): a Parley Logi plugin.** Actions: **Take Screenshot**, **Mark Moment** (a bookmark at the
-current time; needs a small spec of its own), and **Start/Stop Recording** (**OWNER:** whether a plugin
-may start and stop recordings; meeting sensing never starts or stops without a click, and a press on the
-mouse is a deliberate act, so it fits the rule). A haptic answer per press: `happy_alert` when the shot was
-saved, `angry_alert` when it was refused. A multi-state icon for "recording" / "not recording".
+**M7, started now (Decided): a Parley Logi plugin.** Actions: **Take Screenshot**, **Mark Moment**,
+**Start Recording**, **Stop Recording** (a press on the mouse is a deliberate user action, so it fits the
+rule that a recording only starts or stops on one). A haptic answer per press: `happy_alert` when it
+worked, `angry_alert` when it was refused. A multi-state icon for "recording" / "not recording". It speaks
+to Parley through the Apple Events contract of §3.7.
 
 What Parley would have to expose for it, and the choice:
 
@@ -281,9 +311,7 @@ What Parley would have to expose for it, and the choice:
 | Unix socket / Mach service | yes | any local process, unless Parley checks the peer's signature | Rejected: a listener, plus peer validation Parley would own; against the spirit of "no listener". |
 | **Apple Events** (a scripting dictionary, `.sdef`) | yes | only apps the user allowed in **Privacy & Security → Automation** (macOS asks once per sending app) | **Recommended.** Each command answers with a status the plugin turns into a pulse. |
 
-The Apple Events surface: `take screenshot` → `taken n` / `refused <reason>`; `mark moment`; `recording
-state` → `idle / recording / transcribing`; and, if the owner says so, `start recording` / `stop
-recording`. **It carries commands and status only, never meeting content**: no transcript text, no
+The Apple Events surface (exact contract in §3.7) **carries commands and status only, never meeting content**: no transcript text, no
 names, no images, no file paths. Otherwise it would be a third path out, which AGENTS.md forbids. The
 plugin (running in the Logi Plugin Service, which would be the sending app in the Automation prompt)
 sends the event; it holds no data of Parley's. Recording state is asked for when the plugin needs it
@@ -293,8 +321,8 @@ Security and App Store: a scripting dictionary is ordinary in sandboxed apps (th
 entitlement; the sender does, which is Logitech's concern). No new App Store blocker. The commands are
 safe to receive from an allowed app: screenshots only while recording, refused otherwise, debounced and
 capped as a key press is. A plugin on Logitech's marketplace is a second product to maintain and review;
-**OWNER:** whether to build it at all, and whether to publish it or keep it for personal use (a `.lplug4`
-can be installed locally).
+**OWNER:** publish it on the Logi Marketplace, or keep it for personal use (a `.lplug4` can be installed
+locally). It is built either way.
 
 Sources:
 [Logitech, MX Master 4 product page](https://www.logitech.com/en-my/shop/p/mx-master-4.910-007565) ·
@@ -312,6 +340,103 @@ Sources:
 [Macworld review](https://www.macworld.com/article/2928916/logitech-mx-master-4-mouse-review.html) ·
 [Tom's Hardware](https://www.tomshardware.com/peripherals/gaming-mice/logitech-launches-mx-master-4-flagship-productivity-mouse-the-best-mouse-weve-tested-adds-haptic-feedback-circular-action-ring-shortcuts) ·
 [BGR review](https://bgr.com/2041897/logitech-mx-master-4-review)
+
+### 3.7 The Apple Events contract (M7; builders start from this)
+
+Parley becomes a scripting target: `NSAppleScriptEnabled` = YES and `OSAScriptingDefinition` =
+`Parley.sdef` in `packaging/Info.plist`; Cocoa scripting (`NSScriptCommand` subclasses). The target needs
+no entitlement. Anything that sends these events (the Logi plugin, `osascript`, Shortcuts) is the
+**sender**; it needs the user's **Automation** consent for Parley, which macOS asks for once per sending
+app (Privacy & Security → Automation) and which the user can revoke there. Parley adds no allow-list of
+its own: the consent is macOS's, visible and revocable. A sender under hardened runtime needs
+`com.apple.security.automation.apple-events` and an `NSAppleEventsUsageDescription`: Logitech's side.
+
+**The dictionary** (one suite, nothing else; the standard suite is not included):
+
+```xml
+<dictionary title="Parley Terminology">
+  <suite name="Parley Suite" code="PRLY" description="Control a Parley recording. Returns status only.">
+    <enumeration name="naming" code="PRnm">
+      <enumerator name="quick" code="PRnq" description="Start at once; named like a one-click start."/>
+      <enumerator name="ask" code="PRna" description="Open the naming panel first."/>
+    </enumeration>
+    <command name="take screenshot" code="PRLYshot">
+      <result type="text" description="taken N | refused REASON"/>
+    </command>
+    <command name="mark moment" code="PRLYmark">
+      <result type="text" description="marked N | refused REASON"/>
+    </command>
+    <command name="start recording" code="PRLYstrt">
+      <parameter name="naming" code="PRnm" type="naming" optional="yes"
+                 description="quick (default) or ask."/>
+      <result type="text" description="started | naming | already_recording | refused REASON"/>
+    </command>
+    <command name="stop recording" code="PRLYstop">
+      <result type="text" description="stopped | not_recording | refused REASON"/>
+    </command>
+    <command name="get status" code="PRLYstat">
+      <result type="text" description="idle | starting | recording S SHOTS MARKS | stopping | transcribing | importing"/>
+    </command>
+  </suite>
+</dictionary>
+```
+
+**Results are text, one line, from fixed words** (`ParleyScriptResult`, Core, pure; a golden file pins the
+grammar): a status word, then integers only. No name, no title, no path, no transcript text, no time of
+day. `S` is the recording's elapsed whole seconds; `SHOTS` and `MARKS` its counts. Reasons, a closed set:
+`not_recording`, `starting`, `stopping`, `transcribing`, `screen_recording_not_granted`, `disk_low`,
+`at_cap`, `too_soon` (inside the 1 s debounce), `feature_off`, `folder_not_answering`, `capture_failed`,
+`permission_missing` (a mandatory recording permission is missing, so a start is refused as the menu's
+would be), `naming_open` (the naming panel is already up), `not_idle`. A refusal is a normal result, not
+an error, so the sender can pulse `angry_alert` on it.
+
+**Errors** are only for what is not a refusal: `-1708` (unknown command, from the system), `-1728` / `-10000`
+from Cocoa scripting for a malformed event, `-1712` (the sender's timeout), and from the sender's side
+`-1743` (`errAEEventNotPermitted`, the user denied Automation; Parley never sees it). Parley returns no
+custom error numbers.
+
+**Each command, and the rules it obeys** (all run on the main actor through the same entry points as the
+menu and the shortcut; none blocks the main thread: a command that waits uses `suspendExecution` /
+`resumeExecution`, bounded at 10 s, then answers what it knows):
+
+- `take screenshot`: exactly the shortcut's press (§3.2–§5.4): only while recording, debounced, capped,
+  refused without the grant. `trigger: "apple_event"` in the record. Answers after the image is written
+  (`taken N`) or refused.
+- `mark moment`: while recording only. Writes one line to the session's journal (`<id>.shots.jsonl`, §6):
+  `{"v":1,"kind":"mark","n":2,"chunk":1,"chunk_offset_seconds":…,"trigger":"apple_event"}`, folded at
+  finalize into `metadata.marks: [{"n": 2, "offset_seconds": 1923.4, "trigger": "apple_event"}]`, placed by
+  §4's rule and shown in the Meetings window as a marker at its line ("Marked 00:32:03"). No content, no
+  label, no image: a time. The menu gets a "Mark Moment" row too; no default shortcut (**OWNER:** a second
+  default shortcut for it, e.g. ⌃⌥⌘M, or none). MCP: `get_meeting` lists marks (time, line), a metadata
+  read.
+- `start recording`: **a press is the user's action**, so it may start a recording, exactly as the Record
+  button would and never otherwise. `naming: quick` (default) is `RecordingLauncher`'s one-click quick
+  start: no panel, the mic remembered, the name from the calendar or "<App> call" with the late calendar
+  title (#358), renamable from the menu's pencil row. `naming: ask` opens the naming panel and answers
+  `naming` at once (the panel's own Start then starts). The pre-flight is the same as the menu's (mandatory
+  permissions, disk, the lid-closed check), and a refusal answers with its reason. An import in progress is
+  handled as a Record press handles it (a meeting comes first). Already recording: `already_recording`,
+  nothing changes. Answers `started` once the capture has started (its first frames are not awaited),
+  bounded at 10 s.
+- `stop recording`: the Stop menu item exactly (no confirmation, as now). `stopped` once the stop is
+  accepted; transcription continues as after any stop. Refused while starting (`starting`) or while a stop
+  is already running (`stopping`).
+- `get status`: no side effect. Never pushes, and the plugin asks only after a press or when its icon is
+  shown, never on a timer (the plugin's spec says so).
+
+**Debounce and abuse.** Each command shares the shortcut's 1 s debounce per kind; start and stop also refuse
+`too_soon` within 3 s of the last start or stop, whatever triggered it. A sender that loops cannot fill the
+disk (the cap) or flap the recording.
+
+**Logs and the record.** One line per command: the command, the result word and the sender's bundle id
+(an app, `.public`; read from `keySenderPIDAttr` → `NSRunningApplication`), nothing else. A recording
+started by an Apple Event says so in the record: `metadata.start_trigger: "apple_event"` (the menu writes
+`"menu"`, the island `"island"`), so the record tells how it began.
+
+**Tests (Core, pure).** `ParleyScriptResult` grammar (golden), every reason reachable from its state,
+every command over every phase (`idle`, starting, recording, stopping, transcribing, importing, naming
+panel open), the debounces, the mark's journal line and fold, `start_trigger`. App side: a test sdef is
+loaded by `NSScriptSuiteRegistry` and every command resolves (the command codes are a golden).
 
 ## 4. Timing: the place on the timeline
 
@@ -352,9 +477,8 @@ so a rename moves the images with no change to the rule (a test pins it). The nu
 more when a recording exceeds 999 (sorted numerically, not by name). The write is `<name>.tmp`, fsync,
 rename (`belongs` already ignores `.tmp`).
 
-Flat files, not a `<id>.shots/` folder: the renamer, the rollback and the `.tmp` checks are file by file
-today. **OWNER:** flat (recommended) or a folder per recording (tidier in Finder; the renamer would need a
-directory move with its own rollback).
+**Decided: flat files**, not a `<id>.shots/` folder: the renamer, the rollback and the `.tmp` checks are
+file by file today.
 
 Nothing else that walks the folder is affected: `PastRecordings`, `LibraryReconcile` and `MeetingKey` look
 at `.json` only; `StorageManager` at `.m4a` only.
@@ -407,11 +531,11 @@ next to a candidate archive survives a pass.
 
 ### 5.4 Limits
 
-- Refused below `DiskSpaceCheck`'s "rotation is low" threshold: the disk is the audio's first. The panel
-  says "Screenshot not taken: disk almost full".
-- At most 500 per recording (`screenshot_max_per_recording`); the 501st says so.
+- Refused below `DiskSpaceCheck`'s "rotation is low" threshold: the disk is the audio's first. Refused as
+  `disk_low` and told as §3.5 tells every refusal ("1 not taken: disk almost full").
+- At most 500 per recording (`screenshot_max_per_recording`); the 501st is refused as `at_cap`.
 - A write bounded on the folder's `FolderReads` queue (10 s, as the other folder writes). A share that does
-  not answer: "Screenshot not saved" and an entry in `refused`.
+  not answer: refused as `folder_not_answering`, told as §3.5 says.
 
 ## 6. Crash recovery and the record
 
@@ -552,7 +676,7 @@ images.
 SHA-256 (not useful to an agent and a fingerprint of the content), the journal, refused presses' reasons
 beyond a count.
 
-**AGENTS.md, the airgap rule, proposed wording.** Today: "…over stdio only (`Parley mcp`), read-only: no
+**AGENTS.md, the airgap rule (Decided: approved as proposed, both sentences).** Today: "…over stdio only (`Parley mcp`), read-only: no
 network listener, no write tools, and no audio. Every read is logged…". Proposed:
 
 > …over stdio only (`Parley mcp`), read-only: no network listener, no write tools, and no audio.
@@ -594,7 +718,7 @@ and, if M7 lands, after "Not a third path: …":
 - They stay on the Mac, in the recordings folder, like the audio (backups included, as for audio). The
   one way out is an agent's read the user turned on (§7.1), logged and stamped in the transcript.
 - Window capture keeps out notifications, other apps and Parley's own panels. Display capture (rule 3)
-  keeps out Parley only; it says so in the confirmation ("whole display").
+  keeps out Parley only; the record says so (`rule: display`) and the Meetings window marks it "whole display".
 - Windows a vendor marks as not shareable (`NSWindow.sharingType = .none`, some password managers and DRM
   players) come out blank or missing; that is the vendor's choice and Parley does not work around it.
 - No face detection or recognition runs on screenshots, now or later, without a spec of its own: it would
@@ -614,7 +738,10 @@ Core (`TranscriberCore`, tested with fakes):
 - `ScreenGeometry.swift`: Cocoa ↔ Quartz, display under a point, pixel size and the cap.
 - `ScreenshotShortcut.swift`: the combination, its validation, its display string.
 - `ScreenshotPolicy.swift`: may a press be taken now (phase recording, feature on, debounce, cap, disk).
-- `ScreenshotGrantFlow.swift`: §3.3's ask-once flow; never asks the system during a recording.
+- `ScreenshotPermissionFallback.swift`: §3.3's one after-call offer for users who skipped; never during a
+  recording.
+- `ParleyScriptResult.swift` and the command decisions of §3.7 (pure); `TranscriberApp/Scripting/` holds
+  the `NSScriptCommand` subclasses and `packaging/Parley.sdef`.
 - `ScreenshotJournal.swift`: append (through an `IO` seam), read, torn lines.
 - `ScreenshotTimeline.swift`: §4; `ScreenshotPlacement.swift`: offset → line.
 - `ScreenshotMetadata.swift`: the fold into `metadata.screenshots`; `SessionRenamer`'s rewrite; the carry
@@ -632,15 +759,15 @@ App (`TranscriberApp`, thin):
 - `Services/ScreenCaptureKitScreenshots.swift`: the `ScreenshotCapturing` implementation.
 - `Services/ScreenshotController.swift`: trigger → policy → pick → capture → encode → write → journal →
   confirmation.
-- `Views/ScreenshotConfirmationView.swift` + its panel; the menu row; Settings → Screenshots (toggle,
+- The menu-bar icon states and the menu rows (§3.5; no confirmation window); Settings → Screenshots (toggle,
   shortcut recorder, permission state, the mouse-software note).
 - `Views/MeetingDetailView.swift`: thumbnails at their lines.
 
 Config: `screenshots` (`on` default / `off`), `screenshot_shortcut` (`ctrl+opt+cmd+s`),
 `screenshot_max_long_edge` (2560, clamped 1280…5120), `screenshot_quality` (0.55, clamped 0.3…0.9),
 `screenshot_max_per_recording` (500). Read tolerantly: anything unknown is the default; a value that is
-not `"off"` reads as `on` (the feature is on unless turned off). The grant flow's state
-(`screenshot_permission_prompt`: `not_asked` / `asked` / `declined`) lives beside them. Docs move with the code: `docs/parameters.md`, the CLAUDE.md file map,
+not `"off"` reads as `on` (the feature is on unless turned off). The after-call offer's state
+(`screenshot_permission_offered`: `false` / `true`) lives beside them; onboarding's Skip is the sweep's. Docs move with the code: `docs/parameters.md`, the CLAUDE.md file map,
 `docs/pipeline.md` "Files beside the recording", the checklist.
 
 ## 10. Test plan
@@ -657,11 +784,14 @@ Unit (Swift Testing, `SwiftTests/TranscriberTests/`, red first):
   string; unknown string reads as none.
 - **Policy**: refused when not recording, during an import, while starting or transcribing, feature off,
   inside the debounce, at the cap, below the disk threshold.
-- **Grant flow**: first press without the grant → refused, recorded, the one-time panel; second press in
-  the same recording → the short refusal panel, no second ask; the system request only after the
-  recording ends and only while idle; "Don't ask again" stops the offer, never the refusal panel; a
-  revoked grant mid-recording; no path calls the system request in `.recording`, `.transcribing` or with
-  a start in flight (exhaustive over the phases).
+- **Permission**: a press without the grant → refused, recorded, icon badge and menu row (no panel); the
+  after-call offer only for a user who skipped, once ever, only while idle; no path requests a permission
+  in any phase but idle (exhaustive over the phases); Screen Recording optional for screenshots and
+  mandatory only for the SCK source.
+- **Confirmation**: taken → icon state + count; refused → sticky badge cleared by opening the menu, the
+  menu row, `refused` in the record, the completion notice's line; no window is created (the controller's
+  seam records none).
+- **Apple Events**: §3.7's tests.
 - **Journal**: append/read round trip; torn last line closed and skipped; a line before its image never
   written (order enforced through the seam); unknown version kept aside; refusal lines.
 - **Timeline**: equals `TranscriptMerger`'s placement on the same chunks; a resumed session (re-anchored
@@ -684,7 +814,11 @@ Device (scripts/test-checklist.md, the measurement in the PR):
 - Screen Recording not granted, granted, revoked mid-recording (the recording must be untouched).
 - The periodic macOS 15 prompt: when does it appear?
 - Shortcut taken by another app; an MX Master 4 button and an Actions Ring slot mapped to ⌃⌥⌘S in Options+.
-- The first press with no grant: the panel, the recording untouched, the ask after the call.
+- Onboarding with the optional row allowed and skipped; launch with it missing (no window).
+- A press with no grant: the badge, the menu row, the recording untouched, the after-call offer once.
+- A whole-display screen share in Zoom during shots and refusals: viewers see nothing but the menu-bar glyph.
+- The Logi plugin on the MX Master 4: every command, the haptics, the Automation prompt once, denied
+  Automation (the plugin says so; Parley unchanged).
 - An agent (Claude Desktop) calls `get_screenshots`: the images arrive, the access log line, the stamp,
   the Meetings window's "Read by an agent" line; `agent_access` off: nothing.
 - Crash (kill -9) after three shots → relaunch → salvage keeps three, placed.
@@ -711,8 +845,9 @@ Device (scripts/test-checklist.md, the measurement in the PR):
 - **M5 (later; OWNER: whether).** Native extra mouse buttons through an active event tap (Accessibility).
 - **M6 (later; OWNER: whether).** On-device OCR of screenshots (Vision) for search in the Meetings window,
   and images (macOS 27+ `ImageAttachment`) or OCR text as context for the on-device summary only.
-- **M7 (later; OWNER: whether).** The Apple Events dictionary (§3.6) and a Parley Logi plugin (C#, MIT or
-  Apache-2.0, its own repository).
+- **M7 (started now, Decided).** The Apple Events dictionary (§3.7) in Parley, and a Parley Logi plugin
+  (C#, MIT or Apache-2.0, its own repository) that uses it. The dictionary can land before the screenshot
+  capture (its `take screenshot` refuses `feature_off` until M2).
 
 ## 12. App Store blockers
 
@@ -724,6 +859,8 @@ v1 adds none:
 - ImageIO, Quick Look: public, sandbox-safe.
 - The MCP image read adds nothing new: the MCP server's own App Store questions are those of #152.
 - M7's scripting dictionary is ordinary for a sandboxed target app; no row.
+- AGENTS.md's airgap rule gets the two approved sentences of §7.1 in the PRs that add the MCP read and
+  the Apple Events.
 
 M5 would add one row to `docs/app-store-blockers.md`: an active `CGEventTap` needs Accessibility, which a
 sandboxed app cannot be granted; the alternative is the keyboard shortcut mapped in the mouse's software.
@@ -734,20 +871,19 @@ The row goes in the PR that adds the tap.
 Settled (2026-12-26):
 
 - Decided: target rule, pointer first, then the call app's window (§2.3).
-- Decided: on by default; the grant is asked for once, after the call, never blocking (§3.2, §3.3).
-- Decided: never deleted by the storage limit; compressed hard: HEIC, 2560 px, 0.55 (§5.2, §5.3).
+- Decided: on by default; default shortcut ⌃⌥⌘S (§3.2).
+- Decided: no surprise permissions: Screen Recording is an optional onboarding row, checked at launch, never
+  asked mid-flow; one after-call offer only for users who skipped (§3.3).
+- Decided: discreet confirmation: no panel, no sound; icon, menu, haptic, record, after-call notice (§3.5).
+- Decided: never deleted by the storage limit; HEIC, 2560 px, 0.55 (§5.2, §5.3); flat files (§5.1).
 - Decided: no thumbnails in the rename dialog (§7).
-- Decided: agents may read screenshots over MCP, gated, logged and stamped (§7.1).
-- Decided: v1 mouse trigger is an MX Master 4 button mapped to the shortcut in Options+ (§3.6).
+- Decided: agents may read screenshots over MCP, gated, logged and stamped; AGENTS.md wording approved (§7.1).
+- Decided: v1 mouse trigger is an MX Master 4 button mapped in Options+; the Logi plugin and the Apple
+  Events contract start now (§3.6, §3.7, M7).
+- Decided: OCR and Accessibility mouse buttons later (M5, M6).
 
 Still open:
 
-1. OWNER: Default shortcut ⌃⌥⌘S (recommended) (§3.2).
-2. OWNER: After M0: grant mode (recommended), picker mode, or both (§3.4).
-3. OWNER: Hide the confirmation from a screen share or not (recommended: don't try) (§3.5).
-4. OWNER: Flat files (recommended) or a folder per recording (§5.1).
-5. OWNER: The AGENTS.md airgap wording of §7.1, as proposed or changed.
-6. OWNER: On-device OCR / summary context later (§7, M6).
-7. OWNER: Native mouse buttons through Accessibility later (M5).
-8. OWNER: Build the Apple Events surface and a Logi plugin (M7); if so, may it start/stop recordings, and
-   publish on the Logi Marketplace or keep it local (§3.6).
+1. OWNER: After M0: grant mode (recommended), picker mode, or both (§3.4).
+2. OWNER: Publish the Logi plugin on the Logi Marketplace, or keep it local (§3.6).
+3. OWNER: A default shortcut for Mark Moment (e.g. ⌃⌥⌘M) or menu row and plugin only (§3.7).
