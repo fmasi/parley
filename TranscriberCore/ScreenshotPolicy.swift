@@ -127,4 +127,6 @@ public enum ScreenshotPermissionFallback {
 
     public static let offerTitle = "Allow Screen Recording for screenshots?"
     public static let offerMessage = "You pressed the screenshot shortcut, but Screen Recording is off. Allow it now?"
+    public static let allowButton = "Allow"
+    public static let notNowButton = "Not now"
 }

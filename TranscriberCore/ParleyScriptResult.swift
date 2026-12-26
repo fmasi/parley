@@ -214,3 +214,37 @@ public enum ParleyScriptCommands {
         ("get status", "PRLYstat"),
     ]
 }
+
+/// Who sent an Apple Event, for its one log line (§3.7): an app's bundle id, never a person. `keySenderPIDAttr` names
+/// the sending process; a command-line sender (`osascript`) has no bundle id, so the process responsible for it (the
+/// app that launched it: Terminal, the Logi plugin's host) is asked, then its ancestors, else `unknown`. A sender with
+/// no bundle id never fails the command.
+public enum ParleyScriptSender {
+    public static let unknown = "unknown"
+    /// How far up the parent chain to look: a shell under a terminal under launchd is three.
+    static let maxAncestors = 8
+
+    public static func bundleID(pid: Int32?, bundleOf: (Int32) -> String?, responsible: (Int32) -> Int32?,
+                                parent: (Int32) -> Int32?) -> String {
+        guard let pid, pid > 0 else { return unknown }
+        if let id = bundleOf(pid) { return id }
+        if let owner = responsible(pid), owner > 0, owner != pid, let id = bundleOf(owner) { return id }
+        var current = pid
+        for _ in 0..<maxAncestors {
+            guard let next = parent(current), next > 1, next != current else { break }
+            if let id = bundleOf(next) { return id }
+            current = next
+        }
+        return unknown
+    }
+
+    /// The `naming` parameter's codes (`PRnq` quick, `PRna` ask) as Cocoa scripting hands them over: the enumerator's
+    /// four-character code as a number. Anything else is the default, quick.
+    public static func naming(code: UInt32?) -> ParleyScriptDecisions.Naming {
+        code == fourCharCode("PRna") ? .ask : .quick
+    }
+
+    public static func fourCharCode(_ text: String) -> UInt32 {
+        text.utf8.prefix(4).reduce(0) { ($0 << 8) | UInt32($1) }
+    }
+}

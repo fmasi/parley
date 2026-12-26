@@ -248,3 +248,25 @@ public enum ScreenshotMetadata {
         return number.doubleValue
     }
 }
+
+extension CaptureQualityNotice {
+    /// The completion notice's screenshot line (#209, §3.5): "3 screenshots", "1 screenshot not taken (Screen Recording
+    /// was off)"; nil for a recording without any. The reason named is the most common one.
+    public static func screenshotLine(json root: [String: Any]) -> String? {
+        let record = ScreenshotMetadata.read(root["metadata"] as? [String: Any])
+        var parts: [String] = []
+        if !record.items.isEmpty { parts.append("\(record.items.count) screenshot\(record.items.count == 1 ? "" : "s")") }
+        if !record.refused.isEmpty {
+            let counts = Dictionary(grouping: record.refused, by: \.reason).mapValues(\.count)
+            let reason = counts.max { $0.value == $1.value ? $0.key.rawValue > $1.key.rawValue : $0.value < $1.value }!.key
+            parts.append("\(record.refused.count) screenshot\(record.refused.count == 1 ? "" : "s") not taken (\(reason.recordPhrase))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    public static func screenshotLine(inTranscriptAt url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return screenshotLine(json: root)
+    }
+}

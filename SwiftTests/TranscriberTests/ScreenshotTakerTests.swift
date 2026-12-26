@@ -191,3 +191,65 @@ struct ScreenshotTakerTests {
 @MainActor private final class NoRotation: ChunkRotationClient {
     func rotateChunk(outputDirectory: String, newBaseName: String) async throws -> (systemPath: String, micPath: String) { ("", "") }
 }
+
+struct ParleyActivityTests {
+    @Test(arguments: [
+        (AppState.Phase.idle, false, false, false, false, ParleyActivity.idle),
+        (.idle, true, false, false, false, .starting),
+        (.idle, false, false, false, true, .naming),
+        (.idle, true, false, false, true, .starting),
+        (.recording(since: Date(timeIntervalSince1970: 0)), false, false, false, false, .recording),
+        (.recording(since: Date(timeIntervalSince1970: 0)), false, true, false, false, .stopping),
+        (.transcribing(progress: ""), false, false, false, false, .transcribing),
+        (.transcribing(progress: ""), false, true, false, false, .stopping),
+        (.transcribing(progress: ""), false, false, true, false, .importing),
+    ])
+    func theActivityFollowsTheCoordinator(_ phase: AppState.Phase, _ starting: Bool, _ stopping: Bool, _ importing: Bool,
+                                          _ naming: Bool, _ expected: ParleyActivity) {
+        #expect(ParleyActivity.of(phase: phase, startInFlight: starting, stopInFlight: stopping, importing: importing,
+                                  naming: naming) == expected)
+    }
+}
+
+/// The discreet confirmation (§3.5): a one-second glyph for taken, a dot that stays until the menu opens for refused,
+/// the menu's words. No window: the indicator has nothing that could make one.
+@MainActor struct ScreenshotIndicatorTests {
+    @Test func takenFlashesTheGlyphForASecondAndCounts() async {
+        let indicator = ScreenshotIndicator()
+        let slept = AsyncStream<Void>.makeStream()
+        indicator.record(.taken(1)) { _ in await withCheckedContinuation { c in slept.continuation.yield(); c.resume() } }
+        #expect(indicator.icon(base: "mic") == ScreenshotIndicator.takenSymbol)
+        #expect(indicator.menuTitle(shortcut: "⌃⌥⌘S", granted: true) == "Take Screenshot ⌃⌥⌘S · 1 taken")
+        for await _ in slept.stream { break }
+        await Task.yield()
+        #expect(indicator.badge == false)
+    }
+
+    @Test func aRefusalBadgesUntilTheMenuOpensAndSaysWhy() {
+        let indicator = ScreenshotIndicator()
+        indicator.record(.refused(.screenRecordingNotGranted))
+        #expect(indicator.badge)
+        #expect(indicator.refusalLine == "1 not taken: Screen Recording is off")
+        indicator.menuOpened()
+        #expect(!indicator.badge)
+        #expect(indicator.refusalLine != nil, "the row stays for the recording")
+        indicator.record(.refused(.tooSoon))
+        #expect(!indicator.badge, "a held key is not a refusal to tell")
+        #expect(indicator.menuTitle(shortcut: "⌃⌥⌘S", granted: false) == "Take Screenshot (needs Screen Recording)")
+        indicator.reset()
+        #expect(indicator.refusalLine == nil)
+    }
+}
+
+struct ScreenshotNoticeTests {
+    @Test func theCompletionNoticeCountsShotsAndNamesWhyOnesWereNotTaken() {
+        let root: [String: Any] = ["metadata": ["screenshots": ["version": 1, "items": [
+            ["n": 1, "file": "a.shot-001.heic"], ["n": 2, "file": "a.shot-002.heic"], ["n": 3, "file": "a.shot-003.heic"],
+        ], "refused": [["reason": "screen_recording_not_granted", "offset_seconds": 4.0]]]]]
+        #expect(CaptureQualityNotice.screenshotLine(json: root)
+                == "3 screenshots, 1 screenshot not taken (Screen Recording was off)")
+        #expect(CaptureQualityNotice.screenshotLine(json: ["metadata": [String: Any]()]) == nil)
+        let one: [String: Any] = ["metadata": ["screenshots": ["items": [["n": 1, "file": "a.shot-001.heic"]]]]]
+        #expect(CaptureQualityNotice.screenshotLine(json: one) == "1 screenshot")
+    }
+}

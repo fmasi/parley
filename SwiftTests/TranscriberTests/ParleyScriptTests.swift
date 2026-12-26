@@ -157,3 +157,34 @@ struct ScreenshotConfigTests {
         #expect(back.screenshotPermissionOffered)
     }
 }
+
+struct ParleyScriptSenderTests {
+    @Test func anAppSenderIsItsOwnBundleID() {
+        #expect(ParleyScriptSender.bundleID(pid: 10, bundleOf: { $0 == 10 ? "com.logi.plugin" : nil },
+                                            responsible: { _ in nil }, parent: { _ in nil }) == "com.logi.plugin")
+    }
+
+    @Test func osascriptFallsBackToTheResponsibleAppThenItsAncestors() {
+        let bundles: [Int32: String] = [30: "com.apple.Terminal"]
+        #expect(ParleyScriptSender.bundleID(pid: 10, bundleOf: { bundles[$0] }, responsible: { _ in 30 },
+                                            parent: { _ in nil }) == "com.apple.Terminal")
+        let parents: [Int32: Int32] = [10: 20, 20: 30, 30: 1]
+        #expect(ParleyScriptSender.bundleID(pid: 10, bundleOf: { bundles[$0] }, responsible: { _ in nil },
+                                            parent: { parents[$0] }) == "com.apple.Terminal")
+    }
+
+    @Test func noBundleAnywhereIsUnknownNeverAFailure() {
+        let loop: [Int32: Int32] = [10: 10]
+        #expect(ParleyScriptSender.bundleID(pid: 10, bundleOf: { _ in nil }, responsible: { $0 }, parent: { loop[$0] })
+                == "unknown")
+        #expect(ParleyScriptSender.bundleID(pid: nil, bundleOf: { _ in "x" }, responsible: { _ in nil }, parent: { _ in nil })
+                == "unknown")
+    }
+
+    @Test func theNamingCodesResolve() {
+        #expect(ParleyScriptSender.fourCharCode("PRna") == 0x5052_6E61)
+        #expect(ParleyScriptSender.naming(code: 0x5052_6E61) == .ask)
+        #expect(ParleyScriptSender.naming(code: 0x5052_6E71) == .quick)
+        #expect(ParleyScriptSender.naming(code: nil) == .quick)
+    }
+}
