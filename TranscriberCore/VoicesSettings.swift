@@ -48,11 +48,11 @@ public final class VoicesSettingsModel {
 
     public nonisolated static let readSeconds: Double = 10
 
-    public enum ListState: Equatable, Sendable {
+    public enum ListState: String, Equatable, Sendable {
         case loading
         case ready
         case unreadable
-        case notAnswering
+        case notAnswering = "not_answering"
     }
 
     public enum BackfillState: Equatable, Sendable {
@@ -121,7 +121,7 @@ public final class VoicesSettingsModel {
             rows = []
             state = .unreadable
         }
-        Logger.config.info("Voices: \(self.rows.count, privacy: .public) saved, \(String(describing: self.state), privacy: .public)")
+        Logger.config.info("Voices: \(self.rows.count, privacy: .public) saved, \(self.state.rawValue, privacy: .public)")
     }
 
     /// Rename a person. Onto another saved person's name: asks for the merge first.
