@@ -2140,6 +2140,56 @@ later PRs, so nothing is named or shown yet. What to check by hand:
       Record the times and the peak next to the M5 Pro's in the report (0.85 s on a loaded diarizer;
       1.5 s and a 692 MB peak on the GPU from nothing loaded, 1.7 s and 114 MB on the Neural Engine).
 
+## Speaker memory: the rename dialog and Settings → Voices (#68, C1 + C2) — added 2026-12-26
+
+Nothing is recognised yet (`SpeakerMemoryPolicy.calibration` is nil): every check below expects
+**suggestions only** ("Sounds like:"), never a pre-filled name or "Recognised by voice". Made-up names in
+notes; the numbers asked for go in the PR description, never a name.
+
+- [ ] **SM-C1 Off: nothing new.** No `speaker_memory` key, and the opt-in already answered Not Now
+      (`defaults read eu.fmasi.parley speaker_memory_consent_asked` is 1). Open the rename dialog of a
+      recording, Save names. PASS: no "Checking the voices…" line, no Sounds like / This is me, the
+      transcript's `speaker_recognition` is as before (none, or `ref` only), and `voices/voiceprints.bin`'s
+      modification date (if it exists) did not change.
+- [ ] **SM-C2 The opt-in is asked once.** Fresh account, or `defaults delete eu.fmasi.parley
+      speaker_memory_consent_asked`, `speaker_memory` off. Save a real name in the dialog. PASS: "Remember
+      these voices?" with the spec's text and the "For now Parley only suggests…" line; Return chooses
+      Not Now; nothing is saved to the store; the next Save does not ask again. Repeat the reset and choose
+      Remember Voices: config.json has `"speaker_memory": "on"`, Settings → Voices lists the people just
+      named within a few seconds (read from the archive), and the transcript's `speaker_recognition` has a
+      `ref`.
+- [ ] **SM-C3 Suggestions in the next call.** With speaker memory on, two people and yourself named in
+      one real call (tick This is me on your mic row). In the next call with them, open the dialog. PASS:
+      "Checking the voices Parley knows…" shows briefly and the dialog is usable meanwhile; each known
+      person's row shows "Sounds like: <name>"; no field is filled by itself; your mic row is not offered a
+      remote person heard on the remote channel. Report per row (from `speaker_recognition.speakers`
+      after Save): decision, score, runner-up when there is one, outcome.
+- [ ] **SM-C4 Correcting.** On a suggested row, type another name and Save. PASS: that row's
+      `outcome` is `corrected`; in a third call the suggested person is still offered, never pre-filled.
+- [ ] **SM-C5 Echo voice.** A call played through speakers with an echo voice found (#244). PASS: its
+      card shows the echo notice and "Not remembered: this looks like the other side's voice."; no This
+      is me on it; naming it does not add a person in Settings.
+- [ ] **SM-C6 After a re-detect.** Re-detect "This side" with names typed (the #359 checklist passes as
+      before: kept names, Suggested:, the unsaved-names prompt). PASS: the re-detected rows are checked
+      again (the line shows again), the other side's suggestions stay, and the log has no
+      "FluidAudio diarization starting" or "speaker analysis prepared" line beyond the re-detect's own when
+      the dialog opens, after the re-detect, or at Save. Note the process footprint with the dialog's
+      speaker analysis held, before and after the check.
+- [ ] **SM-C7 Settings → Voices.** PASS: the people (You first), recordings and last heard; Rename… to a
+      new name renames; to an existing name asks "Merge … into …?" first; Forget removes the person at
+      once (no Save needed) and the transcripts keep their names; Forget Everyone… asks, then
+      `voices/voiceprints.bin` is gone and the list is empty.
+- [ ] **SM-C8 The back-fill.** Speaker memory on and saved, Parley idle: Learn from Earlier Recordings.
+      PASS: "Learning from earlier recordings… N of M", then counts; Stop stops it within a recording; a
+      recording started meanwhile stops it ("Stopped: Parley is recording…") and Start goes on where it
+      was. Note its time and the memory peak on the M1 Air.
+- [ ] **SM-C9 A store that cannot be opened.** Delete the Keychain item `eu.fmasi.parley.voiceprints`
+      (Keychain Access) with the file there. PASS: the dialog says "Known voices weren't checked: saved
+      voices could not be opened…", Settings says "Saved voices could not be opened. Forget everyone to
+      start again.", the file is untouched until Forget Everyone…, after which it starts again empty.
+- [ ] **SM-C10 Learning fails, the names stay.** With the store unreadable (SM-C9), name a row and
+      Save. PASS: the names are in the transcript, one notification "Voices not saved".
+
 ## Safety gates: re-detect, temp scratch, synced folder (perf/safety-gates) — added 2026-12-19
 
 Re-detect and an import decode GBs of audio and must never compete with a live capture on an 8 GB Mac; a killed

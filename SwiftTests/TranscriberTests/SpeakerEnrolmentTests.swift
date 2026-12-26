@@ -159,6 +159,12 @@ import Testing
         #expect(moved.rows.first { $0.name == "Tom" }?.isMe == true)
         #expect(moved.rows.first { $0.name == "Sam" }?.isMe == false, "the old Me row is cleared")
 
+        // A remote row is never Me, whatever asked for it.
+        var remote = cards
+        remote.setMe("Remote Speaker 1", true)
+        let far = remote.plan(mapping: Self.fields(["Remote Speaker 1": "Anna"]), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
+        #expect(far.rows.first?.isMe == nil)
+
         cards.setMe("Local Speaker 2", false)
         let none = cards.plan(mapping: Self.fields(["Local Speaker 2": "Tom"]), rows: Self.rows, isEchoVoice: { _ in false }, staleTracks: [])
         #expect(none.rows.first?.isMe == nil)
@@ -290,6 +296,7 @@ import Testing
         let outcome = await kit.learn(transcript, plan)
         #expect(outcome == .saved(printsLearned: 0, refusedNames: []))
         #expect(kit.audio.reads.isEmpty && kit.embedder.embeds.isEmpty)
+        #expect(kit.embedder.identityCalls == 0, "the extraction is not even started beside a recording")
         #expect(try await kit.store.people().isEmpty, "a new name is added only with a print")
     }
 
