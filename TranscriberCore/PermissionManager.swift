@@ -134,12 +134,27 @@ public final class PermissionManager {
     /// Re-check exactly these permissions, leaving `systemAudioSource` alone. The repair window
     /// refreshes what IT lists, so it never has to repoint the source that drives the Settings and
     /// Setup rows (PR #222 review).
+    /// The capture permissions a request THIS process made was answered with a grant. A check can be staler than
+    /// that answer: the helper's System Audio Recording preflight is cached per process (gotcha 70), and so can be
+    /// `CGPreflightScreenCaptureAccess`. Without this, a first recording right after Setup's Grant would leave a
+    /// granted side out (`CaptureStreamPlan`).
+    @ObservationIgnored public private(set) var grantedHere: Set<CapturePermission> = []
+
+    /// A check's answer against a grant this process saw: "never asked" after a grant here is the stale cache, and
+    /// reads granted. A denial is real (revoked in System Settings since) and wins.
+    public static func merged(_ checked: PermissionStatus, grantedHere: Bool) -> PermissionStatus {
+        grantedHere && checked == .notDetermined ? .authorized : checked
+    }
+
     public func refresh(_ permissions: [CapturePermission]) async {
         for permission in permissions {
             switch permission {
-            case .microphone: microphone = checker.checkMicrophone()
-            case .screenRecording: screenRecording = await checker.checkScreenRecording()
-            case .systemAudioRecording: systemAudioRecording = await checker.checkSystemAudioRecording()
+            case .microphone: microphone = Self.merged(checker.checkMicrophone(), grantedHere: grantedHere.contains(.microphone))
+            case .screenRecording:
+                screenRecording = Self.merged(await checker.checkScreenRecording(), grantedHere: grantedHere.contains(.screenRecording))
+            case .systemAudioRecording:
+                systemAudioRecording = Self.merged(await checker.checkSystemAudioRecording(),
+                                                   grantedHere: grantedHere.contains(.systemAudioRecording))
             }
         }
     }
@@ -206,29 +221,33 @@ public final class PermissionManager {
     }
 
     public func checkAll() async {
-        microphone = checker.checkMicrophone()
-        screenRecording = await checker.checkScreenRecording()
+        microphone = Self.merged(checker.checkMicrophone(), grantedHere: grantedHere.contains(.microphone))
+        screenRecording = Self.merged(await checker.checkScreenRecording(), grantedHere: grantedHere.contains(.screenRecording))
         calendar = checker.checkCalendar()
         notifications = await checker.checkNotifications()
         // Only the tap needs it, and checking means an XPC round-trip to the capture helper.
         if systemAudioSource == .coreAudioTap {
-            systemAudioRecording = await checker.checkSystemAudioRecording()
+            systemAudioRecording = Self.merged(await checker.checkSystemAudioRecording(),
+                                               grantedHere: grantedHere.contains(.systemAudioRecording))
         }
         Logger.permissions.info("Permissions — mic: \(String(describing: self.microphone), privacy: .public), screen: \(String(describing: self.screenRecording), privacy: .public), system audio: \(String(describing: self.systemAudioRecording), privacy: .public) (source \(self.systemAudioSource.rawValue, privacy: .public)), calendar: \(String(describing: self.calendar), privacy: .public), notifications: \(String(describing: self.notifications), privacy: .public)")
     }
 
     private func requestMicrophone() async {
         microphone = await checker.requestMicrophone()
+        if microphone == .authorized { grantedHere.insert(.microphone) }
         Logger.permissions.debug("Microphone permission: \(String(describing: self.microphone), privacy: .public)")
     }
 
     private func requestScreenRecording() async {
         screenRecording = await checker.requestScreenRecording()
+        if screenRecording == .authorized { grantedHere.insert(.screenRecording) }
         Logger.permissions.debug("Screen recording permission: \(String(describing: self.screenRecording), privacy: .public)")
     }
 
     private func requestSystemAudioRecording() async {
         systemAudioRecording = await checker.requestSystemAudioRecording()
+        if systemAudioRecording == .authorized { grantedHere.insert(.systemAudioRecording) }
         Logger.permissions.info("System Audio Recording permission: \(String(describing: self.systemAudioRecording), privacy: .public)")
     }
 

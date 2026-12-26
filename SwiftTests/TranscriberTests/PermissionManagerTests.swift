@@ -236,6 +236,36 @@ struct PermissionManagerTests {
         #expect(checker.requests.value == 1)
     }
 
+    /// Screen Recording's grant brings macOS's Quit & Reopen, which would stop the call: never asked while busy.
+    @Test func screenRecordingIsNotAskedWhileRecording() async {
+        let checker = CountingRequestChecker()
+        let manager = PermissionManager(checker: checker)
+        manager.systemAudioSource = .screenCaptureKit
+        manager.activity = { .busy }
+        #expect(await manager.request(.screenRecording, origin: .repairWindow) == false)
+        #expect(checker.requests.value == 0)
+        manager.activity = { .idle }
+        #expect(await manager.request(.screenRecording, origin: .repairWindow))
+    }
+
+    /// The helper's preflight is cached per process (gotcha 70): after a grant this process saw, its stale
+    /// "never asked" reads granted. A denial is real and wins.
+    @Test func aGrantSeenHereOutlivesAStaleCheck() async {
+        let checker = StaleCheckChecker()
+        let manager = PermissionManager(checker: checker)
+        manager.systemAudioSource = .coreAudioTap
+        manager.activity = { .idle }
+        await manager.refresh([.systemAudioRecording])
+        #expect(manager.systemAudioRecording == .notDetermined)
+        await manager.request(.systemAudioRecording, origin: .onboarding)
+        await manager.refresh([.systemAudioRecording, .microphone])
+        #expect(manager.systemAudioRecording == .authorized)
+        #expect(manager.microphone == .notDetermined, "only what was granted here")
+        checker.checked.set(.denied)
+        await manager.refresh([.systemAudioRecording])
+        #expect(manager.systemAudioRecording == .denied)
+    }
+
     @Test func launchReportReadsTheSkips() async {
         let manager = PermissionManager(checker: MockPermissionChecker(
             microphone: .authorized, screenRecording: .notDetermined, calendar: .notDetermined, notifications: .authorized))
@@ -312,4 +342,27 @@ struct MockPermissionChecker: PermissionChecking {
     func requestScreenRecording() async -> PermissionStatus { screenRecording }
     func requestCalendar() async -> PermissionStatus { calendar }
     func requestNotifications() async -> PermissionStatus { notifications }
+}
+
+final class StatusBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: PermissionStatus
+    init(_ v: PermissionStatus) { self.v = v }
+    var value: PermissionStatus { lock.lock(); defer { lock.unlock() }; return v }
+    func set(_ new: PermissionStatus) { lock.lock(); v = new; lock.unlock() }
+}
+
+/// Checks answer from a stale cache (never asked); a request is answered with a grant.
+struct StaleCheckChecker: PermissionChecking {
+    let checked = StatusBox(.notDetermined)
+    func checkMicrophone() -> PermissionStatus { .notDetermined }
+    func checkScreenRecording() async -> PermissionStatus { checked.value }
+    func checkCalendar() -> PermissionStatus { .notDetermined }
+    func checkNotifications() async -> PermissionStatus { .notDetermined }
+    func checkSystemAudioRecording() async -> PermissionStatus { checked.value }
+    func requestMicrophone() async -> PermissionStatus { .authorized }
+    func requestScreenRecording() async -> PermissionStatus { .authorized }
+    func requestCalendar() async -> PermissionStatus { .notDetermined }
+    func requestNotifications() async -> PermissionStatus { .notDetermined }
+    func requestSystemAudioRecording() async -> PermissionStatus { .authorized }
 }

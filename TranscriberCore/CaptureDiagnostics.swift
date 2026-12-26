@@ -951,8 +951,10 @@ public struct CaptureDiagnostics: Sendable {
         micFormat: String?,
         micDevice: String?
     ) -> CaptureProvenance {
-        let remote = coverage(prefix: "remote")
-        let local = coverage(prefix: "local")
+        // A side a start left out with no counters at all (no stop reached the record) is still not captured: an empty
+        // coverage stands for it, so its `never_delivered` is written, never left out.
+        let remote = coverage(prefix: "remote") ?? (notOpenedStreams.contains { $0.track == .system } ? TrackAccounting() : nil)
+        let local = coverage(prefix: "local") ?? (notOpenedStreams.contains { $0.track == .mic } ? TrackAccounting() : nil)
         let drifts = remoteRateDrift()
         return CaptureProvenance(
             engine: engine,

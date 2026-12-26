@@ -89,7 +89,8 @@ struct PermissionPromptPolicyTests {
         #expect(PermissionPromptPolicy.mayRequest(.microphone, origin: .repairWindow, activity: .busy, source: .coreAudioTap))
         #expect(PermissionPromptPolicy.mayRequest(.systemAudioRecording, origin: .repairWindow, activity: .busy, source: .coreAudioTap))
         #expect(!PermissionPromptPolicy.mayRequest(.screenRecording, origin: .repairWindow, activity: .busy, source: .coreAudioTap))
-        #expect(PermissionPromptPolicy.mayRequest(.screenRecording, origin: .repairWindow, activity: .busy, source: .screenCaptureKit))
+        // Screen Recording's grant brings Quit & Reopen, which would stop the recording: after it, even for SCK.
+        #expect(!PermissionPromptPolicy.mayRequest(.screenRecording, origin: .repairWindow, activity: .busy, source: .screenCaptureKit))
         for optional in [PermissionKind.calendar, .notifications] {
             #expect(!PermissionPromptPolicy.mayRequest(optional, origin: .repairWindow, activity: .busy, source: .screenCaptureKit))
         }
@@ -142,5 +143,32 @@ struct LocalNetworkEndpointTests {
             #expect(LocalNetworkEndpoint.probe(endpoint: loopback, activity: .busy) == .none)
         }
         #expect(LocalNetworkEndpoint.probe(endpoint: "  ", activity: .idle) == .none)
+    }
+}
+
+/// A busy Save owes the Local Network check to the next launch; it is never fired at a return to idle.
+struct LocalNetworkProbeDecisionTests {
+    @Test func aSaveWhileIdleReachesAtOnce() {
+        #expect(LocalNetworkEndpoint.onSave(endpoint: "http://nas.lan:1234", changed: true, activity: .idle) == .reachNow)
+    }
+
+    @Test func aBusySaveOwesItToTheNextLaunch() {
+        #expect(LocalNetworkEndpoint.onSave(endpoint: "http://nas.lan:1234", changed: true, activity: .busy) == .owe("http://nas.lan:1234"))
+    }
+
+    @Test func aSaveThatLeavesNothingToReachClearsWhatIsOwed() {
+        #expect(LocalNetworkEndpoint.onSave(endpoint: nil, changed: true, activity: .busy) == .clearOwed)
+        #expect(LocalNetworkEndpoint.onSave(endpoint: "http://localhost:1234", changed: true, activity: .busy) == .clearOwed)
+        #expect(LocalNetworkEndpoint.onSave(endpoint: "http://nas.lan:1234", changed: false, activity: .idle) == .nothing)
+    }
+
+    @Test func theLaunchReachesOnlyTheEndpointStillConfiguredWhileIdleAndOnboarded() {
+        let e = "http://nas.lan:1234"
+        #expect(LocalNetworkEndpoint.atLaunch(owed: e, current: e, activity: .idle, onboarded: true) == .reach)
+        #expect(LocalNetworkEndpoint.atLaunch(owed: e, current: e, activity: .idle, onboarded: false) == .nothing)
+        #expect(LocalNetworkEndpoint.atLaunch(owed: e, current: e, activity: .busy, onboarded: true) == .nothing)
+        #expect(LocalNetworkEndpoint.atLaunch(owed: e, current: "http://other.lan", activity: .idle, onboarded: true) == .clearOwed)
+        #expect(LocalNetworkEndpoint.atLaunch(owed: e, current: nil, activity: .idle, onboarded: true) == .clearOwed)
+        #expect(LocalNetworkEndpoint.atLaunch(owed: nil, current: e, activity: .idle, onboarded: true) == .nothing)
     }
 }

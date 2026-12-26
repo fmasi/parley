@@ -164,6 +164,8 @@ public enum PermissionPromptPolicy {
     ) -> Bool {
         if origin == .automatic { return false }
         if activity == .idle { return true }
+        // Screen Recording's grant makes macOS offer "Quit & Reopen", which would stop the recording: after it.
+        if kind.item == .screenRecording { return false }
         guard origin == .repairWindow, let capture = kind.capturePermission else { return false }
         return CaptureReadiness.required(for: source).contains(capture)
     }
@@ -193,6 +195,39 @@ public enum LocalNetworkEndpoint {
     public static func probe(endpoint: String, activity: PermissionActivity) -> Probe {
         guard host(of: endpoint) != nil, !isLoopback(endpoint) else { return .none }
         return activity == .idle ? .now : .whenIdle
+    }
+
+    /// What a Save does about the check. `endpoint` is the saved endpoint while summaries are on (nil when they are
+    /// off), `changed` whether the Save changed it or turned summaries on. A probe owed by an earlier busy Save is
+    /// cleared by any Save that leaves nothing to reach, and replaced by one that owes another.
+    public enum SaveAction: Equatable, Sendable {
+        case nothing
+        case clearOwed
+        /// Reach it now (clears anything owed).
+        case reachNow
+        /// Parley is busy: owed to the next launch, never fired at a return to idle (that is when the rename dialog
+        /// and the summary come up).
+        case owe(String)
+    }
+
+    public static func onSave(endpoint: String?, changed: Bool, activity: PermissionActivity) -> SaveAction {
+        guard let endpoint else { return .clearOwed }
+        guard changed else { return .nothing }
+        switch probe(endpoint: endpoint, activity: activity) {
+        case .none: return .clearOwed
+        case .now: return .reachNow
+        case .whenIdle: return .owe(endpoint)
+        }
+    }
+
+    public enum LaunchAction: Equatable, Sendable { case nothing, clearOwed, reach }
+
+    /// The launch's check of a probe owed: reached only after onboarding, while Parley is idle, and only for the
+    /// endpoint still configured (summaries on); an owed probe for anything else is dropped.
+    public static func atLaunch(owed: String?, current: String?, activity: PermissionActivity, onboarded: Bool) -> LaunchAction {
+        guard let owed else { return .nothing }
+        guard owed == current, probe(endpoint: owed, activity: .idle) != .none else { return .clearOwed }
+        return onboarded && activity == .idle ? .reach : .nothing
     }
 
     /// Whether the address is certainly on the local network (the field's caption). A name that resolves to a

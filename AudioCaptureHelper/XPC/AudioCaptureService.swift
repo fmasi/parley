@@ -1,6 +1,8 @@
 import Foundation
 import os
 import ScreenCaptureKit
+import AVFoundation
+import CoreGraphics
 import AudioCaptureProtocol
 import TranscriberCore
 
@@ -66,14 +68,14 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
     /// per session. The tap self-heals output-device switches internally (HAL listener), so the
     /// SCK-specific #86 restart/autoheal machinery does not apply to it. nil when not capturing or on SCK.
     private var tapSession: SystemTapSession?
-    /// The tracks this session's start left out for want of their permission (`CaptureStreamPlan`, no surprise
-    /// prompts): never opened, never healed, never reopened during the session (any open would prompt). Under
-    /// `stateLock`; set by each start.
-    private var withheldTracks: Set<CaptureTrack> = []
-    /// Set by `configureCapture`, CONSUMED by the next `startCapture` (reset to the defaults there), so
-    /// a start without a fresh configure records with today's behaviour — never with an earlier
-    /// session's options (a leftover `debugDropTapFrames` would drop remote audio). Guarded by `stateLock`.
-    private var pendingOptions = CaptureOptions()
+    /// What this session does per track, from its start's plan (`CaptureStreamSession`, no surprise prompts): a side
+    /// left out is never opened, healed or reopened (any open would prompt). Under `stateLock`; set by each start.
+    private var streamSession = CaptureStreamSession(plan: .openAll)
+    /// Set by `configureCapture`, CONSUMED by the next `startCapture` (cleared there), so a start without a fresh
+    /// configure records with today's defaults — never with an earlier session's options (a leftover
+    /// `debugDropTapFrames` would drop remote audio) — and with streams decided from the helper's OWN read-only
+    /// permission status (`CaptureStreamPlan.helperDefault`), never "open both". Guarded by `stateLock`.
+    private var pendingOptions: CaptureOptions?
     /// Consecutive failed in-place restarts; reset to 0 on a restart that starts cleanly.
     private var restartAttempts = 0
     /// Guards against overlapping restart loops from rapid repeated stop errors.
@@ -207,9 +209,9 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
     /// AUDIO queue calls, so it only takes leaf locks: the sessions' heartbeat / generation, and the
     /// driver's cached last gate reading — no HAL read, no `audioQueue.sync`. Empty when not capturing.
     private func trackHealth() -> [TrackHealthSnapshot] {
-        let (mic, tap, h, withheld) = stateLock.sync { (micSession, tapSession, handler, withheldTracks) }
+        let (mic, tap, h, streams) = stateLock.sync { (micSession, tapSession, handler, streamSession) }
         // A mic left out at the start (its permission not granted) is still a capture: the system side is reported.
-        guard mic != nil || (withheld.contains(.mic) && h != nil) else { return [] }
+        guard mic != nil || (!streams.opens(.mic) && h != nil) else { return [] }
         let now = DispatchTime.now().uptimeNanoseconds
         func age(_ stamp: UInt64) -> Double? { stamp == 0 ? nil : Double(now > stamp ? now - stamp : 0) / 1e9 }
         // Tap: its callback heartbeat. SCK: the arrival stamp, as the watchdog uses.
@@ -217,7 +219,7 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         return [
             TrackHealthSnapshot(track: .mic, expected: mic != nil, heartbeatAgeSeconds: mic.flatMap { age($0.lastHeartbeatNanos()) },
                                 generation: mic?.generationValue() ?? 0),
-            TrackHealthSnapshot(track: .system, expected: !withheld.contains(.system) && livenessWatchdog.lastGateOpen,
+            TrackHealthSnapshot(track: .system, expected: streams.opens(.system) && livenessWatchdog.lastGateOpen,
                                 heartbeatAgeSeconds: age(systemStamp), generation: tap?.generationValue() ?? 0),
         ]
     }
@@ -380,7 +382,7 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
     private func handleLiveness(track: CaptureTrack, verdict: TrackLivenessMonitor.Verdict) {
         // A side left out at the start is never healed (a reopen or a new tap would prompt), and its alarm is up
         // already. A wake re-arms both monitors, so its verdicts still come: they are dropped here.
-        if stateLock.sync(execute: { withheldTracks.contains(track) }) { return }
+        if !stateLock.sync(execute: { streamSession.handlesLiveness(of: track) }) { return }
         let t = track.rawValue
         switch verdict {
         case .firstFrames:
@@ -475,8 +477,8 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
     private func checkProgress(nowNanos: UInt64, gateOpen: Bool) {
         // One lock section (final review H3 #3): the session the coverage refresh is cached under is the
         // one whose handler it reads.
-        let (mic, tap, h, session, withheld) = stateLock.sync { (micSession, tapSession, handler, lifecycle.session, withheldTracks) }
-        guard let h, mic != nil || withheld.contains(.mic) else { return }
+        let (mic, tap, h, session, streams) = stateLock.sync { (micSession, tapSession, handler, lifecycle.session, streamSession) }
+        guard let h, mic != nil || !streams.opens(.mic) else { return }
         let micHeartbeat = mic?.lastHeartbeatNanos() ?? 0
         let deadline = Int(MicHealPolicy.reopenDeadlineSeconds)
         // A mic left out at the start has no reopen to time (and none may run: it would prompt).
@@ -506,7 +508,7 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         // Tap: its callback heartbeat. SCK: the arrival stamp, as the liveness watchdog uses.
         let systemHeartbeat = tap?.lastHeartbeatNanos() ?? h.lastSystemBufferArrivalNanos()
         for (track, heartbeat, expected) in [(CaptureTrack.mic, micHeartbeat, true), (.system, systemHeartbeat, gateOpen)]
-            where !withheld.contains(track) {   // a side never opened has its own alarm, raised at the start
+            where streams.checksWriteProgress(of: track) {   // a side never opened has its own alarm, raised at the start
             let frames = h.writtenFrames(track)
             var monitor = writeMonitors[track] ?? WriteProgressMonitor()
             let verdict = monitor.check(nowNanos: nowNanos, lastHeartbeatNanos: heartbeat, expected: expected,
@@ -637,11 +639,11 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         lastCoverageCounts.withLock { $0.reset(session: token) }
         lastGateTickNanos.withLock { $0 = 0 }
         gaps.withLock { $0 = GapTracker() }
-        let options: CaptureOptions = stateLock.sync {
-            let configured = pendingOptions
-            pendingOptions = CaptureOptions()
-            return configured
+        let configured: CaptureOptions? = stateLock.sync {
+            defer { pendingOptions = nil }
+            return pendingOptions
         }
+        let options = configured ?? Self.unconfiguredOptions(source: source)
 
         Logger.audio.info("Starting capture — dir: \(outputDirectory, privacy: .private), base: \(baseName, privacy: .private), mic: \(microphoneDeviceId ?? "default", privacy: .private)")
 
@@ -696,7 +698,7 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
                 self.isRestarting = false
                 self.systemStreamGivenUp = false
                 self.tapSession = nil
-                self.withheldTracks = Set(options.streams.withheld.map(\.track))
+                self.streamSession = CaptureStreamSession(plan: options.streams)
                 return true
             }
             guard installed else {
@@ -724,8 +726,8 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
                     // degrades to system-only instead, which is handled separately.
                     // No surprise prompts: a stream whose permission is not granted is not opened (opening it is what
                     // prompts), and nothing at all is not a recording.
-                    let streams = options.streams
-                    if streams.opensNothing { throw StreamsWithheld() }
+                    let streams = options.streams, policy = CaptureStreamSession(plan: streams)
+                    if case .refuse = policy.startDecision { throw StreamsWithheld() }
                     var micSession: MicCaptureSession?, resolvedMic: String?
                     if streams.openMicrophone {
                         (micSession, resolvedMic) = try self.startMicSession(
@@ -762,12 +764,12 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
                     deadline.cancel()
                     Logger.audio.info("Capture started — mic \(streams.openMicrophone ? "AVCaptureSession" : "NOT opened", privacy: .public) + system source \(streams.openSystemAudio ? source.rawValue : "NOT opened", privacy: .public); awaiting frames")
                     self.startLivenessWatchdog(handler: outputHandler, mic: micSession, tap: self.stateLock.sync { self.tapSession })
-                    if source == .coreAudioTap, streams.openSystemAudio { self.startTapGuardTimer() }
+                    if policy.startsTapGuard(source: source) { self.startTapGuardTimer() }
                     // The side left out alarms for the whole recording: nothing it waits for (first frames) can come.
                     for side in streams.withheld {
                         Logger.audio.error("Capture: \(side.track.rawValue, privacy: .public) not opened — \(side.permission, privacy: .public) \(side.status, privacy: .public)")
-                        self.raiseAlarm(side.alarm, side.message)
                     }
+                    for (kind, message) in policy.startAlarms { self.raiseAlarm(kind, message) }
                     answer(true, nil)
                 } catch {
                     deadline.cancel()
@@ -1092,10 +1094,10 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
         deviceId: String?,
         reply: @escaping (Bool, String?) -> Void
     ) {
-        let (live, micSess, micWithheld) = stateLock.sync { (lifecycle.isLive, micSession, withheldTracks.contains(.mic)) }
+        let (live, micSess, micSwitch) = stateLock.sync { (lifecycle.isLive, micSession, streamSession.micSwitch) }
         // Opening a mic now would prompt: this recording goes on without it (no surprise prompts).
-        if live, micWithheld {
-            reply(false, CaptureReplies.microphoneNotGranted)
+        if live, case .refused(let why) = micSwitch {
+            reply(false, why)
             return
         }
         guard live, let micSess else {
@@ -1865,6 +1867,24 @@ final class AudioCaptureService: NSObject, AudioCaptureProtocol {
 
 /// The healer (TranscriberCore) rebuilds the tap through this; results come back via `onRebuildResult`.
 extension SystemTapSession: TapRebuilding {}
+
+extension AudioCaptureService {
+    /// A start nobody configured: today's defaults, with streams from the helper's own read-only status.
+    static func unconfiguredOptions(source: SystemAudioSource) -> CaptureOptions {
+        let mic: PermissionStatus
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: mic = .authorized
+        case .notDetermined: mic = .notDetermined
+        default: mic = .denied
+        }
+        let plan = CaptureStreamPlan.helperDefault(
+            source: source, microphone: mic,
+            systemAudioRecording: source == .coreAudioTap ? SystemAudioRecordingPermission.preflight() : .authorized,
+            screenRecording: source == .screenCaptureKit ? CGPreflightScreenCaptureAccess() : true)
+        Logger.audio.warning("Capture not configured by the app — streams from the helper's own permission status: mic \(plan.openMicrophone, privacy: .public), system \(plan.openSystemAudio, privacy: .public)")
+        return CaptureOptions(streams: plan)
+    }
+}
 
 /// A start whose plan opens no stream (`CaptureStreamPlan.opensNothing`): refused, nothing opened.
 private struct StreamsWithheld: Error {}

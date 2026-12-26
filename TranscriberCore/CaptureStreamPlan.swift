@@ -41,6 +41,8 @@ public struct CaptureStreamPlan: Codable, Equatable, Sendable {
         /// "System Audio Recording was never granted" / "Microphone access is denied".
         public var reason: String {
             let name = capturePermission?.displayName ?? permission
+            // ScreenCaptureKit's preflight cannot tell denied from never asked: say only what is known.
+            if capturePermission == .screenRecording { return "\(name) is not granted" }
             return status == "denied" ? "\(name) is turned off" : "\(name) was never granted"
         }
 
@@ -91,6 +93,27 @@ public struct CaptureStreamPlan: Codable, Equatable, Sendable {
         return CaptureStreamPlan(openMicrophone: mic.isGranted, openSystemAudio: system.isGranted, withheld: withheld)
     }
 
+    /// The helper's plan for a start nobody configured (`configureCapture` not received or not understood): decided
+    /// from the helper's own read-only status, never "open both" (which is what would prompt). A status the helper
+    /// cannot read (nil: the private SPI missing) counts as granted, as the app's check does.
+    public static func helperDefault(source: SystemAudioSource, microphone: PermissionStatus,
+                                     systemAudioRecording: PermissionStatus?, screenRecording: Bool) -> CaptureStreamPlan {
+        decide(source: source) { permission in
+            switch permission {
+            case .microphone: return microphone
+            case .systemAudioRecording: return systemAudioRecording ?? .authorized
+            case .screenRecording: return screenRecording ? .authorized : .notDetermined
+            }
+        }
+    }
+
+    /// Whether the app may start the capture when the helper did not acknowledge this plan. Only a plan that opens
+    /// both: a helper that did not take it decides alone, and a plan that leaves a side out must not be second-guessed.
+    public var mayStartUnacknowledged: Bool { withheld.isEmpty }
+
+    public static let notAcknowledgedReply =
+        "The capture helper did not take this recording's permissions, so it was not started (no prompt can appear). Try again; if it keeps failing, quit and reopen Parley"
+
     private enum CodingKeys: String, CodingKey { case openMicrophone, openSystemAudio, withheld }
 
     /// Strict: every key is required, so a half-understood plan is never read as "open everything".
@@ -100,4 +123,47 @@ public struct CaptureStreamPlan: Codable, Equatable, Sendable {
         openSystemAudio = try c.decode(Bool.self, forKey: .openSystemAudio)
         withheld = try c.decode([Withheld].self, forKey: .withheld)
     }
+}
+
+/// What the helper does for each track of a session, from its plan (no surprise prompts): a side left out is never
+/// opened, healed or reopened, its liveness verdicts and write checks are dropped (its alarm is up from the start), and
+/// a mic switch is refused. Pure, so the helper's rules are tested here; `AudioCaptureService` only asks.
+public struct CaptureStreamSession: Equatable, Sendable {
+    public let plan: CaptureStreamPlan
+
+    public init(plan: CaptureStreamPlan) { self.plan = plan }
+
+    public enum StartDecision: Equatable, Sendable {
+        case proceed
+        /// Nothing would be opened: refused with this reply, nothing created.
+        case refuse(String)
+    }
+
+    public var startDecision: StartDecision { plan.opensNothing ? .refuse(CaptureStreamPlan.nothingGrantedReply) : .proceed }
+
+    public func opens(_ track: CaptureTrack) -> Bool {
+        track == .mic ? plan.openMicrophone : plan.openSystemAudio
+    }
+
+    /// Liveness verdicts, heals (a mic reopen, the tap's ladder, an SCK restart) and write-progress checks: only for a
+    /// track that was opened. A wake re-arms both monitors, so verdicts for the other one still arrive and are dropped.
+    public func handlesLiveness(of track: CaptureTrack) -> Bool { opens(track) }
+    public func checksWriteProgress(of track: CaptureTrack) -> Bool { opens(track) }
+    public func mayHeal(_ track: CaptureTrack) -> Bool { opens(track) }
+
+    /// The tap's permission guard timer runs only for a tap that was opened.
+    public func startsTapGuard(source: SystemAudioSource) -> Bool { source == .coreAudioTap && plan.openSystemAudio }
+
+    public enum MicSwitch: Equatable, Sendable {
+        case allowed
+        /// The mic was left out: opening one now would prompt mid-call.
+        case refused(String)
+    }
+
+    public var micSwitch: MicSwitch { plan.openMicrophone ? .allowed : .refused(CaptureReplies.microphoneNotGranted) }
+
+    /// The alarms raised at the start, one per side left out, with their sentences.
+    public var startAlarms: [(AlarmKind, String)] { plan.withheld.map { ($0.alarm, $0.message) } }
+
+    public static func == (lhs: CaptureStreamSession, rhs: CaptureStreamSession) -> Bool { lhs.plan == rhs.plan }
 }

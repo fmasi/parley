@@ -41,7 +41,7 @@ struct SettingsView: View {
     @State private var summaryEnabled: Bool = false
     @State private var summaryProvider: SummaryProviderType = .openai
     @State private var summaryEndpoint: String = ""
-    /// A Save while busy left the Local Network check for the next return to idle (`LocalNetworkProbe`).
+    /// A Save while busy left the Local Network check for the next launch (`LocalNetworkProbe`).
     @State private var localNetworkProbeDeferred = false
     @State private var summaryApiKey: String = ""
     // #48: true once the async Keychain load in the body-level `.task` has actually returned.
@@ -520,7 +520,7 @@ struct SettingsView: View {
                         .foregroundStyle(.orange)
                 }
                 if localNetworkProbeDeferred {
-                    Text("Parley is recording or transcribing: it reaches this address once it is idle, and macOS may ask then to let Parley use your local network.")
+                    Text("Parley is recording or transcribing, so it did not reach this address now: it does at its next launch (macOS may ask then to let Parley use your local network), or Save again once it is idle.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if LocalNetworkEndpoint.needsPermission(trimmedSummaryEndpoint) {
@@ -841,11 +841,12 @@ struct SettingsView: View {
         // No surprise prompts: an endpoint on the local network raises macOS's Local Network prompt at the first
         // connection. Reach it now, from the Save the user just clicked, so it is not asked after a meeting.
         // Every endpoint but loopback: whether a NAME is on the local network is known only once it resolves.
-        if let endpoint = config.summary?.endpoint, config.summary?.enabled == true,
-           endpoint != configManager.config.summary?.endpoint || configManager.config.summary?.enabled != true {
-            localNetworkProbeDeferred = LocalNetworkProbe.afterSave(
-                endpoint: endpoint, appState: appState, coordinator: TranscriberApp.busyCoordinator) == .whenIdle
-        }
+        let savedEndpoint = config.summary?.enabled == true ? config.summary?.endpoint : nil
+        let endpointChanged = savedEndpoint != configManager.config.summary?.endpoint || configManager.config.summary?.enabled != true
+        localNetworkProbeDeferred = LocalNetworkProbe.afterSave(
+            endpoint: savedEndpoint, changed: endpointChanged,
+            activity: PermissionActivity.of(isIdle: appState.isIdle,
+                                            startInFlight: TranscriberApp.busyCoordinator?.isStartInFlight ?? false))
         config.lastMicrophoneDeviceId = settingsMicId
         // Remembered by recordings since Settings opened (#315): never rolled back by this older copy.
         config.recentMicrophoneDeviceIds = configManager.config.recentMicrophoneDeviceIds

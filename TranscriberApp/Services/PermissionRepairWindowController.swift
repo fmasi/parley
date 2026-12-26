@@ -146,7 +146,7 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
             permissions: merged,
             assumeRecording: trigger == .recordStart || trigger == .captureEvidence,
             // The sides this recording's start left out (no surprise prompts): a Grant now is for the next recording.
-            leftOutThisRecording: Set((TranscriberApp.busyCoordinator?.recordingStreamPlan?.withheld ?? []).compactMap(\.capturePermission)),
+            leftOutThisRecording: { Set((TranscriberApp.busyCoordinator?.recordingStreamPlan?.withheld ?? []).compactMap(\.capturePermission)) },
             onResolved: { [weak self] in
                 guard let self else { return }
                 self.closePanel()

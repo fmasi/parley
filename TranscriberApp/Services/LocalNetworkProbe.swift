@@ -1,56 +1,48 @@
 import Foundation
-import Observation
 import TranscriberCore
 import os
 
 /// Reaches a summary endpoint once after Settings' Save so macOS 15+'s Local Network prompt, if any, appears there and
-/// not after a meeting (`LocalNetworkEndpoint`). Never while Parley records, starts or transcribes: a Save then is
-/// remembered and reached at the next return to idle. One request with no body (HEAD), no meeting content.
+/// not after a meeting (`LocalNetworkEndpoint`). Never while Parley records, starts or transcribes: a Save then owes
+/// the probe to the next launch (UserDefaults `localNetworkProbeOwed`), never to the return to idle, when the rename
+/// dialog and the summary come up. One request with no body (HEAD), no meeting content.
 @MainActor
 enum LocalNetworkProbe {
-    private static var pending: String?
-    private static var watching = false
+    private static let owedKey = "localNetworkProbeOwed"
 
-    /// Decides, and reaches the endpoint now or once Parley is idle. Returns the decision (the field's caption).
+    private static var owed: String? {
+        get { UserDefaults.standard.string(forKey: owedKey) }
+        set { UserDefaults.standard.set(newValue, forKey: owedKey) }
+    }
+
+    /// After a Settings Save. `endpoint`: the saved endpoint while summaries are on, else nil. Returns whether the
+    /// probe was owed to the next launch (the field's caption).
     @discardableResult
-    static func afterSave(endpoint: String, appState: AppState, coordinator: RecordingCoordinator?) -> LocalNetworkEndpoint.Probe {
-        let decision = LocalNetworkEndpoint.probe(endpoint: endpoint, activity: activity(appState, coordinator))
-        switch decision {
-        case .none:
-            pending = nil
-        case .now:
-            pending = nil
-            reach(endpoint)
-        case .whenIdle:
-            pending = endpoint
-            Logger.config.info("Summary endpoint saved while Parley is busy: reached once it is idle")
-            watch(appState, coordinator)
+    static func afterSave(endpoint: String?, changed: Bool, activity: PermissionActivity) -> Bool {
+        switch LocalNetworkEndpoint.onSave(endpoint: endpoint, changed: changed, activity: activity) {
+        case .nothing:
+            return owed != nil && owed == endpoint
+        case .clearOwed:
+            owed = nil
+        case .reachNow:
+            owed = nil
+            if let endpoint { reach(endpoint) }
+        case .owe(let endpoint):
+            owed = endpoint
+            Logger.config.info("Summary endpoint saved while Parley is busy: its Local Network check waits for the next launch")
+            return true
         }
-        return decision
+        return false
     }
 
-    private static func activity(_ appState: AppState, _ coordinator: RecordingCoordinator?) -> PermissionActivity {
-        PermissionActivity.of(isIdle: appState.isIdle, startInFlight: coordinator?.isStartInFlight ?? false)
-    }
-
-    /// Follows the phase and a start in flight (no timer) until Parley is idle, then reaches what is pending.
-    private static func watch(_ appState: AppState, _ coordinator: RecordingCoordinator?) {
-        guard !watching else { return }
-        watching = true
-        observe(appState, coordinator)
-    }
-
-    private static func observe(_ appState: AppState, _ coordinator: RecordingCoordinator?) {
-        let idleNow = withObservationTracking {
-            activity(appState, coordinator) == .idle
-        } onChange: {
-            Task { @MainActor in observe(appState, coordinator) }
-        }
-        guard idleNow else { return }
-        watching = false
-        if let endpoint = pending {
-            pending = nil
-            reach(endpoint)
+    /// At launch, once the launch's own checks ran.
+    static func atLaunch(current: String?, activity: PermissionActivity, onboarded: Bool) {
+        switch LocalNetworkEndpoint.atLaunch(owed: owed, current: current, activity: activity, onboarded: onboarded) {
+        case .nothing: break
+        case .clearOwed: owed = nil
+        case .reach:
+            owed = nil
+            if let current { reach(current) }
         }
     }
 
@@ -63,13 +55,13 @@ enum LocalNetworkProbe {
             do {
                 let (_, response) = try await URLSession.shared.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                Logger.config.info("Summary endpoint reached on Save (Local Network check): HTTP \(status, privacy: .public)")
+                Logger.config.info("Summary endpoint reached (Local Network check): HTTP \(status, privacy: .public)")
             } catch let error as URLError {
                 // The code only (a number: -1009 offline, -1001 timed out…); the error itself can name the host.
                 let code = error.code.rawValue
-                Logger.config.notice("Summary endpoint not reached on Save (Local Network check): URLError \(code, privacy: .public)")
+                Logger.config.notice("Summary endpoint not reached (Local Network check): URLError \(code, privacy: .public)")
             } catch {
-                Logger.config.notice("Summary endpoint not reached on Save (Local Network check): \(error, privacy: .private)")
+                Logger.config.notice("Summary endpoint not reached (Local Network check): \(error, privacy: .private)")
             }
         }
     }

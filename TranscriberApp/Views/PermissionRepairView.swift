@@ -102,7 +102,8 @@ struct PermissionRepairView: View {
     let assumeRecording: Bool
     /// The permissions whose side this recording's start left out (`CaptureStreamPlan`): that side stays out of this
     /// recording, a Grant is for the next one. Read only while recording.
-    var leftOutThisRecording: Set<CapturePermission> = []
+    /// Read live (the coordinator is observable): a window opened before the start, or kept open across it, follows.
+    var leftOutThisRecording: () -> Set<CapturePermission> = { [] }
     let onResolved: () -> Void
     let onDismiss: () -> Void
 
@@ -136,7 +137,9 @@ struct PermissionRepairView: View {
                     PermissionRow(
                         tile: permission.tile,
                         name: permission.displayName,
-                        detail: permission.detail,
+                        detail: grantWaitsForIdle(permission)
+                            ? "Grant it after this recording: macOS restarts Parley to apply Screen Recording."
+                            : permission.detail,
                         status: permissionManager.status(of: permission),
                         pane: permission.pane,
                         onGrant: { Task { await grantPermission(permission, using: permissionManager, origin: .repairWindow) } }
@@ -175,10 +178,18 @@ struct PermissionRepairView: View {
         }
     }
 
+    /// A Grant the policy refuses now (Screen Recording while Parley records: its Quit & Reopen would stop the call).
+    private func grantWaitsForIdle(_ permission: CapturePermission) -> Bool {
+        let activity = PermissionActivity.of(isIdle: appState.isIdle,
+                                             startInFlight: TranscriberApp.busyCoordinator?.isStartInFlight ?? false)
+        return !permissionManager.status(of: permission).isGranted
+            && !permissionManager.mayRequest(permission.kind, origin: .repairWindow, activity: activity)
+    }
+
     private var explanation: String {
         let shown = unresolved.isEmpty ? permissions : unresolved
         let off = CaptureReadiness.offPhrase(for: shown)
-        if isRecording, !leftOutThisRecording.isDisjoint(with: unresolved.isEmpty ? permissions : unresolved) {
+        if isRecording, !leftOutThisRecording().isDisjoint(with: unresolved.isEmpty ? permissions : unresolved) {
             // Never opened at the start (opening it would have prompted): it cannot join this call now.
             return "\(off), so this recording started without that side and goes on without it. Grant it now and your next recording captures everything."
         }

@@ -135,6 +135,23 @@ struct CaptureStreamNotOpenedRecordTests {
         #expect(p.remoteStatus == TrackAccounting.Status.compromised.rawValue)
     }
 
+    /// A side left out with no stop in the record (the helper died before its counters reached it): still said.
+    @Test func aSideLeftOutWithNoCountersIsStillNotCaptured() {
+        let side = CaptureStreamPlan.Withheld(track: .system, permission: .systemAudioRecording, status: .denied)
+        var d = CaptureDiagnostics()
+        d.record(CaptureEvent(timestamp: Date(timeIntervalSince1970: 0), origin: .helper, kind: .streamNotOpened,
+                              severity: .anomaly, detail: side.eventDetail))
+        let p = d.makeProvenance(engine: "e", systemFormat: nil, micFormat: nil, micDevice: nil)
+        #expect(p.remoteStatus == TrackAccounting.Status.neverDelivered.rawValue)
+        #expect(p.localStatus == nil, "the side that was opened has no counters: nothing is made up for it")
+    }
+
+    @Test func screenRecordingSaysOnlyThatItIsNotGranted() {
+        // CGPreflightScreenCaptureAccess cannot tell denied from never asked.
+        let side = CaptureStreamPlan.Withheld(track: .system, permission: .screenRecording, status: .notDetermined)
+        #expect(side.reason == "Screen Recording is not granted")
+    }
+
     @Test func provenanceWithItRoundTrips() throws {
         let side = CaptureStreamPlan.Withheld(track: .mic, permission: .microphone, status: .denied)
         let p = provenance(withheld: side)
@@ -177,19 +194,125 @@ struct CaptureStreamNotOpenedRecordTests {
         await h.coordinator.stopRecording()
     }
 
-    /// A restart within the recording keeps its start's plan: a Grant during the call opens nothing mid-call.
-    @Test func aRestartKeepsTheStartsPlan() async throws {
+    /// A helper crash's restart keeps its start's plan: a Grant during the call opens nothing mid-call.
+    @Test func aCrashRestartKeepsTheStartsPlan() async throws {
         let h = try Harness()
         defer { roundFTearDown(h) }
         var micGranted = false
         h.coordinator.decideCaptureStreams = { source in
             CaptureStreamPlan.decide(source: source) { $0 == .microphone && !micGranted ? .notDetermined : .authorized }
         }
-        await h.coordinator.startRecording(sessionName: "Test", microphoneDeviceId: nil)
+        await h.coordinator.startRecording(sessionName: "Test", microphoneDeviceId: "mic-1")
         let atStart = try #require(h.coordinator.recordingStreamPlan)
         #expect(!atStart.openMicrophone)
         micGranted = true
-        #expect(await h.coordinator.restartStreams(.coreAudioTap) == atStart)
+        let starts = h.client.startCalls.count
+        h.client.onServiceCrash?()
+        await Harness.until { h.client.startCalls.count > starts && !h.coordinator.recoveryInFlight }
+        #expect(h.client.startCalls.count == starts + 1)
+        #expect(h.client.startCalls.last?.options.streams == atStart)
+        #expect(h.recordingMic.current == nil, "the restart does not mark a mic it leaves out")
         await h.coordinator.stopRecording()
+    }
+
+    /// A mic left out is not the recording's: level meters may open it, and it is not remembered as the user's pick.
+    @Test func aMicLeftOutIsNotMarkedOrRemembered() async throws {
+        let h = try Harness()
+        defer { roundFTearDown(h) }
+        h.coordinator.decideCaptureStreams = { source in
+            CaptureStreamPlan.decide(source: source) { $0 == .microphone ? .denied : .authorized }
+        }
+        var markedAtStart: String?? = .some("unset")
+        let recordingMic = h.recordingMic
+        h.client.onStart = { markedAtStart = recordingMic.current }
+        await h.coordinator.startRecording(sessionName: "Test", microphoneDeviceId: "mic-1")
+        #expect(markedAtStart == nil)
+        #expect(h.recordingMic.current == nil)
+        #expect((h.config.config.recentMicrophoneDeviceIds ?? []).contains("mic-1") == false)
+        await h.coordinator.stopRecording()
+    }
+
+    /// The plan is the recording's only: the repair window reads it live, so it must end with the recording.
+    @Test func thePlanEndsWithTheRecording() async throws {
+        let h = try Harness()
+        defer { roundFTearDown(h) }
+        h.coordinator.decideCaptureStreams = { source in
+            CaptureStreamPlan.decide(source: source) { $0 == .microphone ? .authorized : .notDetermined }
+        }
+        await h.coordinator.startRecording(sessionName: "Test", microphoneDeviceId: nil)
+        #expect(h.coordinator.recordingStreamPlan != nil)
+        await h.coordinator.stopRecording()
+        #expect(h.coordinator.recordingStreamPlan == nil)
+    }
+}
+
+/// The helper's per-track rules for a session, from its plan (`CaptureStreamSession`).
+struct CaptureStreamSessionTests {
+    private let micLeftOut = CaptureStreamPlan.decide(source: .coreAudioTap) { $0 == .microphone ? .denied : .authorized }
+    private let systemLeftOut = CaptureStreamPlan.decide(source: .coreAudioTap) { $0 == .microphone ? .authorized : .notDetermined }
+
+    @Test func everythingOpenAppliesEverything() {
+        let s = CaptureStreamSession(plan: .openAll)
+        #expect(s.startDecision == .proceed)
+        for track in [CaptureTrack.mic, .system] {
+            #expect(s.opens(track) && s.handlesLiveness(of: track) && s.checksWriteProgress(of: track) && s.mayHeal(track))
+        }
+        #expect(s.micSwitch == .allowed)
+        #expect(s.startsTapGuard(source: .coreAudioTap))
+        #expect(!s.startsTapGuard(source: .screenCaptureKit))
+        #expect(s.startAlarms.isEmpty)
+    }
+
+    @Test func aMicLeftOutIsNeverOpenedHealedOrSwitched() {
+        let s = CaptureStreamSession(plan: micLeftOut)
+        #expect(!s.opens(.mic) && !s.handlesLiveness(of: .mic) && !s.checksWriteProgress(of: .mic) && !s.mayHeal(.mic))
+        #expect(s.opens(.system) && s.handlesLiveness(of: .system))
+        #expect(s.micSwitch == .refused(CaptureReplies.microphoneNotGranted))
+        #expect(s.startAlarms.map(\.0) == [.micNotDelivering])
+    }
+
+    /// A wake re-arms both monitors; the side left out still gives no verdict, no heal and no tap guard.
+    @Test func aSystemSideLeftOutIsNeverHealedNorGuarded() {
+        let s = CaptureStreamSession(plan: systemLeftOut)
+        #expect(!s.opens(.system) && !s.handlesLiveness(of: .system) && !s.mayHeal(.system) && !s.checksWriteProgress(of: .system))
+        #expect(!s.startsTapGuard(source: .coreAudioTap))
+        #expect(s.micSwitch == .allowed)
+        #expect(s.startAlarms.map(\.0) == [.remotePermissionDenied])
+    }
+
+    @Test func nothingToOpenIsRefused() {
+        let none = CaptureStreamPlan.decide(source: .coreAudioTap) { _ in .notDetermined }
+        #expect(CaptureStreamSession(plan: none).startDecision == .refuse(CaptureStreamPlan.nothingGrantedReply))
+    }
+}
+
+/// A start the app did not configure: the helper decides from its own status, never "open both".
+struct CaptureStreamHelperDefaultTests {
+    @Test func aMicNotGrantedIsNotOpened() {
+        let plan = CaptureStreamPlan.helperDefault(source: .coreAudioTap, microphone: .notDetermined,
+                                                   systemAudioRecording: .authorized, screenRecording: false)
+        #expect(!plan.openMicrophone && plan.openSystemAudio)
+    }
+
+    @Test func anUnreadableTapPreflightCountsAsGranted() {
+        let plan = CaptureStreamPlan.helperDefault(source: .coreAudioTap, microphone: .authorized,
+                                                   systemAudioRecording: nil, screenRecording: false)
+        #expect(plan == .openAll)
+    }
+
+    @Test func screenCaptureKitFollowsItsPreflight() {
+        let off = CaptureStreamPlan.helperDefault(source: .screenCaptureKit, microphone: .authorized,
+                                                  systemAudioRecording: .notDetermined, screenRecording: false)
+        #expect(off.openMicrophone && !off.openSystemAudio)
+        let on = CaptureStreamPlan.helperDefault(source: .screenCaptureKit, microphone: .authorized,
+                                                 systemAudioRecording: .notDetermined, screenRecording: true)
+        #expect(on == .openAll)
+    }
+
+    /// The app may go on without the helper's acknowledgement only for a plan that leaves nothing out.
+    @Test func onlyAPlanThatOpensBothMayStartUnacknowledged() {
+        #expect(CaptureStreamPlan.openAll.mayStartUnacknowledged)
+        let micOut = CaptureStreamPlan.decide(source: .coreAudioTap) { $0 == .microphone ? .denied : .authorized }
+        #expect(!micOut.mayStartUnacknowledged)
     }
 }

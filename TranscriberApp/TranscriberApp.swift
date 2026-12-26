@@ -309,6 +309,12 @@ struct TranscriberApp: App {
         // Not before onboarding: on a fresh install the Documents folder's prompt would come before Setup shows
         // which folder it is for (Setup checks the folder itself, its Continue asks for access, and
         // `SetupWindowController` runs this check once Setup is done).
+        // A Local Network check a busy Save owed (`LocalNetworkProbe`): at launch, while idle, after onboarding.
+        let probeSummary = ConfigManager.shared.config.summary
+        LocalNetworkProbe.atLaunch(
+            current: probeSummary?.enabled == true ? probeSummary?.endpoint : nil,
+            activity: PermissionActivity.of(isIdle: state.isIdle, startInFlight: false),
+            onboarded: LaunchGate.isOnboarded)
         if PermissionPromptPolicy.mayTouchRecordingsFolderAtLaunch(onboarded: LaunchGate.isOnboarded) {
             Task { @MainActor in
                 await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: true)

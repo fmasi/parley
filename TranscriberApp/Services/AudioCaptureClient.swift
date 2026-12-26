@@ -370,7 +370,15 @@ final class AudioCaptureClient {
         // Armed BEFORE the XPC start (C1): a crash during configure/start is this capture's crash.
         interruptionPolicy.captureStarted()
         let conn = try getConnection()
-        await configureCapture(options, on: conn)
+        // A plan that leaves a side out must reach the helper (no surprise prompts): tried twice, then the start is
+        // refused rather than left to the helper's own reading. A plan that opens both may go unacknowledged: the
+        // helper then decides from its own read-only status (`CaptureStreamPlan.helperDefault`).
+        var acknowledged = await configureCapture(options, on: conn)
+        if !acknowledged, !options.streams.mayStartUnacknowledged { acknowledged = await configureCapture(options, on: conn) }
+        if !acknowledged, !options.streams.mayStartUnacknowledged {
+            Logger.audio.error("configureCapture not acknowledged twice with a side left out — start refused")
+            throw CaptureError.startFailed(CaptureStreamPlan.notAcknowledgedReply)
+        }
         do {
             try await startCapture(on: conn, outputDirectory: outputDirectory, baseName: baseName,
                                    microphoneDeviceId: microphoneDeviceId, systemAudioSource: systemAudioSource)
@@ -401,13 +409,15 @@ final class AudioCaptureClient {
     }
 
     /// Best effort, 3 s: a helper that does not answer records with its defaults, which are today's behaviour.
-    private func configureCapture(_ options: CaptureOptions, on conn: NSXPCConnection) async {
+    @discardableResult
+    private func configureCapture(_ options: CaptureOptions, on conn: NSXPCConnection) async -> Bool {
         let reply: Result<Bool, Error> = await boundedReply("configureCapture", seconds: 3) { done in
             let proxy = conn.remoteObjectProxyWithErrorHandler { _ in done(.success(false)) } as! AudioCaptureProtocol
             proxy.configureCapture(optionsJSON: options.encoded()) { done(.success($0)) }
         }
         let acknowledged = (try? reply.get()) ?? false
         if !acknowledged { Logger.audio.warning("configureCapture not acknowledged — the helper records with default capture options") }
+        return acknowledged
     }
 
     /// Bounded at 20 s (§8.8): the coordinator salvages from disk when the helper never answers.
