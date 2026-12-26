@@ -49,6 +49,18 @@ The CSV of samples and a JSON summary per run go to `$RUNNER_TEMP/memory-fit` (n
 - The sources need the macOS 26 SDK (#297). The workflow selects the newest `Xcode_26*.app` on the
   `macos-15` image and fails naming what is there if none is.
 
+## A reference run (local, not the runner)
+
+On an M5 Pro (macOS 27.3, release build of this branch, 2026-12-26), `ES2004a` end to end:
+
+| `diarization_compute_units` | Peak footprint | Max RSS | Wall | Peak by stage (asr → diarize+vad) |
+|---|---:|---:|---:|---|
+| `all` (default, GPU) | 786 MiB | 517 MiB | 41 s | 197 → 786 MiB |
+| `neural_engine` | 246 MiB | 366 MiB | 23 s | 172 → 246 MiB |
+
+The diarizer on the GPU is what sets the peak (about 0.6 GB on top of the ASR); on the Neural Engine its
+weights and buffers live outside Parley's footprint. Compare runner numbers only with runner numbers.
+
 ## Running it locally
 
 ```bash

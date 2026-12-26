@@ -127,6 +127,7 @@ class LogFollower:
                     self.events.append((time.monotonic(), stage))
 
     def stage_at(self, moment: float) -> str:
+        """Asked once the run is over, so a sample before the first marker is `startup` when any marker came."""
         with self.lock:
             current = "startup" if self.events else "unknown"
             for at, stage in self.events:
@@ -178,7 +179,7 @@ def main() -> int:
         reading = footprint(pid) if pid else None
         now = time.monotonic()
         if reading:
-            samples.append({"elapsed_s": round(now - started, 2), "stage": follower.stage_at(now),
+            samples.append({"at": now, "elapsed_s": round(now - started, 2),
                             "footprint_mib": round(reading[0] / MIB, 1), "peak_mib": round(reading[1] / MIB, 1)})
         deadline = now + args.interval
         while timed.poll() is None and time.monotonic() < deadline:
@@ -186,7 +187,10 @@ def main() -> int:
     status = timed.wait()
     wall = time.monotonic() - started
     reader.join(timeout=5)
+    time.sleep(2)   # `log stream` delivers a moment late: let the last markers arrive before it stops
     follower.stop()
+    for sample in samples:
+        sample["stage"] = follower.stage_at(float(sample.pop("at")))
     stderr_text = "".join(stderr_chunks)
     # The command's own stderr (everything before /usr/bin/time's report) goes on to ours.
     report = list(re.finditer(r"^\s*[\d.]+ real\b", stderr_text, re.MULTILINE))
