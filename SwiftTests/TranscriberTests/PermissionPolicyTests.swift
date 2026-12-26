@@ -107,29 +107,6 @@ struct PermissionPromptPolicyTests {
     }
 }
 
-struct CaptureStartGateTests {
-
-    @Test("a required permission never asked for holds the start: the capture would prompt")
-    func unaskedHoldsTheStart() {
-        let gate = CaptureReadiness.startGate(source: .coreAudioTap) { $0 == .microphone ? .authorized : .notDetermined }
-        #expect(gate == .grantFirst([.systemAudioRecording]))
-        let both = CaptureReadiness.startGate(source: .screenCaptureKit) { _ in .notDetermined }
-        #expect(both == .grantFirst([.microphone, .screenRecording]))
-    }
-
-    @Test("a denied permission raises no prompt: the start goes ahead and the repair window says what is off")
-    func deniedDoesNotHold() {
-        #expect(CaptureReadiness.startGate(source: .coreAudioTap) { _ in .denied } == .proceed)
-        #expect(CaptureReadiness.startGate(source: .coreAudioTap) { _ in .authorized } == .proceed)
-    }
-
-    @Test("Screen Recording never asked for does not hold a tap start")
-    func screenRecordingIsNotTheTapsBusiness() {
-        let gate = CaptureReadiness.startGate(source: .coreAudioTap) { $0 == .screenRecording ? .notDetermined : .authorized }
-        #expect(gate == .proceed)
-    }
-}
-
 struct LocalNetworkEndpointTests {
 
     @Test(arguments: [

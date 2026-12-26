@@ -24,8 +24,6 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
         case captureEvidence = "capture evidence"
         /// The user tapped the sticky menu-bar banner.
         case userRequest = "user request"
-        /// A recording about to start found a permission its capture would prompt for (`CaptureReadiness.startGate`).
-        case beforeStart = "before start"
     }
 
     private var panel: NSPanel? {
@@ -37,8 +35,6 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
     private var listed: [CapturePermission] = []
     /// "Later" snoozes re-opening on repeated helper reports (the sticky banner keeps saying so).
     private var lastDismissedAt: Date?
-    /// A recording held back by `holdStartIfItWouldPrompt`, started once the window resolves; dropped on "Later".
-    private var pendingStart: (@MainActor () async -> Void)?
     /// Collapses overlapping verify() calls (record start + a helper report can land together).
     /// One check at a time. A trigger arriving while one runs queues ONE re-run — a helper report
     /// outranks the rest, and a tap on the menu row or a Settings change is never silently ignored — and
@@ -75,22 +71,6 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
         guard permissionManager != nil else { return false }
         await check.run(trigger)
         return coversRemoteAlarm(trigger: trigger)
-    }
-
-    /// Before a recording starts: when its capture would raise a system prompt (a required permission never asked
-    /// for), the recording is held, the repair window lists it with its Grant button, and `start` runs once it is
-    /// granted. Returns whether the start was held. A denied permission holds nothing: no prompt can appear, and
-    /// the check after the start opens the window as before (#220).
-    func holdStartIfItWouldPrompt(start: @escaping @MainActor () async -> Void) async -> Bool {
-        guard let permissionManager else { return false }
-        let source = configManager.config.systemAudioSource
-        await permissionManager.refresh(CaptureReadiness.required(for: source))
-        guard case .grantFirst(let unasked) = CaptureReadiness.startGate(source: source, status: { permissionManager.status(of: $0) })
-        else { return false }
-        Logger.permissions.notice("Recording held before its start: \(unasked.map(\.rawValue), privacy: .public) never asked — the repair window asks first")
-        pendingStart = start
-        show(missing: unasked, source: source, trigger: .beforeStart)
-        return true
     }
 
     private func coversRemoteAlarm(trigger: Trigger) -> Bool {
@@ -165,21 +145,15 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
             appState: appState,
             permissions: merged,
             assumeRecording: trigger == .recordStart || trigger == .captureEvidence,
-            holdsStart: trigger == .beforeStart || pendingStart != nil,
+            // The sides this recording's start left out (no surprise prompts): a Grant now is for the next recording.
+            leftOutThisRecording: Set((TranscriberApp.busyCoordinator?.recordingStreamPlan?.withheld ?? []).compactMap(\.capturePermission)),
             onResolved: { [weak self] in
                 guard let self else { return }
-                let start = self.pendingStart
-                self.pendingStart = nil
                 self.closePanel()
-                if let start {
-                    Task { @MainActor in await start() }
-                } else {
-                    Task { await self.nudgeHelperIfRecording() }
-                }
+                Task { await self.nudgeHelperIfRecording() }
             },
             onDismiss: { [weak self] in
                 self?.lastDismissedAt = Date()
-                self?.pendingStart = nil
                 self?.closePanel()
             }
         )
@@ -209,7 +183,6 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSPanel, closing === panel else { return }
         lastDismissedAt = Date()
-        pendingStart = nil
         teardown(closing)
     }
 

@@ -100,8 +100,9 @@ struct PermissionRepairView: View {
     /// Opened because of a recording (starting or running): word it that way even in the moment
     /// before the phase flips to `.recording`.
     let assumeRecording: Bool
-    /// Opened before a recording's start, which waits for the grant (`CaptureReadiness.startGate`).
-    var holdsStart = false
+    /// The permissions whose side this recording's start left out (`CaptureStreamPlan`): that side stays out of this
+    /// recording, a Grant is for the next one. Read only while recording.
+    var leftOutThisRecording: Set<CapturePermission> = []
     let onResolved: () -> Void
     let onDismiss: () -> Void
 
@@ -145,9 +146,7 @@ struct PermissionRepairView: View {
             .padding(12)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            Text(holdsStart
-                 ? "The recording starts by itself once the permission is granted."
-                 : "This window closes by itself once the permission is granted.")
+            Text("This window closes by itself once the permission is granted.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -179,8 +178,9 @@ struct PermissionRepairView: View {
     private var explanation: String {
         let shown = unresolved.isEmpty ? permissions : unresolved
         let off = CaptureReadiness.offPhrase(for: shown)
-        if holdsStart {
-            return "\(off). Parley has not asked for it yet, so the recording waits for it: grant it here and the recording starts."
+        if isRecording, !leftOutThisRecording.isDisjoint(with: unresolved.isEmpty ? permissions : unresolved) {
+            // Never opened at the start (opening it would have prompted): it cannot join this call now.
+            return "\(off), so this recording started without that side and goes on without it. Grant it now and your next recording captures everything."
         }
         if isRecording {
             return unresolved.contains(.systemAudioRecording) || unresolved.contains(.screenRecording)

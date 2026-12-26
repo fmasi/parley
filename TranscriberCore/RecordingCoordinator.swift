@@ -242,6 +242,13 @@ public final class RecordingCoordinator {
     /// pauses here (#152 review). The phase turns `.recording` only once the helper has answered, and the system-audio
     /// tap excludes no process: a meeting still playing then would be in the new recording's head.
     public var onCaptureWillStart: (() -> Void)?
+    /// No surprise prompts: which streams a start opens, from the permissions at that moment (read, never requested;
+    /// `CaptureStreamPlan.decide`). A recording never waits for a permission: a side not granted is left out and
+    /// alarms. The app wires it to its `PermissionManager`; the default opens both (tests, nothing to ask).
+    public var decideCaptureStreams: @MainActor (SystemAudioSource) async -> CaptureStreamPlan = { _ in .openAll }
+    /// The plan the recording in progress started with. A restart within it keeps it: a Grant during the recording
+    /// does not open a stream mid-call, the next recording has it. A relaunch decides again.
+    public private(set) var recordingStreamPlan: CaptureStreamPlan?
     /// Run on the same transition, before `onRecordingStarted`: lets go of every rename dialog's kept
     /// speaker analysis (#341 review), so a dialog left open from an earlier call (about 0.36 GB an
     /// hour of its audio) never sits under this recording's chunk processing. Its next Re-detect just
@@ -639,7 +646,9 @@ public final class RecordingCoordinator {
             helperStartIssued = true
             let baseName = naming.baseName, sessionId = naming.chunkBaseName
             // The EARLIER hand-picked mics go with the start (#315); the helper adds the mic it starts on itself.
-            let source = config.systemAudioSource, options = CaptureOptions(config: config)
+            let source = config.systemAudioSource
+            let streams = await decideStreams(source, for: "start")
+            let options = CaptureOptions(config: config, streams: streams)
             // Bounded by what is left of the start's deadline; a start that answers later changes nothing.
             try await bounded("start", seconds: Self.seconds(until: startBy)) {
                 try await self.startHelper(outputDirectory: outputDir, baseName: baseName, microphoneDeviceId: microphoneDeviceId,
@@ -1896,7 +1905,8 @@ public final class RecordingCoordinator {
                 baseName: baseName,
                 microphoneDeviceId: sentinel.micDeviceUID,
                 systemAudioSource: configManager.config.systemAudioSource,
-                options: CaptureOptions(config: configManager.config),
+                options: CaptureOptions(config: configManager.config,
+                                        streams: await restartStreams(configManager.config.systemAudioSource)),
                 sessionId: stripSegmentSuffix(sentinel.systemAudioPath)
             )
             captureStarted = true
@@ -2822,7 +2832,7 @@ public final class RecordingCoordinator {
                 baseName: plan.baseName,
                 microphoneDeviceId: sentinel.micDeviceUID,
                 systemAudioSource: config.systemAudioSource,
-                options: CaptureOptions(config: config),
+                options: CaptureOptions(config: config, streams: await decideStreams(config.systemAudioSource, for: "resume")),
                 sessionId: sessionId
             )
             captureStarted = true
@@ -3922,7 +3932,8 @@ public final class RecordingCoordinator {
              CaptureQualityNotice.echoNotRemovedChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.recognitionFailedChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.otherProblemChunkCount(inTranscriptAt: jsonPath),
-             CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: jsonPath))
+             CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: jsonPath),
+             CaptureQualityNotice.notOpened(inTranscriptAt: jsonPath))
         }
         let sides = read?.3 ?? nil
         let echoLines = read?.4 ?? 0
@@ -3956,7 +3967,7 @@ public final class RecordingCoordinator {
                 removedRecordings: removedRecordings, remoteUncertainSeconds: sides?.remoteUncertainSeconds,
                 remoteUncertainIsLowerBound: sides?.remoteUncertainIsLowerBound ?? false, echoNotRemovedChunks: echoNotRemoved,
                 recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems,
-                truncatedArchives: read?.8 ?? []) + (note.map { "\n" + $0 } ?? "")
+                truncatedArchives: read?.8 ?? [], notOpened: read?.9 ?? []) + (note.map { "\n" + $0 } ?? "")
         )
         // Whether the session is still ours to finish — looked at here, after the last await, never before it (#321). The
         // phase is never set `.idle` in here: the caller does that once its recovery file is gone too, so no Start gets in
@@ -4099,4 +4110,27 @@ struct NothingToRecognise: TranscriptionEngine {
 @MainActor
 private final class RepairAnswer {
     var arrived = false
+}
+
+// MARK: - Which streams a start opens (no surprise prompts)
+
+extension RecordingCoordinator {
+
+    /// A new start's plan (a user's start, a relaunch's resume): decided now and kept for the recording.
+    func decideStreams(_ source: SystemAudioSource, for site: String) async -> CaptureStreamPlan {
+        let plan = await decideCaptureStreams(source)
+        recordingStreamPlan = plan
+        if !plan.withheld.isEmpty {
+            Logger.permissions.notice(
+                "Capture \(site, privacy: .public): not opening \(plan.withheld.map { "\($0.track.rawValue) (\($0.permission) \($0.status))" }, privacy: .public) — its permission is not granted, and opening it would prompt"
+            )
+        }
+        return plan
+    }
+
+    /// A restart within the recording keeps the plan its start had; one with none (never set) decides.
+    func restartStreams(_ source: SystemAudioSource) async -> CaptureStreamPlan {
+        if let recordingStreamPlan { return recordingStreamPlan }
+        return await decideStreams(source, for: "restart")
+    }
 }

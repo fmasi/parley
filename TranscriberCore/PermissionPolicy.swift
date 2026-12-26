@@ -174,28 +174,6 @@ public enum PermissionPromptPolicy {
     public static func mayTouchRecordingsFolderAtLaunch(onboarded: Bool) -> Bool { onboarded }
 }
 
-extension CaptureReadiness {
-
-    public enum StartGate: Equatable, Sendable {
-        case proceed
-        /// Capture would raise these permissions' system prompts at the start: the repair window asks first,
-        /// and the recording starts once they are granted.
-        case grantFirst([CapturePermission])
-    }
-
-    /// Whether a recording may start now without a system prompt appearing at its start. A permission never asked
-    /// for is prompted by the capture itself (the mic's `AVCaptureDeviceInput`, the tap's TCC check, ScreenCaptureKit's
-    /// content query), so it is asked first, on a click. A denied one raises no prompt: the recording starts and the
-    /// repair window says what is off, as before (#220).
-    public static func startGate(
-        source: SystemAudioSource,
-        status: (CapturePermission) -> PermissionStatus
-    ) -> StartGate {
-        let unasked = required(for: source).filter { status($0) == .notDetermined }
-        return unasked.isEmpty ? .proceed : .grantFirst(unasked)
-    }
-}
-
 /// A summary endpoint and macOS 15+'s Local Network privacy: macOS asks before Parley's first connection to an
 /// address on the local network (loopback never asks). Whether a NAME is on the local network is known only once it
 /// resolves (`nas.lan`, `*.home.arpa`, a public name with a private address), so every endpoint that is not loopback

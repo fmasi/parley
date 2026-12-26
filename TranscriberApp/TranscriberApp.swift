@@ -211,6 +211,14 @@ struct TranscriberApp: App {
         }
         // Before the helper is asked to capture: the Meetings window's playback stops and the library index pauses (#152).
         coordinator.onCaptureWillStart = { LibraryWindowController.shared.captureWillStart() }
+        // No surprise prompts: a start opens only the streams whose permission is granted, read fresh (the helper's
+        // own preflight for System Audio Recording), never requested; the side left out alarms and the repair window
+        // lists it after the start (`CaptureStreamPlan`). A recording never waits for a permission.
+        let streamPermissions = gateForLaunch.permissionManager
+        coordinator.decideCaptureStreams = { @MainActor source in
+            await streamPermissions.refresh(CaptureReadiness.required(for: source))
+            return CaptureStreamPlan.decide(source: source) { streamPermissions.status(of: $0) }
+        }
         systemEvents = SystemEventObserver(coordinator: coordinator, libraryMayHaveChanged: { volumeMounted in
             LibraryIndexService.built?.folderMayHaveChanged(volumeMounted: volumeMounted)
         })
