@@ -19,8 +19,18 @@ struct ParleyScriptResultTests {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures/parley-script-results.golden.txt")
     }
 
+    /// Review of f3034fb9: a command still running at its bound answers the status word of that moment, per activity.
+    static var deadlineAnswers: [String] {
+        ParleyActivity.allCases.map { activity in
+            let answer = ParleyScriptDecisions.atDeadline(activity: activity, recordingSince: now.addingTimeInterval(-61),
+                                                          now: now, shots: 2, marks: 1)
+            return "at the bound, \(activity): \(answer.text)"
+        }
+    }
+
     @Test func theGrammarMatchesTheGoldenFile() throws {
         let actual = Self.everyResult.map(\.text).joined(separator: "\n") + "\n"
+            + Self.deadlineAnswers.joined(separator: "\n") + "\n"
         if ProcessInfo.processInfo.environment["UPDATE_GOLDEN"] == "1" { try Data(actual.utf8).write(to: Self.goldenURL) }
         #expect(actual == (try String(contentsOf: Self.goldenURL, encoding: .utf8)))
     }
@@ -34,6 +44,17 @@ struct ParleyScriptResultTests {
         #expect(!ParleyScriptResult.isWellFormed("refused because"))
         #expect(!ParleyScriptResult.isWellFormed("recording 1 2"))
         #expect(!ParleyScriptResult.isWellFormed("started /Users/x"))
+    }
+
+    @Test func theBoundAnswersTheStatusNeverARefusal() {
+        for activity in ParleyActivity.allCases {
+            let answer = ParleyScriptDecisions.atDeadline(activity: activity, recordingSince: Self.now, now: Self.now,
+                                                          shots: 0, marks: 0)
+            #expect(answer == ParleyScriptDecisions.status(activity: activity, recordingSince: Self.now, now: Self.now,
+                                                           shots: 0, marks: 0))
+            #expect(!answer.text.hasPrefix("refused"))
+            #expect(ParleyScriptResult.isWellFormed(answer.text))
+        }
     }
 
     @Test func everyScreenshotReasonIsAScriptReason() {
@@ -61,18 +82,31 @@ struct ParleyScriptDecisionTests {
             .stopping: .answer(.refused(.stopping)), .transcribing: .answer(.refused(.transcribing)),
         ]
         for activity in ParleyActivity.allCases {
-            #expect(ParleyScriptDecisions.start(activity: activity, naming: .quick, mandatoryPermissionsMissing: false,
+            #expect(ParleyScriptDecisions.start(activity: activity, naming: .quick, mandatoryPermissionsMissing: false, launchReady: true, recoveringAtLaunch: false,
                                                 lastStartOrStopAt: nil, now: Self.now) == expected[activity], "\(activity)")
         }
-        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .ask, mandatoryPermissionsMissing: false,
+        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .ask, mandatoryPermissionsMissing: false, launchReady: true, recoveringAtLaunch: false,
                                             lastStartOrStopAt: nil, now: Self.now) == .openNaming)
-        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .quick, mandatoryPermissionsMissing: true,
+        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .quick, mandatoryPermissionsMissing: true, launchReady: true, recoveringAtLaunch: false,
                                             lastStartOrStopAt: nil, now: Self.now) == .answer(.refused(.permissionMissing)))
+    }
+
+    /// Review of f3034fb9: an Apple Event start never runs ahead of the launch gate (permissions and the model) or launch
+    /// recovery, whatever the naming asked for.
+    @Test func startWaitsForTheLaunchGateAndLaunchRecovery() {
+        for naming in [ParleyScriptDecisions.Naming.quick, .ask] {
+            #expect(ParleyScriptDecisions.start(activity: .idle, naming: naming, mandatoryPermissionsMissing: false,
+                                                launchReady: false, recoveringAtLaunch: false, lastStartOrStopAt: nil,
+                                                now: Self.now) == .answer(.refused(.permissionMissing)))
+            #expect(ParleyScriptDecisions.start(activity: .idle, naming: naming, mandatoryPermissionsMissing: false,
+                                                launchReady: true, recoveringAtLaunch: true, lastStartOrStopAt: nil,
+                                                now: Self.now) == .answer(.refused(.notIdle)))
+        }
     }
 
     @Test func startAndStopRefuseWithinThreeSecondsOfEither() {
         let recent = Self.now.addingTimeInterval(-2.9)
-        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .quick, mandatoryPermissionsMissing: false,
+        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .quick, mandatoryPermissionsMissing: false, launchReady: true, recoveringAtLaunch: false,
                                             lastStartOrStopAt: recent, now: Self.now) == .answer(.refused(.tooSoon)))
         #expect(ParleyScriptDecisions.stop(activity: .recording, lastStartOrStopAt: recent, now: Self.now)
                 == .answer(.refused(.tooSoon)))
@@ -196,45 +230,43 @@ struct ParleySdefTests {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
 
-    @Test func cocoaScriptingResolvesEveryCommandOfTheShippedDictionary() throws {
-        let bundleURL = FileManager.default.temporaryDirectory.appendingPathComponent("sdef-\(UUID().uuidString).bundle")
-        let resources = bundleURL.appendingPathComponent("Contents/Resources")
-        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: bundleURL) }
-        try FileManager.default.copyItem(at: Self.root.appendingPathComponent("packaging/Parley.sdef"),
-                                         to: resources.appendingPathComponent("Parley.sdef"))
-        let plist: [String: Any] = ["CFBundleIdentifier": "eu.fmasi.parley.sdef-test-\(UUID().uuidString)",
-                                    "CFBundlePackageType": "BNDL", "OSAScriptingDefinition": "Parley.sdef",
-                                    "NSAppleScriptEnabled": true]
-        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-            .write(to: bundleURL.appendingPathComponent("Contents/Info.plist"))
-        let bundle = try #require(Bundle(url: bundleURL))
-        let registry = NSScriptSuiteRegistry.shared()
-        // The app's own launch reads the sdef the Info.plist names; outside an app, Foundation's sdef loader is reached
-        // by its selector (test only). Present on every macOS Parley supports; a missing one fails here by name.
-        let loader = NSSelectorFromString("_loadSuitesFromSDEFData:bundle:")
-        try #require(registry.responds(to: loader), "Foundation's sdef loader is gone")
-        let sdef = try Data(contentsOf: resources.appendingPathComponent("Parley.sdef")) as NSData
-        _ = registry.perform(loader, with: sdef, with: bundle)
-        #expect(registry.suiteNames.contains("Parley Suite"))
-
-        let suite = ParleyScriptSender.fourCharCode(ParleyScriptCommands.suiteCode)
+    /// The shipped dictionary, read as XML (no private loader: CI's macOS must run it too, gotcha 130): every command of the
+    /// contract with its code, its `<cocoa class>` declared `@objc` under that name in the app, a text result; `start
+    /// recording`'s optional `naming` parameter of the `naming` enumeration, whose enumerators are quick and ask.
+    @Test func theShippedDictionaryDeclaresEveryCommandOfTheContract() throws {
+        let document = try XMLDocument(contentsOf: Self.root.appendingPathComponent("packaging/Parley.sdef"),
+                                       options: [.nodeLoadExternalEntitiesNever])
+        let suites = try document.nodes(forXPath: "/dictionary/suite") as? [XMLElement] ?? []
+        try #require(suites.count == 1)
+        let suite = suites[0]
+        #expect(suite.attribute(forName: "code")?.stringValue == ParleyScriptCommands.suiteCode)
         let source = try String(contentsOf: Self.root.appendingPathComponent("TranscriberApp/Scripting/ParleyScriptCommands.swift"),
                                 encoding: .utf8)
-        for command in ParleyScriptCommands.commands {
-            let code = ParleyScriptSender.fourCharCode(String(command.code.dropFirst(4)))
-            let description = try #require(registry.commandDescription(withAppleEventClass: suite, andAppleEventCode: code),
-                                           "\(command.name)")
-            #expect(description.commandName == command.name)
-            #expect(source.contains("@objc(\(description.commandClassName))"), "\(description.commandClassName) is declared")
-            #expect(description.returnType == "text", "\(command.name) answers text")
+        let commands = suite.elements(forName: "command")
+        #expect(commands.map { $0.attribute(forName: "code")?.stringValue } == ParleyScriptCommands.commands.map(\.code))
+        for (element, command) in zip(commands, ParleyScriptCommands.commands) {
+            #expect(element.attribute(forName: "name")?.stringValue == command.name)
+            let cocoa = element.elements(forName: "cocoa").first?.attribute(forName: "class")?.stringValue
+            #expect(cocoa == command.className, "\(command.name)")
+            #expect(source.contains("@objc(\(command.className))\nfinal class \(command.className): ParleyScriptCommand"),
+                    "\(command.className) is declared under its Objective-C name")
+            #expect(element.elements(forName: "result").first?.attribute(forName: "type")?.stringValue == "text")
         }
-        let start = try #require(registry.commandDescription(withAppleEventClass: suite,
-                                                              andAppleEventCode: ParleyScriptSender.fourCharCode("strt")))
-        #expect(start.argumentNames.contains("naming"))
-        #expect(start.appleEventCodeForArgument(withName: "naming") == ParleyScriptSender.fourCharCode("PRnm"))
-        #expect(start.isOptionalArgument(withName: "naming"))
-        #expect(start.typeForArgument(withName: "naming") == "naming")
+        #expect(source.contains("class ParleyScriptCommand: NSScriptCommand"))
+        let start = try #require(commands.first { $0.attribute(forName: "code")?.stringValue == "PRLYstrt" })
+        let parameter = try #require(start.elements(forName: "parameter").first)
+        #expect(parameter.attribute(forName: "name")?.stringValue == "naming")
+        #expect(parameter.attribute(forName: "code")?.stringValue == ParleyScriptCommands.namingParameterCode)
+        #expect(parameter.attribute(forName: "type")?.stringValue == "naming")
+        #expect(parameter.attribute(forName: "optional")?.stringValue == "yes")
+        #expect(parameter.elements(forName: "cocoa").first?.attribute(forName: "key")?.stringValue == "naming")
+        let enumeration = try #require(suite.elements(forName: "enumeration").first)
+        #expect(enumeration.attribute(forName: "name")?.stringValue == "naming")
+        #expect(enumeration.elements(forName: "enumerator").map {
+            [$0.attribute(forName: "name")?.stringValue ?? "", $0.attribute(forName: "code")?.stringValue ?? ""]
+        } == ParleyScriptCommands.namingEnumerators.map { [$0.name, $0.code] })
+        #expect(ParleyScriptSender.naming(code: ParleyScriptSender.fourCharCode("PRna")) == .ask)
+        #expect(ParleyScriptSender.naming(code: ParleyScriptSender.fourCharCode("PRnq")) == .quick)
     }
 
     @Test func theInfoPlistNamesTheDictionary() throws {

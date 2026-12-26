@@ -43,9 +43,14 @@ public struct ScreenshotPress: Sendable {
     public var micHolders: Set<String>?
     public var permission: ScreenshotPolicy.PermissionState
     public var now: Date
+    /// The live session as the coordinator says at the press: a press that comes before the taker's `begin` (the
+    /// recording just started) begins it itself, and is recorded, never answered "stopping".
+    public var session: ScreenshotSession?
 
     public init(trigger: ScreenshotTrigger, reading: ScreenshotClockReading, activity: ParleyActivity, pointer: CGPoint,
-                micHolders: Set<String>?, permission: ScreenshotPolicy.PermissionState, now: Date) {
+                micHolders: Set<String>?, permission: ScreenshotPolicy.PermissionState, now: Date,
+                session: ScreenshotSession? = nil) {
+        self.session = session
         self.trigger = trigger
         self.reading = reading
         self.activity = activity
@@ -149,6 +154,19 @@ public actor ScreenshotTaker {
     public private(set) var marks = 0
     private var lastPressAt: Date?
     private var lastMarkAt: Date?
+    /// The resumed session's numbers, still being read: every press and mark waits for them first (the actor is
+    /// re-entrant across that read, and a press taken meanwhile would reuse number 1).
+    private var resuming: Task<(next: Int, shots: Int, marks: Int)?, Never>?
+    /// Refusals of one reason are journaled at most once a minute (`refusalWindowSeconds`): the first, then one line
+    /// counting the rest of that minute when the next one comes after it, or at `end`.
+    private var refusalWindows: [ScreenshotRefusalReason: RefusalWindow] = [:]
+    public static let refusalWindowSeconds: TimeInterval = 60
+
+    private struct RefusalWindow {
+        var openedAt: Date
+        var suppressed = 0
+        var last: ScreenshotJournal.Refusal?
+    }
     /// Told when the system refused a capture for want of Screen Recording (the permission state then says not granted).
     private let onNotPermitted: @Sendable () -> Void
 
@@ -174,26 +192,54 @@ public actor ScreenshotTaker {
             marks = 0
             lastPressAt = nil
             lastMarkAt = nil
-            if let resumed = await disk.resume(session) {
-                nextNumber = resumed.next
-                shots = resumed.shots
-                marks = resumed.marks
-            }
+            refusalWindows = [:]
+            let disk = disk
+            resuming = Task { await disk.resume(session) }
         }
+        await settleResume()
         if let startTrigger, case .failure? = await disk.appendJournal(.start(startTrigger), session.journal) {
             Logger.files.error("Screenshots: the start line could not be journaled")
         }
     }
 
-    /// The recording ended: presses refuse until the next `begin`.
-    public func end() {
+    private func settleResume() async {
+        guard let task = resuming else { return }
+        let resumed = await task.value
+        guard resuming == task else { return }   // another press applied it meanwhile
+        resuming = nil
+        if let resumed {
+            nextNumber = resumed.next
+            shots = resumed.shots
+            marks = resumed.marks
+        }
+    }
+
+    /// The recording ended: presses refuse until the next `begin`. The refusals counted and not yet journaled are.
+    public func end() async {
+        if let session { await flushRefusals(in: session) }
         session = nil
+        resuming = nil
+    }
+
+    private func flushRefusals(in session: ScreenshotSession, only reason: ScreenshotRefusalReason? = nil) async {
+        for (key, window) in refusalWindows where reason == nil || key == reason {
+            if window.suppressed > 0, let last = window.last {
+                let line = ScreenshotJournal.Refusal(reason: key, chunk: last.chunk, chunkOffsetSeconds: last.chunkOffsetSeconds,
+                                                     trigger: last.trigger, count: window.suppressed)
+                if case .failure? = await disk.appendJournal(.refused(line), session.journal) {
+                    Logger.files.error("Screenshots: a refusal count could not be journaled")
+                }
+            }
+            refusalWindows[key] = nil
+        }
     }
 
     public var counts: (shots: Int, marks: Int) { (shots, marks) }
 
     /// One press of the shortcut, the menu row or the Apple Event.
     public func press(_ press: ScreenshotPress, settings: Settings) async -> ScreenshotPressOutcome {
+        if session == nil, press.activity == .recording, let live = press.session { await begin(live, startTrigger: nil) }
+        await settleResume()
         let activity: ParleyActivity = session == nil && press.activity == .recording ? .stopping : press.activity
         var free: Int?
         if activity == .recording, let session { free = await disk.freeBytes(session.folder) }
@@ -267,11 +313,18 @@ public actor ScreenshotTaker {
 
     private func refuse(_ reason: ScreenshotRefusalReason, _ press: ScreenshotPress) async -> ScreenshotPressOutcome {
         if reason.isRecorded, let session {
-            let entry = ScreenshotJournal.Entry.refused(.init(reason: reason, chunk: press.reading.chunk,
-                                                              chunkOffsetSeconds: press.reading.chunkOffsetSeconds,
-                                                              trigger: press.trigger))
-            if case .failure? = await disk.appendJournal(entry, session.journal) {
-                Logger.files.error("Screenshots: a refusal could not be journaled")
+            let refusal = ScreenshotJournal.Refusal(reason: reason, chunk: press.reading.chunk,
+                                                    chunkOffsetSeconds: press.reading.chunkOffsetSeconds, trigger: press.trigger)
+            if var window = refusalWindows[reason], press.now.timeIntervalSince(window.openedAt) < Self.refusalWindowSeconds {
+                window.suppressed += 1
+                window.last = refusal
+                refusalWindows[reason] = window
+            } else {
+                await flushRefusals(in: session, only: reason)
+                refusalWindows[reason] = RefusalWindow(openedAt: press.now)
+                if case .failure? = await disk.appendJournal(.refused(refusal), session.journal) {
+                    Logger.files.error("Screenshots: a refusal could not be journaled")
+                }
             }
         }
         let why = reason.rawValue, trigger = press.trigger.rawValue
@@ -280,8 +333,10 @@ public actor ScreenshotTaker {
     }
 
     /// "Mark Moment": one journal line, a time and nothing else.
-    public func mark(trigger: ScreenshotTrigger, reading: ScreenshotClockReading, activity: ParleyActivity, now: Date)
-        async -> ParleyScriptResult {
+    public func mark(trigger: ScreenshotTrigger, reading: ScreenshotClockReading, activity: ParleyActivity, now: Date,
+                     session live: ScreenshotSession? = nil) async -> ParleyScriptResult {
+        if session == nil, activity == .recording, let live { await begin(live, startTrigger: nil) }
+        await settleResume()
         let effective: ParleyActivity = session == nil && activity == .recording ? .stopping : activity
         switch ParleyScriptDecisions.mark(activity: effective, marksSoFar: marks, lastMarkAt: lastMarkAt, now: now) {
         case .answer(let result):

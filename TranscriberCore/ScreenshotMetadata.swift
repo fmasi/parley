@@ -31,12 +31,19 @@ public enum ScreenshotMetadata {
         /// The session's images on disk, by name (journal lines' or not).
         public var imagesOnDisk: [OrphanImage]
         public var journalExists: Bool
+        /// The journal is there but could not be read: it is kept (never deleted), and the record keeps what it held.
+        public var journalReadFailed: Bool
 
-        public init(journal: ScreenshotJournal.Contents = .init(), imagesOnDisk: [OrphanImage] = [], journalExists: Bool = false) {
+        public init(journal: ScreenshotJournal.Contents = .init(), imagesOnDisk: [OrphanImage] = [], journalExists: Bool = false,
+                    journalReadFailed: Bool = false) {
             self.journal = journal
             self.imagesOnDisk = imagesOnDisk
             self.journalExists = journalExists
+            self.journalReadFailed = journalReadFailed
         }
+
+        /// Whether finalize may delete the journal once the transcript is written: it was there and was read.
+        public var journalMayBeDeleted: Bool { journalExists && !journalReadFailed }
 
         public static let empty = FolderLook()
     }
@@ -82,6 +89,7 @@ public enum ScreenshotMetadata {
                 items.append(item)
             case .refused(let refusal):
                 var item: [String: Any] = ["reason": refusal.reason.rawValue, "trigger": refusal.trigger.rawValue]
+                if refusal.count > 1 { item["count"] = refusal.count }
                 place(refusal.chunk, refusal.chunkOffsetSeconds, into: &item)
                 refused.append(item)
             case .mark(let mark):
@@ -111,9 +119,11 @@ public enum ScreenshotMetadata {
         marks.sort { sortKey($0) < sortKey($1) }
 
         var folded = Folded()
-        if !items.isEmpty || !refused.isEmpty || look.journal.skipped > 0 || !look.journal.keptAside.isEmpty {
+        if !items.isEmpty || !refused.isEmpty || look.journal.skipped > 0 || !look.journal.keptAside.isEmpty
+            || look.journalReadFailed {
             var block: [String: Any] = ["version": version, "items": items, "refused": refused,
                                         "journal_lines_skipped": look.journal.skipped]
+            if look.journalReadFailed { block[journalUnreadableKey] = true }
             if !look.journal.keptAside.isEmpty { block["journal_lines_kept_aside"] = look.journal.keptAside }
             folded.screenshots = block
         }
@@ -122,10 +132,26 @@ public enum ScreenshotMetadata {
         return folded
     }
 
-    /// Puts the folded blocks into `metadata`. With no journal (a finalize run again after the first one deleted it),
-    /// the blocks the transcript on disk already holds are kept instead, so a re-run never drops a recording's screenshots.
+    /// Puts the folded blocks into `metadata`. With no journal (a finalize run again after the first one deleted it), or
+    /// one that could not be read, the blocks the transcript on disk already holds are kept as they are — every item with
+    /// its trigger, rule, app and pixels, every refused press — and only an image on disk the block does not list is added
+    /// (as found, by its file date), so a re-run never turns a recording's screenshots into orphans.
     public static func apply(_ look: FolderLook, sessionID: String, chunkStarts: [Int: Date], meetingStart: Date,
                              previousMetadata: [String: Any]?, to metadata: inout [String: Any]) {
+        if !look.journalExists || look.journalReadFailed, var block = previousMetadata?[key] as? [String: Any] {
+            var items = (block["items"] as? [Any] ?? [])
+            let listed = Set(items.compactMap { ($0 as? [String: Any])?["file"] as? String })
+            let unlisted = FolderLook(imagesOnDisk: look.imagesOnDisk.filter { !listed.contains($0.name) })
+            let orphans = fold(unlisted, sessionID: sessionID, chunkStarts: chunkStarts, meetingStart: meetingStart)
+            items += (orphans.screenshots?["items"] as? [[String: Any]] ?? []) as [Any]
+            block["items"] = items
+            if look.journalReadFailed { block[journalUnreadableKey] = true }
+            metadata[key] = block
+            for other in [marksKey, startTriggerKey] where metadata[other] == nil {
+                if let previous = previousMetadata?[other] { metadata[other] = previous }
+            }
+            return
+        }
         let folded = fold(look, sessionID: sessionID, chunkStarts: chunkStarts, meetingStart: meetingStart)
         if look.journalExists || folded.screenshots != nil || folded.marks != nil {
             if let screenshots = folded.screenshots { metadata[key] = screenshots }
@@ -136,6 +162,26 @@ public enum ScreenshotMetadata {
         if metadata[key] == nil, let previous = previousMetadata?[key] { metadata[key] = previous }
         if metadata[marksKey] == nil, let previous = previousMetadata?[marksKey] { metadata[marksKey] = previous }
     }
+
+    /// `data` (a transcript about to be written) with the screenshot blocks the transcript at `url` holds, for the ones it
+    /// lacks: finalize's write when its look at the folder did not answer, so a re-run never drops them. `data` unchanged
+    /// when there is no file there, it holds none, or either does not parse. Blocking: on the write's folder queue.
+    public static func carryingBlocks(onDiskAt url: URL, into data: Data) -> Data {
+        guard let disk = try? Data(contentsOf: url),
+              let old = (try? JSONSerialization.jsonObject(with: disk) as? [String: Any])?["metadata"] as? [String: Any],
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
+        var metadata = json["metadata"] as? [String: Any] ?? [:]
+        var changed = false
+        for name in [key, marksKey, startTriggerKey] where metadata[name] == nil {
+            if let value = old[name] { metadata[name] = value; changed = true }
+        }
+        guard changed else { return data }
+        json["metadata"] = metadata
+        return (try? TranscriptAssembler.encode(json)) ?? data
+    }
+
+    /// The journal was there and could not be read at this finalize (it is kept beside the recording, never deleted).
+    public static let journalUnreadableKey = "journal_unreadable"
 
     // MARK: - Reading
 
@@ -167,16 +213,18 @@ public enum ScreenshotMetadata {
             self.sha256 = sha256
         }
 
-        /// "Zoom" for `us.zoom.xos`; the bundle id when no meeting family has it; nil for a display.
+        /// "Zoom" for `us.zoom.xos`; "other app" when no meeting family has it; nil for a display.
         public var appDisplayName: String? {
             guard let app else { return nil }
-            return MeetingApps.classify(bundleID: app)?.displayName ?? app
+            return MeetingApps.classify(bundleID: app)?.displayName ?? MeetingScreenshot.otherApp
         }
     }
 
     public struct Refused: Equatable, Sendable {
         public let offsetSeconds: Double?
         public let reason: ScreenshotRefusalReason
+        /// The presses the entry stands for (a minute's refusals of one reason are one entry).
+        public var count: Int = 1
     }
 
     public struct Mark: Equatable, Sendable {
@@ -209,7 +257,8 @@ public enum ScreenshotMetadata {
         for raw in (block?["refused"] as? [Any]) ?? [] {
             guard let o = raw as? [String: Any], let reason = o["reason"] as? String else { continue }
             record.refused.append(Refused(offsetSeconds: doubleValue(o["offset_seconds"]),
-                                          reason: ScreenshotRefusalReason(rawValue: reason) ?? .captureFailed))
+                                          reason: ScreenshotRefusalReason(rawValue: reason) ?? .captureFailed,
+                                          count: max(1, intValue(o["count"]) ?? 1)))
         }
         for raw in (metadata?[marksKey] as? [Any]) ?? [] {
             guard let o = raw as? [String: Any], let n = intValue(o["n"]) else { continue }
@@ -257,9 +306,10 @@ extension CaptureQualityNotice {
         var parts: [String] = []
         if !record.items.isEmpty { parts.append("\(record.items.count) screenshot\(record.items.count == 1 ? "" : "s")") }
         if !record.refused.isEmpty {
-            let counts = Dictionary(grouping: record.refused, by: \.reason).mapValues(\.count)
+            let counts = Dictionary(grouping: record.refused, by: \.reason).mapValues { $0.reduce(0) { $0 + $1.count } }
             let reason = counts.max { $0.value == $1.value ? $0.key.rawValue > $1.key.rawValue : $0.value < $1.value }!.key
-            parts.append("\(record.refused.count) screenshot\(record.refused.count == 1 ? "" : "s") not taken (\(reason.recordPhrase))")
+            let total = counts.values.reduce(0, +)
+            parts.append("\(total) screenshot\(total == 1 ? "" : "s") not taken (\(reason.recordPhrase))")
         }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }

@@ -184,7 +184,7 @@ public struct MeetingRecord: Equatable, Sendable {
                         line: mark.offsetSeconds.flatMap { ScreenshotPlacement.line(at: $0, in: placementLines) })
         }
         record.screenshotRefusals = shotRecord.refused.map { refused in
-            MeetingScreenshotRefusal(offsetSeconds: refused.offsetSeconds, reason: refused.reason,
+            MeetingScreenshotRefusal(offsetSeconds: refused.offsetSeconds, reason: refused.reason, count: refused.count,
                                      line: refused.offsetSeconds.flatMap { ScreenshotPlacement.line(at: $0, in: placementLines) })
         }
         return record
@@ -253,11 +253,15 @@ public struct MeetingScreenshot: Equatable, Sendable {
         self.timeSource = timeSource
     }
 
-    /// "Zoom" for `us.zoom.xos`, the bundle id for an app no family has, "whole display" for none.
+    /// "Zoom" for `us.zoom.xos`, "other app" for an app no meeting family has, "whole display" for none. Only the
+    /// classification table's names ever leave (an agent reads it unfenced): the stored bundle id is text from the window
+    /// list, never shown as it is.
     public var appDisplayName: String {
         guard let app else { return "whole display" }
-        return MeetingApps.classify(bundleID: app)?.displayName ?? app
+        return MeetingApps.classify(bundleID: app)?.displayName ?? Self.otherApp
     }
+
+    public static let otherApp = "other app"
 }
 
 /// One marked moment (§3.7): a time, nothing else.
@@ -278,12 +282,16 @@ public struct MeetingScreenshotRefusal: Equatable, Sendable {
     public let offsetSeconds: Double?
     public let reason: ScreenshotRefusalReason
     public let line: Int?
+    public let count: Int
 
-    public init(offsetSeconds: Double?, reason: ScreenshotRefusalReason, line: Int?) {
+    public init(offsetSeconds: Double?, reason: ScreenshotRefusalReason, count: Int = 1, line: Int?) {
         self.offsetSeconds = offsetSeconds
         self.reason = reason
+        self.count = max(1, count)
         self.line = line
     }
 
-    public var text: String { "Screenshot not taken: \(reason.recordPhrase)" }
+    public var text: String {
+        count > 1 ? "\(count) screenshots not taken: \(reason.recordPhrase)" : "Screenshot not taken: \(reason.recordPhrase)"
+    }
 }

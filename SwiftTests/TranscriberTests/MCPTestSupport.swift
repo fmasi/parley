@@ -116,11 +116,14 @@ final class MemoryAccessLog: AgentAccessLogging, @unchecked Sendable {
     private let lock = NSLock()
     private var _entries: [AgentAccessEntry] = []
     var fails = false
+    /// Called at every append, before it lands (a test's ordering probe).
+    var onAppend: (() -> Void)?
     var entries: [AgentAccessEntry] { lock.withLock { _entries } }
 
     struct WriteFailed: Error {}
 
     func append(_ entry: AgentAccessEntry) throws {
+        onAppend?()
         if fails { throw WriteFailed() }
         lock.withLock { _entries.append(entry) }
     }

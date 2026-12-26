@@ -20,7 +20,9 @@ public enum ScreenshotFolder {
                             fileManager: FileManager = .default) -> Look {
         let journalURL = folder.appendingPathComponent(ScreenshotFiles.journalName(sessionID: sessionID))
         let journalExists = fileManager.fileExists(atPath: journalURL.path)
-        let journal = journalExists ? ((try? ScreenshotJournal.read(journalURL)) ?? .init(skipped: 1)) : .init()
+        let read = journalExists ? (try? ScreenshotJournal.read(journalURL)) : nil
+        let journalReadFailed = journalExists && read == nil
+        let journal = read ?? .init()
         let named = Set(journal.entries.compactMap { entry -> String? in
             if case .shot(let shot) = entry { return shot.image.file }
             return nil
@@ -37,12 +39,13 @@ public enum ScreenshotFolder {
             images.append(.init(name: name, created: created, bytes: bytes, sha256: sha))
         }
         var previous: UncheckedMetadata?
-        if !journalExists, let data = try? Data(contentsOf: transcriptURL),
+        if !journalExists || journalReadFailed, let data = try? Data(contentsOf: transcriptURL),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let metadata = json["metadata"] as? [String: Any] {
             previous = UncheckedMetadata(value: metadata)
         }
-        return Look(look: .init(journal: journal, imagesOnDisk: images, journalExists: journalExists), previous: previous)
+        return Look(look: .init(journal: journal, imagesOnDisk: images, journalExists: journalExists,
+                                journalReadFailed: journalReadFailed), previous: previous)
     }
 
     public enum WriteFailure: Error, Equatable {

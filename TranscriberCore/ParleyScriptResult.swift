@@ -112,8 +112,14 @@ public enum ParleyScriptDecisions {
         case answer(ParleyScriptResult)
     }
 
+    /// `launchReady`: the launch gate passed (permissions AND the engine's model, `LaunchGate.permissionsReady`);
+    /// `recoveringAtLaunch`: a recovery pass holds the gate (the launch's `recoverAtLaunch`, or a retry). A start before
+    /// either is refused — the menu shows no Record button then either.
     public static func start(activity: ParleyActivity, naming: Naming, mandatoryPermissionsMissing: Bool,
+                             launchReady: Bool, recoveringAtLaunch: Bool,
                              lastStartOrStopAt: Date?, now: Date) -> StartAction {
+        if !launchReady { return .answer(.refused(.permissionMissing)) }
+        if recoveringAtLaunch { return .answer(.refused(.notIdle)) }
         switch activity {
         case .recording: return .answer(.alreadyRecording)
         case .starting: return .answer(.refused(.starting))
@@ -175,6 +181,14 @@ public enum ParleyScriptDecisions {
         }
     }
 
+    /// What a command answers when it is still running at its 10 s bound: the `get status` word of that moment, the
+    /// truth about Parley, never a refusal (the command still runs to its end: a start is not cancelled, so "refused" could
+    /// be followed by a recording). No new word: the grammar is the contract.
+    public static func atDeadline(activity: ParleyActivity, recordingSince: Date?, now: Date, shots: Int, marks: Int)
+        -> ParleyScriptResult {
+        status(activity: activity, recordingSince: recordingSince, now: now, shots: shots, marks: marks)
+    }
+
     /// The result of a screenshot press: `taken N` or the refusal.
     public static func screenshot(_ outcome: ScreenshotPressOutcome) -> ParleyScriptResult {
         switch outcome {
@@ -206,13 +220,17 @@ public enum RecordingStartTrigger: String, Sendable, CaseIterable {
 /// The scripting dictionary's command codes (`packaging/Parley.sdef`): a golden the app's suite test checks.
 public enum ParleyScriptCommands {
     public static let suiteCode = "PRLY"
-    public static let commands: [(name: String, code: String)] = [
-        ("take screenshot", "PRLYshot"),
-        ("mark moment", "PRLYmark"),
-        ("start recording", "PRLYstrt"),
-        ("stop recording", "PRLYstop"),
-        ("get status", "PRLYstat"),
+    /// Each command's name, its code (suite + event) and the `@objc` class the sdef's `<cocoa class>` names.
+    public static let commands: [(name: String, code: String, className: String)] = [
+        ("take screenshot", "PRLYshot", "ParleyTakeScreenshotCommand"),
+        ("mark moment", "PRLYmark", "ParleyMarkMomentCommand"),
+        ("start recording", "PRLYstrt", "ParleyStartRecordingCommand"),
+        ("stop recording", "PRLYstop", "ParleyStopRecordingCommand"),
+        ("get status", "PRLYstat", "ParleyGetStatusCommand"),
     ]
+    /// The `naming` parameter: its code, its enumeration's code and the two enumerators'.
+    public static let namingParameterCode = "PRnm"
+    public static let namingEnumerators: [(name: String, code: String)] = [("quick", "PRnq"), ("ask", "PRna")]
 }
 
 /// Who sent an Apple Event, for its one log line (§3.7): an app's bundle id, never a person. `keySenderPIDAttr` names

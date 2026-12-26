@@ -37,6 +37,7 @@ struct ScreenshotTakerTests {
         var hangs = false
         var resume: (next: Int, shots: Int, marks: Int) = (1, 0, 0)
         var free: Int? = 100_000_000_000
+        var resumeDelay: Duration = .zero
 
         var disk: ScreenshotTaker.Disk {
             ScreenshotTaker.Disk(
@@ -56,7 +57,11 @@ struct ScreenshotTakerTests {
                         return .success(())
                     }
                 },
-                resume: { _ in self.lock.withLock { self.resume } },
+                resume: { _ in
+                    let delay = self.lock.withLock { self.resumeDelay }
+                    if delay > .zero { try? await Task.sleep(for: delay) }
+                    return self.lock.withLock { self.resume }
+                },
                 freeBytes: { _ in self.lock.withLock { self.free } })
         }
     }
@@ -84,6 +89,64 @@ struct ScreenshotTakerTests {
         #expect(shot.reading.chunkOffsetSeconds == 5)
         #expect(disk.journal.first == .start(.menu))
         #expect(await taker.counts.shots == 1)
+    }
+
+    /// Review of f3034fb9: a press that comes before the taker's `begin` (the recording just started) is taken, not
+    /// answered "stopping"; the start line still lands when `begin` comes.
+    @Test func aPressBeforeBeginIsTaken() async {
+        let disk = FakeDisk()
+        let taker = ScreenshotTaker(capturing: FakeCapture(), disk: disk.disk, parleyPID: 1)
+        var early = press(at: 1)
+        early.session = session
+        #expect(await taker.press(early, settings: settings) == .taken(1))
+        await taker.begin(session, startTrigger: .appleEvent)
+        #expect(disk.journal.contains(.start(.appleEvent)))
+        #expect(await taker.press(press(at: 3), settings: settings) == .taken(2))
+        #expect(await taker.mark(trigger: .menu, reading: .init(chunk: 0, chunkOffsetSeconds: 4, capturedAt: t0 + 4),
+                                 activity: .recording, now: t0 + 4, session: session) == .marked(1))
+        // Without a session it is still the stop's answer.
+        await taker.end()
+        #expect(await taker.press(press(at: 9), settings: settings) == .refused(.stopping))
+    }
+
+    /// Review of f3034fb9: a press taken while a resumed session's numbers are still being read waits for them: it never
+    /// reuses a number the folder already holds.
+    @Test func aPressDuringTheResumeWaitsForItsNumbers() async {
+        let disk = FakeDisk()
+        disk.resume = (next: 5, shots: 4, marks: 0)
+        disk.resumeDelay = .milliseconds(200)
+        let taker = ScreenshotTaker(capturing: FakeCapture(), disk: disk.disk, parleyPID: 1)
+        let session = session
+        let beginning = Task { await taker.begin(session, startTrigger: nil) }
+        try? await Task.sleep(for: .milliseconds(50))
+        var during = press(at: 1)
+        during.session = session
+        #expect(await taker.press(during, settings: settings) == .taken(5))
+        await beginning.value
+        #expect(await taker.counts.shots == 5)
+    }
+
+    /// Review of f3034fb9: a minute's refusals of one reason are one journal line, then one counting the rest, so a
+    /// held key cannot fill the journal; the record and the notice count every press.
+    @Test func refusalsOfOneReasonAreJournaledOnceAMinuteWithACount() async {
+        let disk = FakeDisk()
+        let taker = ScreenshotTaker(capturing: FakeCapture(), disk: disk.disk, parleyPID: 1)
+        await taker.begin(session, startTrigger: nil)
+        for second in stride(from: 2.0, through: 50, by: 2) {
+            _ = await taker.press(press(at: second, permission: .notGranted), settings: settings)
+        }
+        var refusals: [ScreenshotJournal.Refusal] {
+            disk.journal.compactMap { if case .refused(let r) = $0 { return r } else { return nil } }
+        }
+        #expect(refusals.map(\.count) == [1], "the first only, while its minute runs")
+        _ = await taker.press(press(at: 70, permission: .notGranted), settings: settings)
+        #expect(refusals.map(\.count) == [1, 24, 1])
+        #expect(refusals[1].chunkOffsetSeconds == 50, "placed at the last of them")
+        _ = await taker.press(press(at: 75, permission: .notGranted), settings: settings)
+        await taker.end()
+        #expect(refusals.map(\.count) == [1, 24, 1, 1])
+        let total = refusals.reduce(0) { $0 + $1.count }
+        #expect(total == 27)
     }
 
     @Test func aPressWithoutTheGrantIsRefusedRecordedAndNeverCaptured() async {

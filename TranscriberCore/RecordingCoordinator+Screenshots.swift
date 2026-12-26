@@ -9,6 +9,9 @@ extension RecordingCoordinator {
                           importing: isImporting, naming: isNamingRecording())
     }
 
+    /// A recovery pass holds the gate (the launch's `recoverAtLaunch` until it ends, or a retry pass): no start yet.
+    public var isRecoveryInProgress: Bool { recoveryGateHeld }
+
     /// A press's place: the chunk being recorded and the offset into it; nil when no chunk is being recorded.
     public func screenshotReading() -> ScreenshotClockReading? {
         transcriptionRunner.chunkRotator?.screenshotReading()

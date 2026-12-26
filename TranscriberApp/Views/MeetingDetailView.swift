@@ -1,4 +1,5 @@
 import AppKit
+import Quartz
 import SwiftUI
 import TranscriberCore
 
@@ -338,6 +339,27 @@ private struct ScreenshotThumbnailView: View {
     }
 
     private func openFile() {
-        if let url = ScreenshotThumbnails.fileURL(shot, key: key, root: root) { NSWorkspace.shared.open(url) }
+        if let url = ScreenshotThumbnails.fileURL(shot, key: key, root: root) { ScreenshotQuickLook.shared.show(url) }
+    }
+}
+
+/// Quick Look for a screenshot (#209): the system's preview panel, in Parley, on this Mac; nothing opens in another app.
+@MainActor
+final class ScreenshotQuickLook: NSObject, @preconcurrency QLPreviewPanelDataSource {
+    static let shared = ScreenshotQuickLook()
+    private var url: URL?
+
+    func show(_ url: URL) {
+        self.url = url
+        guard let panel = QLPreviewPanel.shared() else { return }
+        panel.dataSource = self
+        panel.reloadData()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { url == nil ? 0 : 1 }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        url.map { $0 as NSURL }
     }
 }

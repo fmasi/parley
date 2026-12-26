@@ -193,15 +193,64 @@ struct ScreenshotMetadataTests {
     }
 
     /// A finalize run again after the first one deleted the journal keeps what the transcript already holds.
+    /// Review of f3034fb9: a finalize run again with no journal (the first deleted it) keeps the block on disk whole —
+    /// trigger, rule, app, pixels, the refused presses — with its images on disk, and adds only an image it does not list.
     @Test func aRerunWithNoJournalKeepsTheBlocksOnDisk() {
         var metadata: [String: Any] = [:]
-        let previous: [String: Any] = ["screenshots": ["version": 1, "items": [["n": 1, "file": "s.shot-001.heic"]]],
+        let item: [String: Any] = ["n": 1, "file": "s.shot-001.heic", "trigger": "hotkey", "rule": "pointer",
+                                   "app": "us.zoom.xos", "pixels": [2560, 1440], "offset_seconds": 12.0, "time_source": "clock"]
+        let previous: [String: Any] = ["screenshots": ["version": 1, "items": [item],
+                                                       "refused": [["reason": "disk_low", "offset_seconds": 20.0]]],
                                        "marks": [["n": 1]], "start_trigger": "apple_event"]
-        ScreenshotMetadata.apply(.empty, sessionID: "s", chunkStarts: [:], meetingStart: Self.meetingStart,
+        let look = ScreenshotMetadata.FolderLook(imagesOnDisk: [
+            .init(name: "s.shot-001.heic", created: Self.meetingStart.addingTimeInterval(12), bytes: 10, sha256: "aa"),
+            .init(name: "s.shot-002.heic", created: Self.meetingStart.addingTimeInterval(30), bytes: 11, sha256: "bb"),
+        ])
+        ScreenshotMetadata.apply(look, sessionID: "s", chunkStarts: [:], meetingStart: Self.meetingStart,
                                  previousMetadata: previous, to: &metadata)
-        #expect(ScreenshotMetadata.read(metadata).items.count == 1)
-        #expect(ScreenshotMetadata.read(metadata).marks.count == 1)
+        let record = ScreenshotMetadata.read(metadata)
+        #expect(record.items.map(\.number) == [1, 2])
+        #expect(record.items[0].rule == .pointer)
+        #expect(record.items[0].app == "us.zoom.xos")
+        #expect(record.items[0].pixelWidth == 2560)
+        #expect(record.items[0].timeSource == "clock", "never made an orphan")
+        #expect(record.items[1].timeSource == "file_date")
+        #expect(record.refused.map(\.reason) == [.diskLow])
+        #expect(record.marks.count == 1)
         #expect(metadata["start_trigger"] as? String == "apple_event")
+    }
+
+    @Test func aJournalThatCannotBeReadIsKeptAndTheBlockOnDiskStands() throws {
+        let folder = try TemporaryFolder()
+        // A directory where the journal should be: there, and unreadable as a file.
+        try FileManager.default.createDirectory(at: folder.url.appendingPathComponent("s.shots.jsonl"), withIntermediateDirectories: true)
+        let transcript = folder.url.appendingPathComponent("s.json")
+        let previous: [String: Any] = ["screenshots": ["version": 1, "items": [["n": 1, "file": "s.shot-001.heic", "rule": "display"]]]]
+        try JSONSerialization.data(withJSONObject: ["metadata": previous]).write(to: transcript)
+        let look = ScreenshotFolder.look(sessionID: "s", in: folder.url, transcriptURL: transcript)
+        #expect(look.look.journalExists)
+        #expect(look.look.journalReadFailed)
+        #expect(!look.look.journalMayBeDeleted, "a journal that failed to read is never deleted")
+        var metadata: [String: Any] = [:]
+        ScreenshotMetadata.apply(look.look, sessionID: "s", chunkStarts: [:], meetingStart: Self.meetingStart,
+                                 previousMetadata: look.previousMetadata, to: &metadata)
+        #expect(ScreenshotMetadata.read(metadata).items.first?.rule == .display)
+        #expect((metadata["screenshots"] as? [String: Any])?["journal_unreadable"] as? Bool == true)
+    }
+
+    @Test func aWriteWhoseLookDidNotAnswerCarriesTheBlocksOnDisk() throws {
+        let folder = try TemporaryFolder()
+        let transcript = folder.url.appendingPathComponent("s.json")
+        let old: [String: Any] = ["metadata": ["screenshots": ["version": 1, "items": [["n": 1, "file": "s.shot-001.heic"]]],
+                                               "marks": [["n": 1]], "start_trigger": "menu"]]
+        try JSONSerialization.data(withJSONObject: old).write(to: transcript)
+        let fresh = try TranscriptAssembler.encode(["segments": [] as [Any], "metadata": ["language": "en"]])
+        let carried = ScreenshotMetadata.carryingBlocks(onDiskAt: transcript, into: fresh)
+        let metadata = try #require((try JSONSerialization.jsonObject(with: carried) as? [String: Any])?["metadata"] as? [String: Any])
+        #expect(ScreenshotMetadata.read(metadata).items.count == 1)
+        #expect(metadata["start_trigger"] as? String == "menu")
+        #expect(metadata["language"] as? String == "en")
+        #expect(ScreenshotMetadata.carryingBlocks(onDiskAt: folder.url.appendingPathComponent("none.json"), into: fresh) == fresh)
     }
 
     @Test func theRecordReadsBackTolerantly() {

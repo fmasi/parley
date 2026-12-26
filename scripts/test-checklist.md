@@ -2360,6 +2360,13 @@ the first rows. Put each measurement in the PR. Never in a real meeting without 
 - [ ] **SS-M0-2 SCScreenshotManager with the grant.** Screen Recording allowed: a press saves an image;
       note any periodic macOS "allow continued access" prompt (when, how often) and whether the
       purple screen-recording indicator appears.
+- [ ] **SS-M0-2b The periodic "bypass the private window picker" dialog (owed before default-on ships).**
+      macOS 15+ asks again, on its own schedule, whether an app may keep capturing the screen without the system
+      picker. Each press lists `SCShareableContent` and calls `SCScreenshotManager`, so the dialog can appear in the
+      middle of a call. On macOS 15, 26 and 27 each: grant Screen Recording, take a shot a day (and several in one
+      call) over at least a week, and note when the dialog first appears, how often after, whether it comes up at a
+      press, and whether a press while it shows saves an image or is refused. FAIL for default-on: the dialog appears
+      during a call at a press. Record the cadence per OS in the PR.
 - [ ] **SS-M0-3 SCContentSharingPicker without the grant.** Does the picker work without Screen
       Recording, does `SCScreenshotManager` accept its filter, does the periodic prompt stay away?
       (Feeds the owner's §3.4 decision; no code relies on it.)

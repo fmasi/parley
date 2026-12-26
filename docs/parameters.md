@@ -439,8 +439,9 @@ for them (mandatory only for the legacy `sck` audio source) and never requested 
 | Cap | `screenshot_max_per_recording` | `500` | Presses past it answer `at_cap` (recorded). At least 1. |
 | After-call offer | `screenshot_permission_offered` | `false` | Set once the one after-call "Allow Screen Recording?" offer was shown (it is never shown again). |
 | Debounce | `ScreenshotPolicy.debounceSeconds` | `1` s | A press within it of the last answers `too_soon` (not recorded). Marks share it, per kind. |
+| Refusal lines | `ScreenshotTaker.refusalWindowSeconds` | `60` s | Presses refused for one reason are journaled once a minute: the first, then one line with `count` for the rest of that minute (at the next one after it, or at the recording's end). The record and the notice count every press. |
 | Start/stop debounce | `ParleyScriptDecisions.startStopDebounceSeconds` | `3` s | An Apple Event start or stop within it of the last start or stop answers `too_soon`. |
-| Command bound | `ParleyScriptDecisions.commandTimeoutSeconds` | `10` s | An Apple Event that waits answers what it knows by then. |
+| Command bound | `ParleyScriptDecisions.commandTimeoutSeconds` | `10` s | An Apple Event still running then answers the `get status` word of that moment (`atDeadline`); the command runs on to its end. |
 | Agent image | `ScreenshotEncoder.agentMaxLongEdge`, `agentQuality` | `1568` px, `0.7` | `get_screenshots` re-encodes each image as JPEG at this size, without metadata. |
 | Agent answer caps | `MCPScreenshotReads.maxImagesPerAnswer`, `maxImageBytesPerAnswer`, `maxFileBytes` | 4, 1.5 MB, 32 MB | Per `get_screenshots` answer; an image over the byte cap is re-encoded once at 1024 px / 0.5, else cut `too_large`; a stored file over 32 MB is not read. |
 | File reads | `MCPScreenshotReads.readSeconds` | `10` s | Bound on reading one image (agent and Meetings window), each on a reader of its own. |

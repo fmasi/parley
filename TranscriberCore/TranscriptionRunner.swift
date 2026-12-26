@@ -791,6 +791,20 @@ public final class TranscriptionRunner {
                                                                              detail: "the recording folder did not answer within \(Int(folderReadSeconds)) s")))
         }
 
+        // 6b. The screenshots and marked moments (#209, spec §6.3): the session's journal and the images beside it, looked at
+        // on the folder's queue, bounded. A look that does not answer is a processing issue, the journal is kept for the next
+        // finalize, and the write carries the blocks the transcript on disk holds (a re-run), never drops them.
+        let screenshotLook = await folderReads.read("transcript: screenshots", folder: outputDirectory.path,
+                                                    key: outputDirectory.path + "#finalize-shots:" + sessionId, seconds: folderReadSeconds, {
+            ScreenshotFolder.look(sessionID: sessionId, in: outputDirectory, transcriptURL: transcriptURL)
+        })
+        if screenshotLook == nil {
+            Logger.files.error("The screenshots' look did not answer within \(self.folderReadSeconds, privacy: .public) s — the journal is kept for the next finalize")
+            finalizeIssues.append(SessionIssue(chunk: nil, issue: ChunkIssue(
+                code: .screenshotsNotRead, track: nil, count: nil,
+                detail: "the recording folder did not answer within \(Int(folderReadSeconds)) s")))
+        }
+
         // 7. Assemble JSON
         let totalEchoFlagged = sessionState.chunks.reduce(0) { $0 + $1.echoSegmentsFlagged }
         let processingIssues = Self.processingIssueDictionaries(chunks: sortedChunks, sessionIssues: sessionState.issues + finalizeIssues)
@@ -821,13 +835,7 @@ public final class TranscriptionRunner {
             writtenAt: Date()
         )
 
-        // 7-shots. The screenshots and marked moments (#209, spec §6.3): the session's journal and the images beside it,
-        // looked at on the folder's queue, bounded; folded into the record with the merger's placement (§4). A look that
-        // does not answer keeps whatever the transcript on disk already holds (a re-run), never drops it silently: logged.
-        let screenshotLook = await folderReads.read("transcript: screenshots", folder: outputDirectory.path,
-                                                    key: outputDirectory.path + "#finalize-shots:" + sessionId, seconds: folderReadSeconds, {
-            ScreenshotFolder.look(sessionID: sessionId, in: outputDirectory, transcriptURL: transcriptURL)
-        })
+        // 7-shots. The look above, folded into the record with the merger's placement (§4).
         if let screenshotLook {
             var metadata = json["metadata"] as? [String: Any] ?? [:]
             ScreenshotMetadata.apply(screenshotLook.look, sessionID: sessionId,
@@ -835,8 +843,6 @@ public final class TranscriptionRunner {
                                      meetingStart: sessionState.meetingStart,
                                      previousMetadata: screenshotLook.previousMetadata, to: &metadata)
             json["metadata"] = metadata
-        } else {
-            Logger.files.error("The screenshots' look did not answer within \(self.folderReadSeconds, privacy: .public) s — the journal is kept for the next finalize")
         }
 
         // 7a. Speaker memory (#68): the prints this recording's chunks gave, pooled per speaker under the
@@ -867,9 +873,14 @@ public final class TranscriptionRunner {
         // it leaves is what the next pass finds.
         let data = try TranscriptAssembler.encode(json)
         let jsonPath = transcriptURL
+        let carryScreenshots = screenshotLook == nil
         guard let written = await folderReads.read("transcript: write", folder: outputDirectory.path,
                                                    key: outputDirectory.path + "#finalize-write:" + sessionId, seconds: folderWriteSeconds, {
-            Result { try Self.writeRecord(data, to: jsonPath, sessionId: sessionId, in: outputDirectory) }
+            Result {
+                // The look did not answer: what the transcript on disk says of its screenshots goes into this write.
+                let data = carryScreenshots ? ScreenshotMetadata.carryingBlocks(onDiskAt: jsonPath, into: data) : data
+                return try Self.writeRecord(data, to: jsonPath, sessionId: sessionId, in: outputDirectory)
+            }
         }) else {
             Logger.files.error("The transcript's write did not finish within \(self.folderWriteSeconds, privacy: .public) s — the recording folder is not answering")
             throw FolderNotAnswering(duringWrite: true)   // it may land later (L review 228)
@@ -890,7 +901,7 @@ public final class TranscriptionRunner {
         // held under a bounded read, so a slow but healthy share is never called "not answering" for it. The list the look
         // found, never looked at again — the merge may have deleted the archives since (L review 240).
         // The journal goes once the record holds it (§6.3), like the live diagnostic log; kept when its look did not answer.
-        if screenshotLook?.look.journalExists == true {
+        if screenshotLook?.look.journalMayBeDeleted == true {
             let journal = outputDirectory.appendingPathComponent(ScreenshotFiles.journalName(sessionID: sessionId))
             folderReads.enqueue("transcript: screenshot journal", folder: outputDirectory.path) {
                 try? FileManager.default.removeItem(at: journal)

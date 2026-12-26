@@ -88,6 +88,11 @@ public struct ChunkIssue: Codable, Equatable, Sendable {
         /// is missing.
         public static let mergeSkippedFolderNotAnswering = Code(rawValue: "merge_skipped_folder_not_answering")
 
+        /// The screenshots beside the recording could not be looked at within the folder's bound at finalize (#209): the
+        /// transcript keeps what an earlier finalize wrote of them, the journal is kept for the next one. Informational: the
+        /// images and the journal are on disk.
+        public static let screenshotsNotRead = Code(rawValue: "screenshots_not_read")
+
         /// Mic echo cancellation was on but did not run for this chunk (model missing or rejected, the
         /// engine threw): the local side was transcribed from the raw mic, as it is with the setting off
         /// (#342). Informational: nothing is missing, echo may show (and is still flagged).

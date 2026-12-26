@@ -174,11 +174,12 @@ struct TranscriberApp: App {
                 LibraryIndexService.built?.fileChanged(jsonPath)
                 // Queued: several salvaged transcripts open one rename panel at a time (L review 90).
                 RenameWindowController.shared.enqueue(jsonPath: jsonPath) { finalPath in
-                    // The one after-call Screen Recording offer, once ever, now that Parley is idle (#209, §3.3).
-                    ScreenshotController.shared?.afterCall()
                     // Auto-summarize after rename completes (so summary has real speaker names), on the
                     // transcript's path as the panel left it: a renamed session's new one (#357).
                     MenuView.autoSummarize(jsonPath: finalPath, config: config)
+                    // The one after-call Screen Recording offer, once ever, now that Parley is idle (#209, §3.3): after
+                    // the summary has started, and never in this callback (`afterCall` presents it on a later turn).
+                    ScreenshotController.shared?.afterCall()
                 }
             },
             onSystemAudioPermissionDenied: {
@@ -266,7 +267,8 @@ struct TranscriberApp: App {
 
         // Apple Events (#209, §3.7): the sdef's commands reach the app through this one bridge.
         ParleyScripting.shared = ParleyScripting(coordinator: coordinator, appState: state, launcher: recordingLauncher,
-                                                 screenshots: screenshots, permissions: launchGate.permissionManager)
+                                                 screenshots: screenshots, permissions: launchGate.permissionManager,
+                                                 launchReady: { [gate = launchGate] in gate.permissionsReady })
 
         PermissionRepairWindowController.shared.configure(
             permissionManager: launchGate.permissionManager, captureClient: client, appState: appState
@@ -661,14 +663,19 @@ struct TranscriberApp: App {
         }
         label: {
             // A shot taken: the glyph for a second; one refused: a dot until the menu opens (#209, §3.5). Never a sound.
-            if screenshots.indicator.badge {
-                HStack(spacing: 1) {
+            Group {
+                if screenshots.indicator.badge {
+                    HStack(spacing: 1) {
+                        Image(systemName: screenshots.indicator.icon(base: appState.menuBarIcon))
+                        Image(systemName: ScreenshotIndicator.badgeSymbol).font(.system(size: 5))
+                    }
+                } else {
                     Image(systemName: screenshots.indicator.icon(base: appState.menuBarIcon))
-                    Image(systemName: ScreenshotIndicator.badgeSymbol).font(.system(size: 5))
                 }
-            } else {
-                Image(systemName: screenshots.indicator.icon(base: appState.menuBarIcon))
             }
+            // The title `MenuBarExtra("Parley", …)` gave it before the label became a view: what VoiceOver says.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Parley")
         }
         // .window (not .menu): the panel is the app's face — status header, live
         // timer, prominent record button. See docs/design/design-system-0.8.x.md.

@@ -108,7 +108,8 @@ final class ScreenshotController {
         let press = ScreenshotPress(
             trigger: trigger, reading: reading, activity: coordinator.activity,
             pointer: ScreenGeometry.quartzPoint(cocoa: mouse, primaryHeight: primaryHeight),
-            micHolders: micHolders(), permission: granted ? .granted : .notGranted, now: now)
+            micHolders: micHolders(), permission: granted ? .granted : .notGranted, now: now,
+            session: coordinator.screenshotSession)
         let settings = ScreenshotTaker.Settings(config: configManager.config)
         let taker = taker
         return Task { @MainActor in
@@ -124,9 +125,10 @@ final class ScreenshotController {
         let reading = coordinator.screenshotReading()
             ?? ScreenshotClockReading(chunk: 0, chunkOffsetSeconds: 0, capturedAt: now)
         let activity = coordinator.activity
+        let session = coordinator.screenshotSession
         let taker = taker
         return Task { @MainActor in
-            let result = await taker.mark(trigger: trigger, reading: reading, activity: activity, now: now)
+            let result = await taker.mark(trigger: trigger, reading: reading, activity: activity, now: now, session: session)
             indicator.recordMark(result)
             return result
         }
@@ -144,13 +146,17 @@ final class ScreenshotController {
         pressedWithoutGrant = false
         guard offer else { return }
         configManager.update { $0.screenshotPermissionOffered = true }
-        let alert = NSAlert()
-        alert.messageText = ScreenshotPermissionFallback.offerTitle
-        alert.informativeText = ScreenshotPermissionFallback.offerMessage
-        alert.addButton(withTitle: ScreenshotPermissionFallback.allowButton)
-        alert.addButton(withTitle: ScreenshotPermissionFallback.notNowButton)
-        NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn { requestGrant() }
+        // On a later main-queue turn, never inside the caller (the rename dialog's dismissal, which starts the summary):
+        // whatever the caller was doing has run by the time the question is asked.
+        DispatchQueue.main.async { [weak self] in
+            let alert = NSAlert()
+            alert.messageText = ScreenshotPermissionFallback.offerTitle
+            alert.informativeText = ScreenshotPermissionFallback.offerMessage
+            alert.addButton(withTitle: ScreenshotPermissionFallback.allowButton)
+            alert.addButton(withTitle: ScreenshotPermissionFallback.notNowButton)
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn { self?.requestGrant() }
+        }
     }
 
     /// Settings' Grant… and the offer's Allow: only while idle (never during a recording, a start or a transcription).

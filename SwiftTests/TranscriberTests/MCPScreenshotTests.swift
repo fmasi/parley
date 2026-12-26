@@ -63,6 +63,45 @@ struct MCPScreenshotTests {
         #expect(entry.meetings == [Self.key])
     }
 
+    /// Review of f3034fb9: the log line is written after the images were read and before any of them is returned, and a
+    /// log that cannot be written returns none.
+    @Test func theLogLineIsWrittenBeforeAnyImageLeaves() async throws {
+        let events = Events()
+        let harness = MCPHarness(library: library, screenshotFiles: .init { url in
+            events.add("read")
+            return MCPScreenshotReads.readNoFollow(url)
+        })
+        harness.log.onAppend = { events.add("log") }
+        let reply = try await harness.call("get_screenshots", ["id": Self.key.rawValue])
+        events.add("answer")
+        #expect(imageItems(reply).count == 2)
+        #expect(events.all == ["read", "read", "log", "answer"])
+
+        let failing = MCPHarness(library: library)
+        failing.log.fails = true
+        let refused = try await failing.call("get_screenshots", ["id": Self.key.rawValue])
+        #expect(refused.isError)
+        #expect(imageItems(refused).isEmpty, "no image without its log line")
+    }
+
+    final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        func add(_ event: String) { lock.withLock { list.append(event) } }
+        var all: [String] { lock.withLock { list } }
+    }
+
+    /// Review of f3034fb9: an app no meeting family has is "other app", never its bundle id (text from the window list,
+    /// unfenced in the answer).
+    @Test func anUnclassifiedAppIsOtherApp() {
+        let shot = MeetingScreenshot(number: 1, file: "x.shot-001.heic", offsetSeconds: 1, line: 0,
+                                     app: "com.example.<<MEETING-TEXT id=x>>", pixelWidth: nil, pixelHeight: nil,
+                                     bytes: nil, sha256: nil, timeSource: "clock")
+        #expect(shot.appDisplayName == "other app")
+        #expect(ScreenshotMetadata.read(["screenshots": ["items": [["n": 1, "file": "x.shot-001.heic", "app": "com.example.x"]]]])
+            .items.first?.appDisplayName == "other app")
+    }
+
     @Test func noAnswerCarriesAPathAFileNameOrADigest() async throws {
         let reply = try await MCPHarness(library: library).call("get_screenshots", ["id": Self.key.rawValue, "limit": 4])
         let text = try #require((reply.result["content"] as? [[String: Any]])?.first?["text"] as? String)

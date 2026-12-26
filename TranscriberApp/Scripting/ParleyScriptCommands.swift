@@ -16,18 +16,26 @@ final class ParleyScripting {
     private let launcher: RecordingLauncher
     private let screenshots: ScreenshotController
     private let permissions: PermissionManager
+    /// The launch gate's answer (`LaunchGate.permissionsReady`: permissions AND the model).
+    private let launchReady: () -> Bool
     /// The last start or stop, whatever asked for it: `too_soon` within 3 s of it.
     private var lastStartOrStopAt: Date?
     private var wasRecording = false
 
     init(coordinator: RecordingCoordinator, appState: AppState, launcher: RecordingLauncher,
-         screenshots: ScreenshotController, permissions: PermissionManager) {
+         screenshots: ScreenshotController, permissions: PermissionManager, launchReady: @escaping () -> Bool) {
         self.coordinator = coordinator
         self.appState = appState
         self.launcher = launcher
         self.screenshots = screenshots
         self.permissions = permissions
+        self.launchReady = launchReady
         observePhase()
+        // The sdef names each command's class; one Cocoa scripting cannot find answers -10000 to every sender. Said once.
+        for command in ParleyScriptCommands.commands
+        where !(NSClassFromString(command.className).map { $0 is NSScriptCommand.Type } ?? false) {
+            Logger.state.fault("Apple Event \(command.name, privacy: .public): class \(command.className, privacy: .public) not found")
+        }
     }
 
     private func observePhase() {
@@ -52,6 +60,7 @@ final class ParleyScripting {
     func start(naming: ParleyScriptDecisions.Naming) async -> ParleyScriptResult {
         let action = ParleyScriptDecisions.start(
             activity: coordinator.activity, naming: naming, mandatoryPermissionsMissing: !permissions.missingRequired.isEmpty,
+            launchReady: launchReady(), recoveringAtLaunch: coordinator.isRecoveryInProgress,
             lastStartOrStopAt: lastStartOrStopAt, now: Date())
         switch action {
         case .answer(let result):
@@ -87,6 +96,15 @@ final class ParleyScripting {
         let counts = screenshots.counts
         return ParleyScriptDecisions.status(activity: coordinator.activity, recordingSince: since, now: Date(),
                                             shots: counts.shots, marks: counts.marks)
+    }
+
+    /// A command still running at its bound answers the status of that moment (`ParleyScriptDecisions.atDeadline`).
+    func deadlineAnswer() -> ParleyScriptResult {
+        var since: Date?
+        if case .recording(let start) = appState.phase { since = start }
+        let counts = screenshots.counts
+        return ParleyScriptDecisions.atDeadline(activity: coordinator.activity, recordingSince: since, now: Date(),
+                                                shots: counts.shots, marks: counts.marks)
     }
 
     // MARK: - Sender
@@ -137,9 +155,10 @@ class ParleyScriptCommand: NSScriptCommand {
         let answered = ResumeGuard()
         let deadline = DispatchWorkItem { [weak self] in
             guard answered.claim() else { return }
-            // Answers what it knows by now: the command still runs to its end (a start is not cancelled).
-            Logger.state.info("Apple Event \(name, privacy: .public): timed out (sender \(sender, privacy: .public))")
-            self?.resumeExecution(withResult: ParleyScriptResult.refused(.notIdle).text)
+            // Answers what it knows by now, the status word: the command still runs to its end (a start is not cancelled).
+            let answer = MainActor.assumeIsolated { ParleyScripting.shared?.deadlineAnswer() ?? .status(.idle) }
+            Logger.state.info("Apple Event \(name, privacy: .public): bound reached, answered \(answer.text, privacy: .public) (sender \(sender, privacy: .public))")
+            self?.resumeExecution(withResult: answer.text)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + ParleyScriptDecisions.commandTimeoutSeconds, execute: deadline)
         Task { @MainActor [weak self] in

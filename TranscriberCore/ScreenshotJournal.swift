@@ -42,12 +42,17 @@ public enum ScreenshotJournal {
         public let chunk: Int
         public let chunkOffsetSeconds: Double
         public let trigger: ScreenshotTrigger
+        /// How many presses this line stands for: 1, or the rest of a minute's presses refused for the same reason
+        /// (`ScreenshotTaker.refusalWindowSeconds`), placed at the last of them.
+        public let count: Int
 
-        public init(reason: ScreenshotRefusalReason, chunk: Int, chunkOffsetSeconds: Double, trigger: ScreenshotTrigger) {
+        public init(reason: ScreenshotRefusalReason, chunk: Int, chunkOffsetSeconds: Double, trigger: ScreenshotTrigger,
+                    count: Int = 1) {
             self.reason = reason
             self.chunk = chunk
             self.chunkOffsetSeconds = chunkOffsetSeconds
             self.trigger = trigger
+            self.count = max(1, count)
         }
     }
 
@@ -89,6 +94,7 @@ public enum ScreenshotJournal {
             object["chunk"] = refusal.chunk
             object["chunk_offset_seconds"] = rounded(refusal.chunkOffsetSeconds)
             object["trigger"] = refusal.trigger.rawValue
+            if refusal.count > 1 { object["count"] = refusal.count }
         case .mark(let mark):
             object["kind"] = "mark"
             object["n"] = mark.number
@@ -147,7 +153,8 @@ public enum ScreenshotJournal {
         if let reason = o["refused"] as? String {
             // A reason this build does not know is still a press that saved nothing: kept as a capture failure.
             let known = ScreenshotRefusalReason(rawValue: reason) ?? .captureFailed
-            return .refused(Refusal(reason: known, chunk: chunk, chunkOffsetSeconds: offset, trigger: trigger))
+            return .refused(Refusal(reason: known, chunk: chunk, chunkOffsetSeconds: offset, trigger: trigger,
+                                    count: int(o["count"]) ?? 1))
         }
         if o["kind"] as? String == "mark" {
             guard let n = int(o["n"]), n >= 1 else { return nil }
