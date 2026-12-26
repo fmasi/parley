@@ -153,13 +153,15 @@ The alarm rows are: "The other side may not be recorded", "Your microphone isn�
 
 ## Permission (#220 / PR #222 — still current)
 
-- [ ] **P-01 Parley can be prompted, and is listed.**
+- [ ] **P-01 Parley can be prompted on a click, and is listed (changed by the permission sweep).**
   - Do: `tccutil reset AudioCapture eu.fmasi.parley`, then quit and reopen Parley.
-  - PASS: at launch, the system prompt "“Parley.app” would like to record your system audio" appears. Allow. No repair window follows. System Settings → Privacy & Security → Screen & System Audio Recording → **System Audio Recording Only** lists Parley, switched on.
+  - PASS: at launch NO system prompt appears by itself. The **Permission Needed** window lists System Audio Recording with **Grant**. Click Grant: the system prompt "“Parley.app” would like to record your system audio" appears. Allow: the window closes by itself. System Settings → Privacy & Security → Screen & System Audio Recording → **System Audio Recording Only** lists Parley, switched on.
 
-- [ ] **P-02 A fast Allow at Record loses only the first seconds.**
-  - Do: output on the **built-in speakers** (AirPods' route switch forces a rebuild that hides the bug). `tccutil reset AudioCapture eu.fmasi.parley`, play audio, Record, and click **Allow within ~5 s**.
-  - PASS: after Stop, the right channel has audio from a few seconds in (`rch`, and listen), and `remote_coverage.exact_zero_seconds` is small, not the whole recording. No "being recorded again" banner appears, because nothing was ever reported.
+- [ ] **P-02 Never asked at Record: held, asked on a click, then recorded (changed by the permission sweep).**
+  - Do: output on the **built-in speakers**. `tccutil reset AudioCapture eu.fmasi.parley`, relaunch, click **Later** on the launch window, play audio, press Record (menu and, separately, the island's one-click start).
+  - PASS: no system prompt appears at the press. The Permission Needed window says the recording waits for the permission; no naming panel, no recording yet. Click Grant, Allow: the naming panel opens (menu path) or the recording starts (island path) by itself. After Stop the right channel has audio from the start (`rch`), `remote_coverage.exact_zero_seconds` is small.
+  - Do: repeat, but click Later instead of Grant.
+  - PASS: nothing records and nothing prompts.
 
 - [ ] **P-03 Denied at launch: repair, not lockout.**
   - Do: switch Parley **off** under System Audio Recording Only, then quit and reopen it.
@@ -187,7 +189,33 @@ The alarm rows are: "The other side may not be recorded", "Your microphone isn�
   - Do: set Capture Method to Screen Recording (legacy, until #221) and Save.
   - PASS: Setup and Settings show the **Screen Recording** row, and a recording works with no System Audio prompt.
   - Do: `tccutil reset AudioCapture eu.fmasi.parley`, switch back to Core Audio Tap, and Save.
-  - PASS: the system prompt appears immediately, not at the next meeting.
+  - PASS: the Permission Needed window opens immediately (not at the next meeting) with Grant; the system prompt appears only on the click.
+
+## No surprise prompts (permission sweep, docs/permissions.md) — added 2026-12-26
+
+Run on a **new macOS user account** (System Settings → Users & Groups → Add User), so nothing is granted and
+no `tccutil` reset is needed. Install the release build there. Never reset TCC on the owner's own account
+for these.
+
+- [ ] **NP-01 Fresh user: every prompt at onboarding, none after.**
+  - Do: first launch. Grant Microphone and System Audio Recording from Setup; Skip Calendar; Grant Notifications. Continue (the Documents folder prompt appears here, on Continue, with Setup on screen).
+  - PASS: before Setup no prompt appears (no Documents prompt at launch). Continue enables only after both mandatory rows are green, never waiting on an optional one. After Continue: record a 2-minute call, open the naming panel, Settings → Audio (level meter), Rename Speakers…, Re-detect, Meetings window, a summary (if configured): **no system prompt at any point**.
+  - Do: relaunch. PASS: no window, no prompt; `log show --predicate 'subsystem == "eu.fmasi.parley" && category == "permissions"' --last 2m` has one "Launch permission check" line naming `calendar` as skipped.
+- [ ] **NP-02 Denied, then relaunch.**
+  - Do: on the same account, switch Microphone off in System Settings, relaunch.
+  - PASS: the repair window lists Microphone with Open Settings at launch; no prompt. Press Record anyway: the recording starts (denied raises no prompt) and the window says the mic is not captured. Settings → Audio's level meter says "No access" and no prompt appears.
+- [ ] **NP-03 Microphone never asked, mid-session.**
+  - Do: `tccutil reset Microphone eu.fmasi.parley` on the TEST account only, relaunch, click Later. Open Settings → Audio, then press Record.
+  - PASS: the level meter says "No access" (no prompt). Record opens the Permission Needed window ("the recording waits"); Grant → the macOS prompt → Allow → the naming panel opens.
+- [ ] **NP-04 Grants wait for idle.**
+  - Do: with Calendar never asked, start a recording and open Settings → Permissions.
+  - PASS: Calendar's Grant is disabled with "Grant is available when Parley isn't recording or transcribing."; the menu's notifications "Turn On" raises nothing while recording. After Stop and transcription, Grant works.
+- [ ] **NP-05 Local network summary endpoint.**
+  - Do: set the summary endpoint to another Mac's LM Studio (`http://192.168.x.y:1234`) and Save.
+  - PASS: the caption under the field says macOS will ask on Save; the Local Network prompt appears on Save (Allow). The next recording's summary runs with no prompt. With `http://127.0.0.1:1234` no caption and no prompt.
+- [ ] **NP-06 Calendar prompt shows Parley's reason.**
+  - Do: on the test account, Setup → Calendar → Grant.
+  - PASS: the macOS prompt appears (it did not before `NSCalendarsFullAccessUsageDescription`, if gotcha 127's suspicion holds) with Parley's sentence; after Allow, a meeting in progress names the naming panel's field.
 
 ## P1 — tap healing
 
