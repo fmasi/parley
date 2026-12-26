@@ -179,9 +179,95 @@ struct PermissionManagerTests {
         )
         let manager = PermissionManager(checker: checker)
         manager.systemAudioSource = .coreAudioTap
-        await manager.requestSystemAudioRecording()
+        await manager.request(.systemAudioRecording, origin: .onboarding)
         #expect(manager.systemAudioRecording == .authorized)
     }
+
+    // MARK: - No surprise prompts (permission sweep)
+
+    @Test("nothing requests a permission while Parley records, starts or transcribes")
+    func noRequestWhileBusy() async {
+        let checker = CountingRequestChecker()
+        let manager = PermissionManager(checker: checker)
+        manager.systemAudioSource = .coreAudioTap
+        manager.activity = { .busy }
+        for kind in PermissionKind.allCases {
+            for origin in [PermissionRequestOrigin.onboarding, .settings, .menuBanner, .automatic] {
+                let asked = await manager.request(kind, origin: origin)
+                #expect(!asked, "\(kind) was requested from \(origin) while busy")
+            }
+        }
+        #expect(checker.requests.value == 0)
+    }
+
+    @Test("no request without a click, idle or not")
+    func automaticNeverRequests() async {
+        let checker = CountingRequestChecker()
+        let manager = PermissionManager(checker: checker)
+        for kind in PermissionKind.allCases {
+            #expect(await manager.request(kind, origin: .automatic) == false)
+        }
+        #expect(checker.requests.value == 0)
+    }
+
+    @Test func aClickWhileIdleRequestsAndTheScreenshotPurposeAsksScreenRecording() async {
+        let checker = CountingRequestChecker()
+        let manager = PermissionManager(checker: checker)
+        #expect(await manager.request(.screenshotScreenRecording, origin: .onboarding))
+        #expect(checker.screenRequests.value == 1)
+        #expect(manager.status(for: .screenshotScreenRecording) == .authorized)
+        #expect(manager.status(for: .screenRecording) == .authorized)
+    }
+
+    @Test("the repair window may still ask for what the running recording needs")
+    func repairWindowMayAskWhileRecording() async {
+        let checker = CountingRequestChecker()
+        let manager = PermissionManager(checker: checker)
+        manager.systemAudioSource = .coreAudioTap
+        manager.activity = { .busy }
+        #expect(await manager.request(.systemAudioRecording, origin: .repairWindow))
+        #expect(await manager.request(.calendar, origin: .repairWindow) == false)
+        #expect(checker.requests.value == 1)
+    }
+
+    @Test("the capture's own refusal outranks a cached preflight")
+    func captureDeclinedMarksTheItemOff() async {
+        let manager = PermissionManager(checker: CountingRequestChecker())
+        await manager.checkAll()
+        #expect(manager.status(for: .screenshotScreenRecording) == .authorized)
+        manager.noteCaptureDeclined(.screenRecording)
+        #expect(manager.status(for: .screenshotScreenRecording) == .denied)
+    }
+
+    @Test func launchReportReadsTheSkips() async {
+        let manager = PermissionManager(checker: MockPermissionChecker(
+            microphone: .authorized, screenRecording: .notDetermined, calendar: .notDetermined, notifications: .authorized))
+        manager.systemAudioSource = .coreAudioTap
+        await manager.checkAll()
+        manager.skipped = [.calendar]
+        let report = manager.launchReport(screenshots: true)
+        #expect(report.missingMandatory.isEmpty)
+        #expect(report.missingOptional == [.screenshotScreenRecording])
+        #expect(report.skippedOptional == [.calendar])
+    }
+}
+
+/// Counts every system request it is asked to make; every check answers granted.
+struct CountingRequestChecker: PermissionChecking {
+    let requests = Counter()
+    let screenRequests = Counter()
+
+    func checkMicrophone() -> PermissionStatus { .authorized }
+    func checkScreenRecording() async -> PermissionStatus { .authorized }
+    func checkCalendar() -> PermissionStatus { .authorized }
+    func checkNotifications() async -> PermissionStatus { .authorized }
+    func checkSystemAudioRecording() async -> PermissionStatus { .authorized }
+
+    func requestMicrophone() async -> PermissionStatus { requests.increment(); return .authorized }
+    func requestScreenRecording() async -> PermissionStatus { requests.increment(); screenRequests.increment(); return .authorized }
+    func requestCalendar() async -> PermissionStatus { requests.increment(); return .authorized }
+    func requestNotifications() async -> PermissionStatus { requests.increment(); return .authorized }
+    func requestSystemAudioRecording() async -> PermissionStatus { requests.increment(); return .authorized }
 }
 
 final class Counter: @unchecked Sendable {

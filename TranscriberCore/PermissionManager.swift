@@ -93,6 +93,13 @@ public final class PermissionManager {
     /// app; the tap needs System Audio Recording, ScreenCaptureKit needs Screen Recording.
     public var systemAudioSource: SystemAudioSource = .screenCaptureKit
 
+    /// The optional rows the user skipped at onboarding (persisted by the app); a skipped row is not asked again.
+    public var skipped: Set<PermissionKind> = []
+
+    /// What Parley is doing, for `PermissionPromptPolicy`. The app wires the phase and a start in flight; idle by
+    /// default (tests, the CLI).
+    @ObservationIgnored public var activity: @Sendable () async -> PermissionActivity = { .idle }
+
     private let checker: PermissionChecking
 
     public init(checker: PermissionChecking) {
@@ -137,12 +144,60 @@ public final class PermissionManager {
         }
     }
 
-    public func request(_ permission: CapturePermission) async {
-        switch permission {
+    /// The status of a permission by purpose: what the screenshot controller reads at a press, never prompting.
+    public func status(for kind: PermissionKind) -> PermissionStatus {
+        switch kind.item {
+        case .microphone: return microphone
+        case .systemAudioRecording: return systemAudioRecording
+        case .screenRecording: return screenRecording
+        case .calendar: return calendar
+        case .notifications: return notifications
+        }
+    }
+
+    /// The capture's own answer outranks a preflight that may be cached for the process (gotcha 70): a screenshot
+    /// refused with `SCStreamError.userDeclined` marks Screen Recording off until a check says otherwise.
+    public func noteCaptureDeclined(_ item: PermissionItem) {
+        switch item {
+        case .microphone: microphone = .denied
+        case .systemAudioRecording: systemAudioRecording = .denied
+        case .screenRecording: screenRecording = .denied
+        case .calendar: calendar = .denied
+        case .notifications: notifications = .denied
+        }
+        Logger.permissions.info("Capture declined: \(item.rawValue, privacy: .public) marked off")
+    }
+
+    /// Whether a click from `origin` may raise `kind`'s system prompt now (`PermissionPromptPolicy`).
+    public func mayRequest(_ kind: PermissionKind, origin: PermissionRequestOrigin) async -> Bool {
+        PermissionPromptPolicy.mayRequest(kind, origin: origin, activity: await activity(), source: systemAudioSource)
+    }
+
+    /// Raise `kind`'s system prompt — only when `PermissionPromptPolicy` allows it (no surprise prompts). Every request
+    /// in the app goes through here. Returns whether the prompt was asked for.
+    @discardableResult
+    public func request(_ kind: PermissionKind, origin: PermissionRequestOrigin) async -> Bool {
+        guard await mayRequest(kind, origin: origin) else {
+            Logger.permissions.notice("Permission prompt for \(kind.rawValue, privacy: .public) not raised (\(origin.rawValue, privacy: .public), Parley busy or no click)")
+            return false
+        }
+        switch kind.item {
         case .microphone: await requestMicrophone()
         case .screenRecording: await requestScreenRecording()
         case .systemAudioRecording: await requestSystemAudioRecording()
+        case .calendar: await requestCalendar()
+        case .notifications: await requestNotifications()
         }
+        return true
+    }
+
+    /// The launch check's findings for these rows, with the remembered skips.
+    public func launchReport(screenshots: Bool) -> PermissionPlan.LaunchReport {
+        PermissionPlan.launchReport(
+            rows: PermissionPlan.onboardingRows(source: systemAudioSource, screenshots: screenshots),
+            status: { status(for: $0) },
+            skipped: skipped
+        )
     }
 
     /// The ongoing notifications-disabled signal derived from the current status (#150).
@@ -170,27 +225,27 @@ public final class PermissionManager {
         Logger.permissions.info("Permissions — mic: \(String(describing: self.microphone), privacy: .public), screen: \(String(describing: self.screenRecording), privacy: .public), system audio: \(String(describing: self.systemAudioRecording), privacy: .public) (source \(self.systemAudioSource.rawValue, privacy: .public)), calendar: \(String(describing: self.calendar), privacy: .public), notifications: \(String(describing: self.notifications), privacy: .public)")
     }
 
-    public func requestMicrophone() async {
+    private func requestMicrophone() async {
         microphone = await checker.requestMicrophone()
         Logger.permissions.debug("Microphone permission: \(String(describing: self.microphone), privacy: .public)")
     }
 
-    public func requestScreenRecording() async {
+    private func requestScreenRecording() async {
         screenRecording = await checker.requestScreenRecording()
         Logger.permissions.debug("Screen recording permission: \(String(describing: self.screenRecording), privacy: .public)")
     }
 
-    public func requestSystemAudioRecording() async {
+    private func requestSystemAudioRecording() async {
         systemAudioRecording = await checker.requestSystemAudioRecording()
         Logger.permissions.info("System Audio Recording permission: \(String(describing: self.systemAudioRecording), privacy: .public)")
     }
 
-    public func requestCalendar() async {
+    private func requestCalendar() async {
         calendar = await checker.requestCalendar()
         Logger.permissions.debug("Calendar permission: \(String(describing: self.calendar), privacy: .public)")
     }
 
-    public func requestNotifications() async {
+    private func requestNotifications() async {
         notifications = await checker.requestNotifications()
         Logger.permissions.debug("Notifications permission: \(String(describing: self.notifications), privacy: .public)")
     }
