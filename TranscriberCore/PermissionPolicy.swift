@@ -10,9 +10,6 @@ public enum PermissionKind: String, CaseIterable, Sendable {
     case systemAudioRecording
     /// Screen Recording for the legacy ScreenCaptureKit audio path (#221).
     case screenRecording
-    /// Screen Recording for screenshots during a meeting (docs/specs/meeting-screenshots.md §3.3): the
-    /// same TCC item as `screenRecording`, another purpose, always optional.
-    case screenshotScreenRecording
     case calendar
     case notifications
 
@@ -21,7 +18,7 @@ public enum PermissionKind: String, CaseIterable, Sendable {
         switch self {
         case .microphone: return .microphone
         case .systemAudioRecording: return .systemAudioRecording
-        case .screenRecording, .screenshotScreenRecording: return .screenRecording
+        case .screenRecording: return .screenRecording
         case .calendar: return .calendar
         case .notifications: return .notifications
         }
@@ -32,7 +29,6 @@ public enum PermissionKind: String, CaseIterable, Sendable {
         case .microphone: return "Microphone"
         case .systemAudioRecording: return "System Audio Recording"
         case .screenRecording: return "Screen Recording"
-        case .screenshotScreenRecording: return "Screenshots"
         case .calendar: return "Calendar"
         case .notifications: return "Notifications"
         }
@@ -44,7 +40,6 @@ public enum PermissionKind: String, CaseIterable, Sendable {
         case .microphone: return "Record your voice during meetings"
         case .systemAudioRecording: return "Capture the other side of calls and meetings"
         case .screenRecording: return "Capture system audio from meeting apps"
-        case .screenshotScreenRecording: return "Lets your screenshot shortcut save the call window. Skip if you don't need it."
         case .calendar: return "Suggest recording name from current meeting"
         case .notifications: return "Alert you when transcription finishes"
         }
@@ -56,12 +51,13 @@ public enum PermissionKind: String, CaseIterable, Sendable {
         case .microphone: return .microphone
         case .systemAudioRecording: return .systemAudioRecording
         case .screenRecording: return .screenRecording
-        case .screenshotScreenRecording, .calendar, .notifications: return nil
+        case .calendar, .notifications: return nil
         }
     }
 }
 
-/// A TCC item as System Settings lists it. Two purposes can share one (Screen Recording).
+/// A TCC item as System Settings lists it. Two purposes may share one later (the screenshot feature's Screen
+/// Recording, docs/specs/meeting-screenshots.md §3.3, lands with that feature).
 public enum PermissionItem: String, CaseIterable, Sendable {
     case microphone, systemAudioRecording, screenRecording, calendar, notifications
 }
@@ -89,25 +85,12 @@ public struct PermissionPlanRow: Equatable, Sendable {
     public init(kind: PermissionKind, tier: PermissionTier) { self.kind = kind; self.tier = tier }
 }
 
-/// Whether the screenshot feature has shipped (docs/specs/meeting-screenshots.md). Until it has, onboarding does
-/// not ask for Screen Recording on its behalf: a grant for a feature that does not exist yet is a surprise of its
-/// own. The screenshot builder turns this on (or replaces it with the `screenshots` config key).
-public enum ScreenshotPermission {
-    public static let featureShipped = false
-}
-
 public enum PermissionPlan {
 
-    /// The rows onboarding shows, mandatory first. One TCC item appears once, in the strictest tier that applies
-    /// (spec §3.3: Screen Recording is mandatory on ScreenCaptureKit and optional for screenshots).
-    public static func onboardingRows(source: SystemAudioSource, screenshots: Bool) -> [PermissionPlanRow] {
-        var rows = CaptureReadiness.required(for: source).map { PermissionPlanRow(kind: $0.kind, tier: .mandatory) }
-        var optional: [PermissionKind] = [.calendar, .notifications]
-        if screenshots, !rows.contains(where: { $0.kind.item == .screenRecording }) {
-            optional.append(.screenshotScreenRecording)
-        }
-        rows += optional.map { PermissionPlanRow(kind: $0, tier: .optional) }
-        return rows
+    /// The rows onboarding shows, mandatory first: what the capture method needs, then the optional ones.
+    public static func onboardingRows(source: SystemAudioSource) -> [PermissionPlanRow] {
+        CaptureReadiness.required(for: source).map { PermissionPlanRow(kind: $0.kind, tier: .mandatory) }
+            + [PermissionKind.calendar, .notifications].map { PermissionPlanRow(kind: $0, tier: .optional) }
     }
 
     /// What the launch check found: the mandatory gaps (the repair window's) and the optional ones (no window;
@@ -171,8 +154,8 @@ public enum PermissionPromptPolicy {
     ///   window, whose Grant is the click).
     /// - Never while Parley records, starts or transcribes, from anywhere but the repair window, and from there only
     ///   for a permission the recording needs right now: that window is the user fixing their recording on purpose.
-    ///   Calendar, notifications and screenshots wait for idle (spec §3.3: a prompt can sit over a shared screen,
-    ///   and System Settings' "Quit & Reopen" would stop the recording).
+    ///   Calendar and notifications wait for idle (a prompt can sit over a shared screen, and System Settings'
+    ///   "Quit & Reopen" would stop the recording).
     public static func mayRequest(
         _ kind: PermissionKind,
         origin: PermissionRequestOrigin,
@@ -213,23 +196,56 @@ extension CaptureReadiness {
     }
 }
 
-/// Whether a summary endpoint is on the local network, where macOS 15+ asks the user before Parley may connect
-/// (Local Network privacy). Loopback never asks. Such an endpoint is reached once on Settings' Save, so the prompt
-/// appears there and not after a meeting, when its summary runs.
+/// A summary endpoint and macOS 15+'s Local Network privacy: macOS asks before Parley's first connection to an
+/// address on the local network (loopback never asks). Whether a NAME is on the local network is known only once it
+/// resolves (`nas.lan`, `*.home.arpa`, a public name with a private address), so every endpoint that is not loopback
+/// is reached once on Settings' Save — while Parley is idle — and the prompt, if any, appears there, not after a
+/// meeting when its summary runs.
 public enum LocalNetworkEndpoint {
 
+    public enum Probe: Equatable, Sendable {
+        /// Loopback, or nothing to reach: no prompt can come.
+        case none
+        /// Reach it now (Parley is idle).
+        case now
+        /// Parley records, starts or transcribes: reach it at the next return to idle, never mid-call.
+        case whenIdle
+    }
+
+    public static func probe(endpoint: String, activity: PermissionActivity) -> Probe {
+        guard host(of: endpoint) != nil, !isLoopback(endpoint) else { return .none }
+        return activity == .idle ? .now : .whenIdle
+    }
+
+    /// Whether the address is certainly on the local network (the field's caption). A name that resolves to a
+    /// private address is not seen here; the probe on Save covers it.
     public static func needsPermission(_ endpoint: String) -> Bool {
-        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let withScheme = trimmed.contains("://") ? trimmed : "http://" + trimmed
-        guard let host = URLComponents(string: withScheme)?.host?.lowercased(), !host.isEmpty else { return false }
-        let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
-        if bare == "localhost" || bare.hasSuffix(".localhost") { return false }
+        guard let bare = host(of: endpoint), !isLoopback(endpoint) else { return false }
         if let v4 = ipv4(bare) { return isLocalIPv4(v4) }
         if bare.contains(":") { return isLocalIPv6(bare) }
-        // A name: `.local` is mDNS (local network); a single label resolves on the LAN, never the internet.
-        if bare.hasSuffix(".local") { return true }
+        if localSuffixes.contains(where: { bare.hasSuffix($0) }) { return true }
+        // A single label resolves on the LAN (search domains), never the internet.
         return !bare.contains(".")
+    }
+
+    /// Names reserved or conventional for private networks (RFC 6762 `.local`, RFC 8375 `.home.arpa`, ICANN's
+    /// `.internal`, and the common router defaults).
+    static let localSuffixes = [".local", ".home.arpa", ".internal", ".lan", ".home", ".localdomain", ".corp", ".intranet"]
+
+    public static func isLoopback(_ endpoint: String) -> Bool {
+        guard let bare = host(of: endpoint) else { return false }
+        if bare == "localhost" || bare.hasSuffix(".localhost") || bare == "::1" { return true }
+        if let v4 = ipv4(bare) { return v4[0] == 127 }
+        return false
+    }
+
+    /// The endpoint's host, lowercased and without IPv6 brackets; nil when there is none.
+    static func host(of endpoint: String) -> String? {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withScheme = trimmed.contains("://") ? trimmed : "http://" + trimmed
+        guard let host = URLComponents(string: withScheme)?.host?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
     }
 
     private static func ipv4(_ host: String) -> [Int]? {
@@ -242,7 +258,6 @@ public enum LocalNetworkEndpoint {
 
     private static func isLocalIPv4(_ o: [Int]) -> Bool {
         switch (o[0], o[1]) {
-        case (127, _): return false              // loopback
         case (10, _): return true
         case (172, 16...31): return true
         case (192, 168): return true
@@ -252,7 +267,6 @@ public enum LocalNetworkEndpoint {
     }
 
     private static func isLocalIPv6(_ host: String) -> Bool {
-        if host == "::1" { return false }
         let first = host.split(separator: ":", omittingEmptySubsequences: true).first.map(String.init) ?? ""
         guard let value = UInt16(first, radix: 16), host.first != ":" else { return false }
         if value & 0xFFC0 == 0xFE80 { return true }   // fe80::/10 link-local

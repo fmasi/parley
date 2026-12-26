@@ -61,7 +61,7 @@ final class LaunchGate {
         // Folder TCC is verified in SetupView.verifyFolderAccess() on Continue.
         // Every launch knows the whole state, optional rows included (no window for those: the menu and Settings read
         // them).
-        let report = permissionManager.launchReport(screenshots: ScreenshotPermission.featureShipped)
+        let report = permissionManager.launchReport()
         Logger.permissions.notice("""
             Launch permission check — mandatory missing: \(report.missingMandatory.map(\.rawValue), privacy: .public), \
             optional missing: \(report.missingOptional.map(\.rawValue), privacy: .public), \

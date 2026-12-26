@@ -50,7 +50,7 @@
     <string>Parley uses your calendar to suggest a name for the recording based on your current meeting.</string>
 
     <!-- macOS 14+: requestFullAccessToEvents (the only calendar request Parley makes) reads THIS key, not the one
-         above (kept for older readers). Without it the request is refused with no prompt (permission sweep). -->
+         above (kept for older readers). Without it the request is believed to be refused with no prompt: unverified until the fresh-user device test (gotcha 129). -->
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>Parley uses your calendar to suggest a name for the recording based on your current meeting.</string>
 

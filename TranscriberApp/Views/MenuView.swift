@@ -366,10 +366,14 @@ struct MenuView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // "Turn On" raises the system prompt: never while Parley records, starts or transcribes (no surprise prompts).
+            let busy = PermissionActivity.of(isIdle: appState.isIdle, startInFlight: coordinator.isStartInFlight) != .idle
             Button(warning.actionTitle ?? "") {
                 handleNotificationWarningAction(warning)
             }
             .controlSize(.small)
+            .disabled(warning == .canRequest && busy)
+            .help(warning == .canRequest && busy ? "Available when Parley isn't recording or transcribing." : "")
         }
         .padding(10)
         .background(

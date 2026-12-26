@@ -144,7 +144,7 @@ public final class PermissionManager {
         }
     }
 
-    /// The status of a permission by purpose: what the screenshot controller reads at a press, never prompting.
+    /// The status of a permission by purpose, never prompting.
     public func status(for kind: PermissionKind) -> PermissionStatus {
         switch kind.item {
         case .microphone: return microphone
@@ -155,22 +155,14 @@ public final class PermissionManager {
         }
     }
 
-    /// The capture's own answer outranks a preflight that may be cached for the process (gotcha 70): a screenshot
-    /// refused with `SCStreamError.userDeclined` marks Screen Recording off until a check says otherwise.
-    public func noteCaptureDeclined(_ item: PermissionItem) {
-        switch item {
-        case .microphone: microphone = .denied
-        case .systemAudioRecording: systemAudioRecording = .denied
-        case .screenRecording: screenRecording = .denied
-        case .calendar: calendar = .denied
-        case .notifications: notifications = .denied
-        }
-        Logger.permissions.info("Capture declined: \(item.rawValue, privacy: .public) marked off")
-    }
-
     /// Whether a click from `origin` may raise `kind`'s system prompt now (`PermissionPromptPolicy`).
     public func mayRequest(_ kind: PermissionKind, origin: PermissionRequestOrigin) async -> Bool {
         PermissionPromptPolicy.mayRequest(kind, origin: origin, activity: await activity(), source: systemAudioSource)
+    }
+
+    /// The same answer for a view that already knows what Parley is doing (a Grant button's enabled state).
+    public func mayRequest(_ kind: PermissionKind, origin: PermissionRequestOrigin, activity: PermissionActivity) -> Bool {
+        PermissionPromptPolicy.mayRequest(kind, origin: origin, activity: activity, source: systemAudioSource)
     }
 
     /// Raise `kind`'s system prompt — only when `PermissionPromptPolicy` allows it (no surprise prompts). Every request
@@ -192,9 +184,9 @@ public final class PermissionManager {
     }
 
     /// The launch check's findings for these rows, with the remembered skips.
-    public func launchReport(screenshots: Bool) -> PermissionPlan.LaunchReport {
+    public func launchReport() -> PermissionPlan.LaunchReport {
         PermissionPlan.launchReport(
-            rows: PermissionPlan.onboardingRows(source: systemAudioSource, screenshots: screenshots),
+            rows: PermissionPlan.onboardingRows(source: systemAudioSource),
             status: { status(for: $0) },
             skipped: skipped
         )

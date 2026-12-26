@@ -215,7 +215,7 @@ for these.
   - PASS: the caption under the field says macOS will ask on Save; the Local Network prompt appears on Save (Allow). The next recording's summary runs with no prompt. With `http://127.0.0.1:1234` no caption and no prompt.
 - [ ] **NP-06 Calendar prompt shows Parley's reason.**
   - Do: on the test account, Setup → Calendar → Grant.
-  - PASS: the macOS prompt appears (it did not before `NSCalendarsFullAccessUsageDescription`, if gotcha 127's suspicion holds) with Parley's sentence; after Allow, a meeting in progress names the naming panel's field.
+  - PASS: the macOS prompt appears with Parley's sentence. This is the device check of gotcha 129's unverified claim that without `NSCalendarsFullAccessUsageDescription` the request was refused with no prompt (record which build was tested); after Allow, a meeting in progress names the naming panel's field.
 
 ## P1 — tap healing
 

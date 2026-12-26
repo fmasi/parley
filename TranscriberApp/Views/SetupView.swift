@@ -29,7 +29,7 @@ struct SetupView: View {
     }
 
     private var rows: [PermissionPlanRow] {
-        PermissionPlan.onboardingRows(source: permissionManager.systemAudioSource, screenshots: ScreenshotPermission.featureShipped)
+        PermissionPlan.onboardingRows(source: permissionManager.systemAudioSource)
     }
     private var mandatoryRows: [PermissionPlanRow] { rows.filter { $0.tier == .mandatory } }
     private var optionalRows: [PermissionPlanRow] { rows.filter { $0.tier == .optional } }

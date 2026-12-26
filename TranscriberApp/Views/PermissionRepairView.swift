@@ -35,7 +35,6 @@ extension PermissionKind {
         case .microphone: return CapturePermission.microphone.tile
         case .systemAudioRecording: return CapturePermission.systemAudioRecording.tile
         case .screenRecording: return CapturePermission.screenRecording.tile
-        case .screenshotScreenRecording: return IconTile(systemImage: "camera.viewfinder", color: .teal)
         case .calendar: return IconTile(systemImage: "calendar", color: .orange)
         case .notifications: return IconTile(systemImage: "bell.badge.fill", color: .purple)
         }
@@ -77,6 +76,7 @@ func grantPermission(_ kind: PermissionKind, using manager: PermissionManager, o
     // CGRequestScreenCaptureAccess never prompts again after a first refusal.
     if kind.item == .screenRecording { PrivacyPane.screenRecording.open() }
     await manager.request(kind, origin: origin)
+    if kind == .microphone { NotificationCenter.default.post(name: .parleyMicrophoneAccessMayHaveChanged, object: nil) }
     // A System Audio request that ended without an answer (no prompt, still "never asked") can't be
     // fixed by asking again. `.denied` needs no help: the row already offers "Open Settings".
     if kind == .systemAudioRecording, manager.status(for: kind) == .notDetermined {

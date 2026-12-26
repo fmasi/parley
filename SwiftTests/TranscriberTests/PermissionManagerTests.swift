@@ -210,13 +210,19 @@ struct PermissionManagerTests {
         #expect(checker.requests.value == 0)
     }
 
-    @Test func aClickWhileIdleRequestsAndTheScreenshotPurposeAsksScreenRecording() async {
+    @Test func aClickWhileIdleRequests() async {
         let checker = CountingRequestChecker()
         let manager = PermissionManager(checker: checker)
-        #expect(await manager.request(.screenshotScreenRecording, origin: .onboarding))
-        #expect(checker.screenRequests.value == 1)
-        #expect(manager.status(for: .screenshotScreenRecording) == .authorized)
-        #expect(manager.status(for: .screenRecording) == .authorized)
+        #expect(await manager.request(.calendar, origin: .onboarding))
+        #expect(checker.requests.value == 1)
+        #expect(manager.status(for: .calendar) == .authorized)
+    }
+
+    @Test("the synchronous answer counts a start in flight as busy, as the async one does")
+    func synchronousAnswerFollowsTheActivity() {
+        let manager = PermissionManager(checker: CountingRequestChecker())
+        #expect(manager.mayRequest(.calendar, origin: .settings, activity: PermissionActivity.of(isIdle: true, startInFlight: false)))
+        #expect(!manager.mayRequest(.calendar, origin: .settings, activity: PermissionActivity.of(isIdle: true, startInFlight: true)))
     }
 
     @Test("the repair window may still ask for what the running recording needs")
@@ -230,24 +236,15 @@ struct PermissionManagerTests {
         #expect(checker.requests.value == 1)
     }
 
-    @Test("the capture's own refusal outranks a cached preflight")
-    func captureDeclinedMarksTheItemOff() async {
-        let manager = PermissionManager(checker: CountingRequestChecker())
-        await manager.checkAll()
-        #expect(manager.status(for: .screenshotScreenRecording) == .authorized)
-        manager.noteCaptureDeclined(.screenRecording)
-        #expect(manager.status(for: .screenshotScreenRecording) == .denied)
-    }
-
     @Test func launchReportReadsTheSkips() async {
         let manager = PermissionManager(checker: MockPermissionChecker(
             microphone: .authorized, screenRecording: .notDetermined, calendar: .notDetermined, notifications: .authorized))
         manager.systemAudioSource = .coreAudioTap
         await manager.checkAll()
         manager.skipped = [.calendar]
-        let report = manager.launchReport(screenshots: true)
+        let report = manager.launchReport()
         #expect(report.missingMandatory.isEmpty)
-        #expect(report.missingOptional == [.screenshotScreenRecording])
+        #expect(report.missingOptional.isEmpty)
         #expect(report.skippedOptional == [.calendar])
     }
 }
@@ -255,7 +252,6 @@ struct PermissionManagerTests {
 /// Counts every system request it is asked to make; every check answers granted.
 struct CountingRequestChecker: PermissionChecking {
     let requests = Counter()
-    let screenRequests = Counter()
 
     func checkMicrophone() -> PermissionStatus { .authorized }
     func checkScreenRecording() async -> PermissionStatus { .authorized }
@@ -264,7 +260,7 @@ struct CountingRequestChecker: PermissionChecking {
     func checkSystemAudioRecording() async -> PermissionStatus { .authorized }
 
     func requestMicrophone() async -> PermissionStatus { requests.increment(); return .authorized }
-    func requestScreenRecording() async -> PermissionStatus { requests.increment(); screenRequests.increment(); return .authorized }
+    func requestScreenRecording() async -> PermissionStatus { requests.increment(); return .authorized }
     func requestCalendar() async -> PermissionStatus { requests.increment(); return .authorized }
     func requestNotifications() async -> PermissionStatus { requests.increment(); return .authorized }
     func requestSystemAudioRecording() async -> PermissionStatus { requests.increment(); return .authorized }

@@ -189,8 +189,21 @@ public final class InputLevelMonitor: NSObject {
     /// Start monitoring the given device. Pass `nil` for system default.
     /// If already monitoring, stops the previous session first. Returns immediately; `status` becomes
     /// `.live` only once the new session is actually running.
+    /// The device the last `start` asked for, so a meter that stopped at `.noPermission` can start again.
+    @ObservationIgnored private var lastRequestedDevice: String?
+
+    /// `.noPermission` is final for that start: when microphone access may have changed (the app became active
+    /// again, a Grant in Settings), the picker calls this and the meter starts again once access is granted.
+    /// Reads the status only (the start checks it again); never requests it.
+    @MainActor
+    public func retryIfAccessGranted() {
+        guard status == .noPermission else { return }
+        start(deviceId: lastRequestedDevice)
+    }
+
     @MainActor
     public func start(deviceId: String?) {
+        lastRequestedDevice = deviceId
         let slot: Slot
         let old: Slot?
         lock.lock()                       // supersede and install in ONE critical section

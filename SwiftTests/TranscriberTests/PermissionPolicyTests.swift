@@ -7,7 +7,7 @@ import Testing
 struct PermissionPlanTests {
 
     @Test func tapOnboardingAsksMicAndSystemAudioAndOffersTheOptionalOnes() {
-        let rows = PermissionPlan.onboardingRows(source: .coreAudioTap, screenshots: false)
+        let rows = PermissionPlan.onboardingRows(source: .coreAudioTap)
         #expect(rows == [
             PermissionPlanRow(kind: .microphone, tier: .mandatory),
             PermissionPlanRow(kind: .systemAudioRecording, tier: .mandatory),
@@ -16,16 +16,10 @@ struct PermissionPlanTests {
         ])
     }
 
-    @Test func screenshotsAddAnOptionalScreenRecordingRowForATapUser() {
-        let rows = PermissionPlan.onboardingRows(source: .coreAudioTap, screenshots: true)
-        #expect(rows.last == PermissionPlanRow(kind: .screenshotScreenRecording, tier: .optional))
-        #expect(!rows.contains { $0.kind == .screenRecording }, "Screen Recording is never mandatory for the tap")
-    }
-
-    @Test func screenCaptureKitShowsScreenRecordingOnceInItsStrictestTier() {
-        let rows = PermissionPlan.onboardingRows(source: .screenCaptureKit, screenshots: true)
-        let screen = rows.filter { $0.kind.item == .screenRecording }
-        #expect(screen == [PermissionPlanRow(kind: .screenRecording, tier: .mandatory)])
+    @Test func screenCaptureKitAsksScreenRecordingAsMandatory() {
+        let rows = PermissionPlan.onboardingRows(source: .screenCaptureKit)
+        #expect(rows.filter { $0.tier == .mandatory }.map(\.kind) == [.microphone, .screenRecording])
+        #expect(!PermissionPlan.onboardingRows(source: .coreAudioTap).contains { $0.kind == .screenRecording })
     }
 
     @Test func theTapNeverRequiresScreenRecording() {
@@ -33,33 +27,32 @@ struct PermissionPlanTests {
     }
 
     @Test func everyPurposeMapsToOneSystemItem() {
-        #expect(PermissionKind.screenshotScreenRecording.item == .screenRecording)
         #expect(PermissionKind.screenRecording.item == .screenRecording)
-        #expect(PermissionKind.screenshotScreenRecording.capturePermission == nil)
+        #expect(PermissionKind.calendar.capturePermission == nil)
         for capture in CapturePermission.allCases { #expect(capture.kind.capturePermission == capture) }
         for kind in PermissionKind.allCases { #expect(!kind.why.isEmpty) }
     }
 
     @Test func launchReportSplitsMandatoryOptionalAndSkipped() {
-        let rows = PermissionPlan.onboardingRows(source: .coreAudioTap, screenshots: true)
+        let rows = PermissionPlan.onboardingRows(source: .coreAudioTap)
         let status: (PermissionKind) -> PermissionStatus = { kind in
             switch kind {
             case .microphone: return .authorized
             case .systemAudioRecording: return .notDetermined
             case .calendar: return .denied
-            case .notifications: return .authorized
-            case .screenRecording, .screenshotScreenRecording: return .notDetermined
+            case .notifications: return .notDetermined
+            case .screenRecording: return .notDetermined
             }
         }
-        let report = PermissionPlan.launchReport(rows: rows, status: status, skipped: [.screenshotScreenRecording])
+        let report = PermissionPlan.launchReport(rows: rows, status: status, skipped: [.notifications])
         #expect(report.missingMandatory == [.systemAudioRecording])
         #expect(report.missingOptional == [.calendar])
-        #expect(report.skippedOptional == [.screenshotScreenRecording])
+        #expect(report.skippedOptional == [.notifications])
     }
 
     @Test func storedSkipsAreReadTolerantly() {
-        #expect(PermissionPlan.skipped(fromStored: ["calendar", "bogus", "screenshotScreenRecording"])
-                == [.calendar, .screenshotScreenRecording])
+        #expect(PermissionPlan.skipped(fromStored: ["calendar", "bogus", "notifications"])
+                == [.calendar, .notifications])
         #expect(PermissionPlan.skipped(fromStored: []).isEmpty)
     }
 }
@@ -97,7 +90,7 @@ struct PermissionPromptPolicyTests {
         #expect(PermissionPromptPolicy.mayRequest(.systemAudioRecording, origin: .repairWindow, activity: .busy, source: .coreAudioTap))
         #expect(!PermissionPromptPolicy.mayRequest(.screenRecording, origin: .repairWindow, activity: .busy, source: .coreAudioTap))
         #expect(PermissionPromptPolicy.mayRequest(.screenRecording, origin: .repairWindow, activity: .busy, source: .screenCaptureKit))
-        for optional in [PermissionKind.calendar, .notifications, .screenshotScreenRecording] {
+        for optional in [PermissionKind.calendar, .notifications] {
             #expect(!PermissionPromptPolicy.mayRequest(optional, origin: .repairWindow, activity: .busy, source: .screenCaptureKit))
         }
     }
@@ -142,7 +135,8 @@ struct LocalNetworkEndpointTests {
     @Test(arguments: [
         "http://192.168.1.20:1234", "192.168.1.20:1234", "http://10.0.0.5/v1", "http://172.16.0.1",
         "http://172.31.255.255:8080", "http://169.254.10.10", "http://studio.local:1234", "http://mybox:1234",
-        "http://[fe80::1]:1234", "http://[fd12:3456::1]/v1",
+        "http://[fe80::1]:1234", "http://[fd12:3456::1]/v1", "http://nas.lan:1234", "http://box.home.arpa",
+        "http://llm.internal:8080", "http://router.home", "http://srv.localdomain",
     ])
     func localNetworkAddressesNeedThePermission(_ endpoint: String) {
         #expect(LocalNetworkEndpoint.needsPermission(endpoint))
@@ -152,7 +146,24 @@ struct LocalNetworkEndpointTests {
         "http://127.0.0.1:1234", "http://localhost:1234", "localhost:1234", "http://[::1]:1234",
         "https://api.openai.com/v1", "http://172.32.0.1", "http://8.8.8.8", "", "   ", "not a url ::",
     ])
-    func loopbackAndInternetDoNot(_ endpoint: String) {
+    func loopbackAndInternetAreNotCertainlyLocal(_ endpoint: String) {
         #expect(!LocalNetworkEndpoint.needsPermission(endpoint))
+    }
+
+    @Test("a Save mid-call never reaches the endpoint: it waits for idle")
+    func neverProbedWhileBusy() {
+        #expect(LocalNetworkEndpoint.probe(endpoint: "http://192.168.1.20:1234", activity: .busy) == .whenIdle)
+        #expect(LocalNetworkEndpoint.probe(endpoint: "https://nas.example.com", activity: .busy) == .whenIdle)
+        #expect(LocalNetworkEndpoint.probe(endpoint: "http://192.168.1.20:1234", activity: .idle) == .now)
+    }
+
+    @Test("every endpoint but loopback is reached on Save: a name's address is known only once it resolves")
+    func probedUnlessLoopback() {
+        #expect(LocalNetworkEndpoint.probe(endpoint: "https://llm.example.com/v1", activity: .idle) == .now)
+        for loopback in ["http://127.0.0.1:1234", "http://localhost:1234", "http://[::1]:1234", "http://127.8.0.1"] {
+            #expect(LocalNetworkEndpoint.probe(endpoint: loopback, activity: .idle) == .none)
+            #expect(LocalNetworkEndpoint.probe(endpoint: loopback, activity: .busy) == .none)
+        }
+        #expect(LocalNetworkEndpoint.probe(endpoint: "  ", activity: .idle) == .none)
     }
 }

@@ -41,6 +41,8 @@ struct SettingsView: View {
     @State private var summaryEnabled: Bool = false
     @State private var summaryProvider: SummaryProviderType = .openai
     @State private var summaryEndpoint: String = ""
+    /// A Save while busy left the Local Network check for the next return to idle (`LocalNetworkProbe`).
+    @State private var localNetworkProbeDeferred = false
     @State private var summaryApiKey: String = ""
     // #48: true once the async Keychain load in the body-level `.task` has actually returned.
     // `summaryApiKey` starts `""` and is only meaningfully "empty" once this is true — before
@@ -517,7 +519,11 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                if LocalNetworkEndpoint.needsPermission(trimmedSummaryEndpoint) {
+                if localNetworkProbeDeferred {
+                    Text("Parley is recording or transcribing: it reaches this address once it is idle, and macOS may ask then to let Parley use your local network.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if LocalNetworkEndpoint.needsPermission(trimmedSummaryEndpoint) {
                     // macOS 15+ asks before an app reaches the local network: asked on Save, not after a meeting.
                     Text("This address is on your local network. On Save, macOS asks once to let Parley reach it.")
                         .font(.caption)
@@ -545,6 +551,15 @@ struct SettingsView: View {
 
     // MARK: - Permissions
 
+    /// What Parley is doing, for the Grant buttons: a start in flight counts as busy (`PermissionPromptPolicy`).
+    private var permissionActivity: PermissionActivity {
+        PermissionActivity.of(isIdle: appState.isIdle, startInFlight: TranscriberApp.busyCoordinator?.isStartInFlight ?? false)
+    }
+
+    private func grantAllowed(_ kind: PermissionKind) -> Bool {
+        permissionManager.mayRequest(kind, origin: .settings, activity: permissionActivity)
+    }
+
     @ViewBuilder
     private var permissionsSections: some View {
         Section("Required to Record") {
@@ -553,7 +568,7 @@ struct SettingsView: View {
                 detail: "Record your voice during meetings",
                 status: permissionManager.microphone,
                 pane: .microphone,
-                grantEnabled: appState.isIdle,
+                grantEnabled: grantAllowed(.microphone),
                 onGrant: { Task { await grantPermission(PermissionKind.microphone, using: permissionManager, origin: .settings) } }
             )
             // The system-audio permission that matters depends on the capture method (#220).
@@ -564,7 +579,7 @@ struct SettingsView: View {
                 detail: systemAudio.detail,
                 status: permissionManager.status(of: systemAudio),
                 pane: systemAudio.pane,
-                grantEnabled: appState.isIdle,
+                grantEnabled: grantAllowed(systemAudio.kind),
                 onGrant: { Task { await grantPermission(systemAudio, using: permissionManager, origin: .settings) } }
             )
         }
@@ -574,7 +589,7 @@ struct SettingsView: View {
                 detail: "Suggest recording name from current meeting",
                 status: permissionManager.calendar,
                 pane: .calendar,
-                grantEnabled: appState.isIdle,
+                grantEnabled: grantAllowed(.calendar),
                 onGrant: { Task { await grantPermission(PermissionKind.calendar, using: permissionManager, origin: .settings) } }
             )
             PermissionSettingsRow(
@@ -582,20 +597,10 @@ struct SettingsView: View {
                 detail: "Alert you when transcription finishes",
                 status: permissionManager.notifications,
                 pane: .notifications,
-                grantEnabled: appState.isIdle,
+                grantEnabled: grantAllowed(.notifications),
                 onGrant: { Task { await grantPermission(PermissionKind.notifications, using: permissionManager, origin: .settings) } }
             )
-            if ScreenshotPermission.featureShipped, permissionManager.systemAudioSource != .screenCaptureKit {
-                PermissionSettingsRow(
-                    name: PermissionKind.screenshotScreenRecording.displayName,
-                    detail: PermissionKind.screenshotScreenRecording.why,
-                    status: permissionManager.status(for: .screenshotScreenRecording),
-                    pane: .screenRecording,
-                    grantEnabled: appState.isIdle,
-                    onGrant: { Task { await grantPermission(PermissionKind.screenshotScreenRecording, using: permissionManager, origin: .settings) } }
-                )
-            }
-            if !appState.isIdle {
+            if permissionActivity != .idle {
                 // No surprise prompts: a system prompt can sit over a shared screen mid-call.
                 Text("Grant is available when Parley isn't recording or transcribing.")
                     .font(.caption)
@@ -828,19 +833,6 @@ struct SettingsView: View {
     /// The remainder of Save once the chosen engine has been preflighted successfully: persists
     /// the Keychain-only API key (review fix 1, item 2 — the last persistent side effect that used
     /// to run before the preflight gate), commits `config` to disk, and everything that follows.
-    /// One request with no body to the user's own endpoint (no meeting content): its only purpose is that macOS
-    /// shows the Local Network prompt now. The answer is ignored.
-    private static func reachLocalEndpoint(_ endpoint: String) {
-        let text = endpoint.contains("://") ? endpoint : "http://" + endpoint
-        guard let url = URL(string: text) else { return }
-        var request = URLRequest(url: url, timeoutInterval: 5)
-        request.httpMethod = "HEAD"
-        Task.detached(priority: .utility) {
-            _ = try? await URLSession.shared.data(for: request)
-            Logger.config.info("Local-network summary endpoint reached on Save (for the macOS prompt)")
-        }
-    }
-
     private func commitSave(apiKeyToPersist: String?) {
         if let apiKeyToPersist {
             // #48: the key never goes into `config`/config.json — Keychain only.
@@ -848,10 +840,11 @@ struct SettingsView: View {
         }
         // No surprise prompts: an endpoint on the local network raises macOS's Local Network prompt at the first
         // connection. Reach it now, from the Save the user just clicked, so it is not asked after a meeting.
+        // Every endpoint but loopback: whether a NAME is on the local network is known only once it resolves.
         if let endpoint = config.summary?.endpoint, config.summary?.enabled == true,
-           endpoint != configManager.config.summary?.endpoint || configManager.config.summary?.enabled != true,
-           LocalNetworkEndpoint.needsPermission(endpoint) {
-            Self.reachLocalEndpoint(endpoint)
+           endpoint != configManager.config.summary?.endpoint || configManager.config.summary?.enabled != true {
+            localNetworkProbeDeferred = LocalNetworkProbe.afterSave(
+                endpoint: endpoint, appState: appState, coordinator: TranscriberApp.busyCoordinator) == .whenIdle
         }
         config.lastMicrophoneDeviceId = settingsMicId
         // Remembered by recordings since Settings opened (#315): never rolled back by this older copy.
