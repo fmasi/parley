@@ -297,6 +297,7 @@ docs/                  architecture, pipeline, parameters, gotchas
 ## Documentation
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — the four targets, the Core Audio tap, capture reliability and healing, the recording lifecycle, the record
+- [CHANGELOG.md](CHANGELOG.md) — what changed in each release, in plain words
 - [docs/pipeline.md](docs/pipeline.md) — end-to-end pipeline: recording → transcription → echo dedup → summary
 - [docs/parameters.md](docs/parameters.md) — every tunable parameter, with config keys and defaults
 - [docs/gotchas.md](docs/gotchas.md) — hard-won platform gotchas (macOS APIs, ScreenCaptureKit, XPC, audio formats)
