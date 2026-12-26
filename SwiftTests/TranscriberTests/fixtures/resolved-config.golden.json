@@ -10,6 +10,7 @@
     "diarization_compute_units": "all",
     "engine": "<os-resolved: speechAnalyzer on macOS 26+, else fluidAudio>",
     "launch_on_startup": true,
+    "live_transcript": "off",
     "meeting_sensing": "prompt",
     "meeting_sensing_ignored_apps": [],
     "merge_chunked_audio": true,
