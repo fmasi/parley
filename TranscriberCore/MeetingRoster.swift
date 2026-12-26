@@ -44,16 +44,19 @@ public struct MeetingRoster: Equatable, Sendable {
         public let isAllDay: Bool
         /// The user declined the event (their own attendee entry says so).
         public let declinedByMe: Bool
+        /// The event was cancelled (`EKEvent.status == .canceled`): it stays in the calendar, nobody meets.
+        public let isCancelled: Bool
         public let attendees: [Attendee]
         public let organizer: Attendee?
 
         public init(title: String?, start: Date, end: Date, isAllDay: Bool = false, declinedByMe: Bool = false,
-                    attendees: [Attendee], organizer: Attendee? = nil) {
+                    isCancelled: Bool = false, attendees: [Attendee], organizer: Attendee? = nil) {
             self.title = title
             self.start = start
             self.end = end
             self.isAllDay = isAllDay
             self.declinedByMe = declinedByMe
+            self.isCancelled = isCancelled
             self.attendees = attendees
             self.organizer = organizer
         }
@@ -66,25 +69,30 @@ public struct MeetingRoster: Equatable, Sendable {
     /// The people the invite lists on the other side, named or not. When no guest is marked as the user (invited
     /// through a group or an alias), one of the people is taken to be them: the count is then one less, never more.
     public let othersCount: Int
-    /// Guests left out of the count: declined, note-takers, rooms and resources, groups, not participants.
+    /// Guests left out of the count: declined, note-takers, rooms and resources, groups, not participants, and an
+    /// organizer who is not among the attendees (offered by name, not counted: organizers often only send the invite).
     public let leftOut: Int
+    /// Whether a guest is marked as the user. When none is, the user is taken to be among the people listed, so the
+    /// broadcast limit is on everyone listed.
+    public let userOnInvite: Bool
 
     /// The most people on the other side the roster aims a count or offers names for (#408). Above it the invite is a
     /// broadcast (an all-hands, a webinar), not a list of who will speak: nothing is offered.
     public static let maxOthers = 10
-    /// How long after the recording started an event may start and still be its meeting — the naming lookup's own
-    /// lookahead (`CalendarService.currentEventTitle`'s default).
-    public static let lookaheadMinutes = 10
 
-    public init(me: String?, others: [String], othersCount: Int, leftOut: Int) {
+    public init(me: String?, others: [String], othersCount: Int, leftOut: Int, userOnInvite: Bool = true) {
         self.me = me
         self.others = others
         self.othersCount = othersCount
         self.leftOut = leftOut
+        self.userOnInvite = userOnInvite
     }
 
-    /// Whether the invite is small enough to aim a count and offer names.
-    public var isUsable: Bool { othersCount >= 1 && othersCount <= Self.maxOthers }
+    /// Whether the invite is small enough to aim a count and offer names: at most `maxOthers` on the other side, or, with
+    /// no guest marked as the user, at most `maxOthers` people listed.
+    public var isUsable: Bool {
+        othersCount >= 1 && (userOnInvite ? othersCount : othersCount + 1) <= Self.maxOthers
+    }
 
     /// For the unified log: counts only, never a name (`.public`).
     public var summary: String {
@@ -102,17 +110,19 @@ public struct MeetingRoster: Equatable, Sendable {
         var seen = Set<String>()
         var people: [Attendee] = []
         var leftOut = 0
-        for guest in event.attendees + [event.organizer].compactMap({ $0 }) {
-            // The organizer is often among the attendees too: once per identity, else once per name.
-            let key = guest.identity.map { "id:" + $0.lowercased() } ?? displayName(guest.name).map { "name:" + fold($0) }
-            if let key {
-                guard seen.insert(key).inserted else { continue }
-            }
-            guard counts(guest) else {
+        for guest in event.attendees where seen.insert(dedupeKey(guest) ?? UUID().uuidString).inserted {
+            if counts(guest) { people.append(guest) } else { leftOut += 1 }
+        }
+        // The organizer is often among the attendees too (then seen above). One who is not counts only as the user: an
+        // organizer who is someone else often only sends the invite, so their name is offered but not counted.
+        var namedOnly: [Attendee] = []
+        if let organizer = event.organizer, seen.insert(dedupeKey(organizer) ?? UUID().uuidString).inserted {
+            if counts(organizer) && organizer.isCurrentUser {
+                people.append(organizer)
+            } else {
                 leftOut += 1
-                continue
+                if counts(organizer) { namedOnly.append(organizer) }
             }
-            people.append(guest)
         }
         let mine = people.first(where: \.isCurrentUser)
         let otherPeople = people.filter { !$0.isCurrentUser }
@@ -122,12 +132,29 @@ public struct MeetingRoster: Equatable, Sendable {
         var named: [String] = []
         var namedFolds = Set<String>()
         let myName = mine.flatMap { displayName($0.name) }
-        for guest in otherPeople {
+        for guest in otherPeople + namedOnly {
             guard let name = displayName(guest.name), namedFolds.insert(fold(name)).inserted else { continue }
+            // The user's own name is never offered for the other side.
             if let myName, fold(myName) == fold(name) { continue }
             named.append(name)
         }
-        return MeetingRoster(me: myName, others: named, othersCount: othersCount, leftOut: leftOut)
+        return MeetingRoster(me: myName, others: named, othersCount: othersCount, leftOut: leftOut,
+                             userOnInvite: mine != nil)
+    }
+
+    /// What tells two entries for one guest apart: a `mailto:` address is the guest; any other URL (a placeholder some
+    /// accounts give every guest) only together with the name; no URL, the name. nil when there is neither (never
+    /// merged with anyone).
+    static func dedupeKey(_ guest: Attendee) -> String? {
+        let name = displayName(guest.name).map(fold)
+        if let identity = guest.identity?.lowercased(), identity.hasPrefix("mailto:") {
+            let address = identity.dropFirst("mailto:".count)
+            if let at = address.firstIndex(of: "@"), at != address.startIndex, address.index(after: at) != address.endIndex {
+                return "mail:" + address
+            }
+        }
+        guard let name else { return nil }
+        return "name:" + (guest.identity?.lowercased() ?? "") + "|" + name
     }
 
     /// Whether a guest counts as a person expected on the call.
@@ -142,8 +169,14 @@ public struct MeetingRoster: Equatable, Sendable {
     /// taken for a bot ("Abbott" is no "bot"). Only markers no person's name is made of: a surname such as Gong is a
     /// person unless the phrase says recorder.
     static let noteTakerMarkers = [
-        "notetaker", "note taker", "note-taker", "bot", "meeting recorder", "gong recorder",
+        "notetaker", "note taker", "note-taker", "meeting recorder", "gong recorder",
         "fireflies", "fireflies.ai", "otter.ai", "read.ai", "tl;dv", "tldv", "meetgeek", "avoma", "circleback",
+    ]
+
+    /// "Bot" is a surname too (Dutch): a bot only beside a word that names what it does or whose it is.
+    static let botContext = [
+        "meeting", "notes", "note", "recorder", "recording", "transcript", "transcription", "assistant", "ai",
+        "zoom", "teams", "meet", "webex", "otter", "fathom", "fireflies", "gong", "notetaker",
     ]
 
     static func isNoteTaker(_ name: String?) -> Bool {
@@ -151,7 +184,8 @@ public struct MeetingRoster: Equatable, Sendable {
         // Words: letters, digits and the marker punctuation ("read.ai", "tl;dv") kept, everything else a break.
         let folded = " " + fold(name).map { $0.isLetter || $0.isNumber || ".;-".contains($0) ? String($0) : " " }
             .joined().split(separator: " ").joined(separator: " ") + " "
-        return noteTakerMarkers.contains { folded.contains(" \($0) ") }
+        if noteTakerMarkers.contains(where: { folded.contains(" \($0) ") }) { return true }
+        return folded.contains(" bot ") && botContext.contains { folded.contains(" \($0) ") }
     }
 
     /// The name to show for a guest: trimmed, one space between words, no control characters, at most 64 characters;
@@ -183,54 +217,56 @@ public struct MeetingRoster: Equatable, Sendable {
         return DateInterval(start: start, duration: max(60, min(lastEnd, 24 * 3600)))
     }
 
-    /// The meeting a recording was of: among the events the user has not declined and that are not all-day, one whose
-    /// title the recording is named after first (the naming lookup chose it); else the naming lookup's own rule at the
-    /// recording's start (`CalendarEventPicker`): the one in progress that started last, else the earliest that starts
-    /// within `lookaheadMinutes`. nil when none fits.
+    /// The meeting a recording was of, by how much of the recording each event covers: among the events that are not
+    /// all-day, cancelled or declined by the user, those covering at least `minimumShare` of the recording. One: it. More:
+    /// the one the recording is named after (its title gives exactly the recording's name), else the only one the user
+    /// is a guest of; otherwise none — a recording that ran across two meetings is no one meeting's, and nothing is
+    /// offered rather than the wrong invite.
     public static func pick(from events: [Event], window: DateInterval, sessionName: String?) -> Event? {
-        let start = window.start
-        let lookaheadEnd = start.addingTimeInterval(TimeInterval(lookaheadMinutes) * 60)
-        let fitting = events.filter { event in
-            guard !event.isAllDay, !event.declinedByMe, event.end > event.start else { return false }
-            let inProgress = event.start <= start && event.end > start
-            let upcoming = event.start > start && event.start <= lookaheadEnd
-            return inProgress || upcoming
+        let needed = window.duration * minimumShare
+        let covering = events.filter { event in
+            guard !event.isAllDay, !event.declinedByMe, !event.isCancelled, event.end > event.start else { return false }
+            let overlap = min(event.end, window.end).timeIntervalSince(max(event.start, window.start))
+            return overlap > 0 && overlap >= needed
         }
-        if let named = sessionName.map(fold), !named.isEmpty,
-           let titled = fitting.first(where: { event in
-               // The recording's name is the title sanitized and fitted to a file name: a prefix of it, folded.
-               guard let title = event.title else { return false }
-               let folded = fold(sanitizeFilename(title))
-               return !folded.isEmpty && folded.hasPrefix(named)
-           }) {
-            return titled
+        guard covering.count > 1 else { return covering.first }
+        if let named = sessionName.map(fold), !named.isEmpty {
+            let titled = covering.filter { event in event.title.map { recordingName(forTitle: $0) == named } ?? false }
+            if titled.count == 1 { return titled[0] }
         }
-        if let inProgress = fitting.filter({ $0.start <= start }).max(by: { $0.start < $1.start }) { return inProgress }
-        return fitting.min(by: { $0.start < $1.start })
+        let mine = covering.filter { $0.attendees.contains(where: \.isCurrentUser) || $0.organizer?.isCurrentUser == true }
+        return mine.count == 1 ? mine[0] : nil
+    }
+
+    /// How much of the recording an event must cover to be its meeting.
+    public static let minimumShare = 0.25
+
+    /// The recording name a calendar title gives, folded: sanitized and fitted exactly as a recording's start names it
+    /// (`SessionRenamer.newSessionId`).
+    static func recordingName(forTitle title: String) -> String {
+        let id = SessionRenamer.newSessionId(oldId: "000000", name: title)
+        return fold(String(id.dropFirst(6).drop(while: { $0 == "-" })))
     }
 }
 
 /// What the rename dialog does with a roster (#408), pure: the re-detect count it starts from, the line that says why,
 /// and the names a card offers.
 public enum RosterHints {
-    /// The count the other side's stepper starts from: the people the invite lists there when that is more than the
-    /// voices found (an invite cannot say who stayed away, so never fewer), within the stepper's 1…20. The mic's side
-    /// starts where it did: the invite cannot say who shares the user's microphone. Not once a re-detect stated a count
-    /// on the channel (`stated`): the user's own answer stands.
-    public static func countPrefill(track: String, detected: Int, roster: MeetingRoster?, stated: Bool) -> Int {
-        guard let raised = raisedCount(track: track, detected: detected, roster: roster, stated: stated) else {
-            return detected
-        }
-        return raised
+    /// The count the invite offers for the other side's stepper, never set without a click (the dialog's "use N"
+    /// button): the people the invite lists there when that is more than the voices found (an invite cannot say who
+    /// stayed away, so never fewer), within the stepper's 1…20. Not on the mic's side (the invite cannot say who shares
+    /// the user's microphone), nor once a re-detect stated a count on the channel (`stated`): the user's answer stands.
+    public static func inviteCount(track: String, detected: Int, roster: MeetingRoster?, stated: Bool) -> Int? {
+        raisedCount(track: track, detected: detected, roster: roster, stated: stated)
     }
 
-    /// Under the other side's row when the invite raised the count: where the number comes from, and that it is only a
-    /// start. nil when it did not.
-    public static func countNote(track: String, detected: Int, roster: MeetingRoster?, stated: Bool) -> String? {
-        guard let raised = raisedCount(track: track, detected: detected, roster: roster, stated: stated) else { return nil }
-        return "The calendar invite lists \(raised) other \(raised == 1 ? "person" : "people"), so the count starts at "
-            + "\(raised). Not everyone invited joins: lower it if fewer spoke."
+    /// The line beside the "use N" button: where the number comes from, and that it is only a guess.
+    public static func countNote(_ count: Int) -> String {
+        "The calendar invite lists \(count) other \(count == 1 ? "person" : "people"). Not everyone invited joins."
     }
+
+    /// The button that sets the stepper to the invite's count.
+    public static func countButton(_ count: Int) -> String { "Invite lists \(count): use \(count)" }
 
     private static func raisedCount(track: String, detected: Int, roster: MeetingRoster?, stated: Bool) -> Int? {
         guard track == "remote", !stated, let roster, roster.isUsable else { return nil }

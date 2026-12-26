@@ -661,16 +661,20 @@ test event in your own calendar with synthetic guests you control (your own seco
 colleague who agreed), never a real third party's meeting. The remote audio is a public podcast or
 video with two clear voices.
 
-- [ ] **RH-01 The count starts at the invite.** Event in progress, 4 guests besides you (all
+- [ ] **RH-01 The invite offers its count.** Event in progress, 4 guests besides you (all
       accepted or pending), recording named by it. Record ~3 min of the 2-voice podcast, stop. PASS:
-      the rename dialog opens at once; within a moment "Other side" shows 4 with the line "The
-      calendar invite lists 4 other people, so the count starts at 4. Not everyone invited joins:
-      lower it if fewer spoke."; "This side" shows what was found. Nothing re-detects on its own.
+      the rename dialog opens at once; "Other side" shows 2 (found) and STAYS 2 when the calendar
+      answers; a line "The calendar invite lists 4 other people. Not everyone invited joins." with a
+      button "Invite lists 4: use 4" appears. Click it: the stepper shows 4 and the line goes.
+      Nothing re-detects on its own.
 - [ ] **RH-02 Never fewer than found.** Same, but an event with 1 other guest. PASS: "Other side"
       shows the 2 voices found, no invite line.
+- [ ] **RH-02b Across two meetings.** Start recording 2 min before a 30-min event ends and keep it
+      going 25 min into the next one (each with other guests). PASS: the second event's guests are
+      offered. A recording split evenly over two events (neither its name) offers nothing.
 - [ ] **RH-03 Names offered, never filled.** In RH-01, each "Remote Speaker N" card shows "On the
       invite:" with the guests' names (a "Choose a name" menu above three); your own card shows your
-      name. PASS: no field changes until you click; a clicked name disappears from the other cards;
+      name. The cards do not jump when the names arrive (the row's space is held). PASS: no field changes until you click; a clicked name disappears from the other cards;
       a card you typed a name into shows none.
 - [ ] **RH-04 Left out of the count.** Add a declined guest, a room and a guest named "Notetaker
       (test)". PASS: the count and the names leave all three out.

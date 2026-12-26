@@ -94,10 +94,10 @@ final class CalendarService {
                     return
                 }
                 let store = EKEventStore()
-                // The naming lookup's window, at the recording's start: in progress then, or starting within the lookahead.
+                // Every event that can overlap the recording: from the naming lookup's lookback before its start to its end.
                 let predicate = store.predicateForEvents(
                     withStart: window.start.addingTimeInterval(-TimeInterval(CalendarEventPicker.lookbackHours) * 3600),
-                    end: window.start.addingTimeInterval(TimeInterval(MeetingRoster.lookaheadMinutes) * 60 + 60),
+                    end: window.end,
                     calendars: nil
                 )
                 let events = store.events(matching: predicate).map(Self.rosterEvent)
@@ -113,7 +113,7 @@ final class CalendarService {
                 } else {
                     Logger.state.notice("""
                         Calendar roster (\(Purpose.renameDialog.rawValue, privacy: .public)): \(found, privacy: .public), \
-                        none was the recording's
+                        no one event covered the recording
                         """)
                 }
                 continuation.resume(returning: roster)
@@ -122,13 +122,14 @@ final class CalendarService {
     }
 
     /// What the roster needs of an event, on the queue that read it: names, response, kind and role, whether the user
-    /// declined. The participant's URL only tells the organizer from a guest; it goes no further than `MeetingRoster.make`.
+    /// declined, whether it was cancelled. The participant's URL only tells the organizer from a guest; it goes no further than `MeetingRoster.make`.
     private static func rosterEvent(_ event: EKEvent) -> MeetingRoster.Event {
         let attendees = (event.attendees ?? []).map(attendee)
         let declinedByMe = event.attendees?.first(where: \.isCurrentUser)?.participantStatus == .declined
         return MeetingRoster.Event(
             title: event.title, start: event.startDate, end: event.endDate, isAllDay: event.isAllDay,
-            declinedByMe: declinedByMe, attendees: attendees, organizer: event.organizer.map(attendee))
+            declinedByMe: declinedByMe, isCancelled: event.status == .canceled, attendees: attendees,
+            organizer: event.organizer.map(attendee))
     }
 
     private static func attendee(_ participant: EKParticipant) -> MeetingRoster.Attendee {
@@ -156,7 +157,10 @@ final class CalendarService {
         case .nonParticipant: role = .nonParticipant
         default: role = .unknown
         }
-        return MeetingRoster.Attendee(name: participant.name, identity: participant.url.absoluteString,
+        // `url` is imported non-optional, but EventKit hands back participants without one: read through KVC, which
+        // answers nil instead of trapping (gotcha 128).
+        let url = participant.value(forKey: "URL") as? URL
+        return MeetingRoster.Attendee(name: participant.name, identity: url?.absoluteString,
                                       isCurrentUser: participant.isCurrentUser, kind: kind, response: response, role: role)
     }
 

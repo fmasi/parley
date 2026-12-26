@@ -95,6 +95,9 @@ struct RenameDialog: View {
     /// Who the calendar invite of the recording's meeting lists (#408), asked once the panel is up: nil until it
     /// answers, and when there is no invite, no access or nothing to ask (an import, the CLI). Memory only.
     @State private var roster: MeetingRoster?
+    /// The calendar has not answered yet: an unnamed card keeps the suggestion row's space, so the names land in place
+    /// instead of moving the cards under the pointer.
+    @State private var rosterPending = false
     let loadRoster: (@MainActor () async -> MeetingRoster?)?
 
     /// The transcript this dialog edits. State, not a constant: a Save that renamed the session but could not write
@@ -231,8 +234,7 @@ struct RenameDialog: View {
                     // re-evaluates this body on every stepper tick.
                     let detected = detectedCount(for: channel)
                     let stated = countStated(on: channel)
-                    let count = speakerCounts[channel]
-                        ?? RosterHints.countPrefill(track: channel, detected: detected, roster: roster, stated: stated)
+                    let count = speakerCounts[channel] ?? detected
                     HStack(spacing: 8) {
                         Text(channel == "local" ? "This side" : "Other side")
                             .font(.caption)
@@ -271,13 +273,21 @@ struct RenameDialog: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    // Where a count the invite raised comes from, while the stepper still shows it (#408).
-                    if speakerCounts[channel] == nil,
-                       let note = RosterHints.countNote(track: channel, detected: detected, roster: roster, stated: stated) {
-                        Text(note)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    // The invite's count, offered (#408): the stepper changes only on this click, never when the
+                    // calendar answers, so Re-detect always runs with the number on screen.
+                    if let invited = RosterHints.inviteCount(track: channel, detected: detected, roster: roster, stated: stated),
+                       count != invited {
+                        HStack(spacing: 6) {
+                            Text(RosterHints.countNote(invited))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button(RosterHints.countButton(invited)) { speakerCounts[channel] = invited }
+                                .font(.caption)
+                                .controlSize(.small)
+                                .disabled(rediarizing != nil)
+                        }
                     }
                     if let outcome = rediarizeOutcomes[channel] {
                         Text(EchoNotice.redetectOutcome(outcome))
@@ -892,7 +902,10 @@ struct RenameDialog: View {
         }
         .task {
             // The calendar can take seconds on an Exchange account: the panel is up meanwhile (#408).
-            if let loadRoster { roster = await loadRoster() }
+            guard let loadRoster else { return }
+            rosterPending = true
+            roster = await loadRoster()
+            rosterPending = false
         }
         .task {
             // Off the main actor: a long meeting's transcript is several hundred KB.
@@ -1095,7 +1108,15 @@ struct RenameDialog: View {
             RosterHints.suggestions(forRow: entry.id, field: entry.displayName, track: track, roster: roster,
                                     fields: speakers.map(\.displayName), isEchoRow: echo.voice(forRow: entry.id) != nil)
         } ?? []
-        if !names.isEmpty {
+        if names.isEmpty, rosterPending, channel(of: entry) != nil, echo.voice(forRow: entry.id) == nil,
+           SpeakerNameCarryOver.isPipelineLabel(entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines))
+            || entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Space held while the calendar answers.
+            Button("On the invite:") {}
+                .font(.caption)
+                .controlSize(.small)
+                .hidden()
+        } else if !names.isEmpty {
             HStack(spacing: 6) {
                 Text("On the invite:")
                     .font(.caption)

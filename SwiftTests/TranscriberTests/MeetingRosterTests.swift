@@ -11,9 +11,10 @@ struct MeetingRosterTests {
 
     private func event(_ attendees: [Attendee], organizer: Attendee? = nil, title: String? = "weekly sync",
                        from: TimeInterval = -300, to: TimeInterval = 3300, allDay: Bool = false,
-                       declinedByMe: Bool = false) -> MeetingRoster.Event {
+                       declinedByMe: Bool = false, cancelled: Bool = false) -> MeetingRoster.Event {
         MeetingRoster.Event(title: title, start: start.addingTimeInterval(from), end: start.addingTimeInterval(to),
-                            isAllDay: allDay, declinedByMe: declinedByMe, attendees: attendees, organizer: organizer)
+                            isAllDay: allDay, declinedByMe: declinedByMe, isCancelled: cancelled,
+                            attendees: attendees, organizer: organizer)
     }
 
     private let me = Attendee(name: "Pat Example", identity: "mailto:pat@example.test", isCurrentUser: true)
@@ -40,10 +41,37 @@ struct MeetingRosterTests {
         let roster = try #require(MeetingRoster.make(from: event([me, ana], organizer: ana)))
         #expect(roster.othersCount == 1)
         #expect(roster.others == ["Ana Sample"])
-        // An organizer who is not among the attendees is a guest too.
+        // An organizer who is not among the attendees often only sent the invite: offered by name, not counted.
         let withOrganizer = try #require(MeetingRoster.make(from: event([me, ana], organizer: ben)))
-        #expect(withOrganizer.othersCount == 2)
+        #expect(withOrganizer.othersCount == 1)
         #expect(withOrganizer.others == ["Ana Sample", "Ben Sample"])
+        #expect(withOrganizer.leftOut == 1)
+        // The user as the organizer, not among the attendees, is the user.
+        let mine = try #require(MeetingRoster.make(from: event([ana, ben], organizer: me)))
+        #expect(mine.me == "Pat Example")
+        #expect(mine.othersCount == 2)
+        #expect(mine.userOnInvite)
+    }
+
+    @Test func withNoAddressEntriesAreMatchedByName() throws {
+        // Identity nil on both: the organizer listed among the attendees is one person.
+        let anaNoURL = Attendee(name: "Ana Sample")
+        let roster = try #require(MeetingRoster.make(from: event([me, anaNoURL, ben], organizer: Attendee(name: "ana sample"))))
+        #expect(roster.othersCount == 2)
+        #expect(roster.leftOut == 0)
+    }
+
+    @Test func aPlaceholderURLSharedByGuestsDoesNotMergeThem() throws {
+        // Some accounts give every guest the same non-mail URL: it says nothing about who they are.
+        let a = Attendee(name: "Ana Sample", identity: "invalid:nomail")
+        let b = Attendee(name: "Ben Sample", identity: "invalid:nomail")
+        let roster = try #require(MeetingRoster.make(from: event([me, a, b])))
+        #expect(roster.othersCount == 2)
+        #expect(roster.others == ["Ana Sample", "Ben Sample"])
+        // A mailto: without an address is no address either.
+        let c = Attendee(name: "Cleo Sample", identity: "mailto:")
+        let d = Attendee(name: "Dan Sample", identity: "mailto:")
+        #expect(try #require(MeetingRoster.make(from: event([me, c, d]))).othersCount == 2)
     }
 
     @Test func declinedRoomsGroupsAndNonParticipantsAreLeftOut() throws {
@@ -68,11 +96,11 @@ struct MeetingRosterTests {
 
     @Test func noteTakersAreLeftOutButNamesThatOnlyContainAMarkerAreNot() throws {
         let bots = ["Fireflies.ai Notetaker", "Read.ai meeting notes", "tl;dv recorder", "Ana's Note Taker", "Zoom Bot",
-                    "Otter.ai", "Gong Recorder"].map { Attendee(name: $0) }
-        let people = ["Abbott Sample", "Lee Gong", "Robotham Sample"].map { Attendee(name: $0) }
+                    "Otter.ai", "Gong Recorder", "Meeting Bot"].map { Attendee(name: $0) }
+        let people = ["Abbott Sample", "Lee Gong", "Robotham Sample", "Jan Bot"].map { Attendee(name: $0) }
         let roster = try #require(MeetingRoster.make(from: event([me] + bots + people)))
-        #expect(roster.others == ["Abbott Sample", "Lee Gong", "Robotham Sample"])
-        #expect(roster.othersCount == 3)
+        #expect(roster.others == ["Abbott Sample", "Lee Gong", "Robotham Sample", "Jan Bot"])
+        #expect(roster.othersCount == 4)
         #expect(roster.leftOut == bots.count)
     }
 
@@ -117,6 +145,13 @@ struct MeetingRosterTests {
         #expect(!roster.isUsable)
         let ten = try #require(MeetingRoster.make(from: event([me] + crowd.prefix(10))))
         #expect(ten.isUsable)
+        // With no guest marked as the user, the limit is on everyone listed.
+        let tenListed = try #require(MeetingRoster.make(from: event(Array(crowd.prefix(10)))))
+        #expect(tenListed.othersCount == 9)
+        #expect(tenListed.isUsable)
+        let elevenListed = try #require(MeetingRoster.make(from: event(crowd)))
+        #expect(elevenListed.othersCount == 10)
+        #expect(!elevenListed.isUsable)
     }
 
     @Test func theSummaryHoldsCountsNeverNames() throws {
@@ -130,40 +165,66 @@ struct MeetingRosterTests {
 
     private var window: DateInterval { DateInterval(start: start, duration: 3600) }
 
-    @Test func theEventInProgressAtTheStartThatStartedLastIsChosen() {
-        let early = event([me, ana], title: "early", from: -3600, to: 1800)
-        let later = event([me, ben], title: "later", from: -600, to: 1800)
-        #expect(MeetingRoster.pick(from: [early, later], window: window, sessionName: nil)?.title == "later")
+    @Test func theEventCoveringTheRecordingIsChosenNotTheOneInProgressAtItsStart() {
+        // Recording 09:58–10:28; a 09:00–10:00 standup and a 10:00–10:30 one-to-one.
+        let window = DateInterval(start: start, duration: 30 * 60)
+        let standup = event([me, ana, ben], title: "standup", from: -58 * 60, to: 2 * 60)
+        let oneToOne = event([me, ana], title: "one to one", from: 2 * 60, to: 32 * 60)
+        #expect(MeetingRoster.pick(from: [standup, oneToOne], window: window, sessionName: nil)?.title == "one to one")
+        #expect(MeetingRoster.pick(from: [standup], window: window, sessionName: nil) == nil)
     }
 
-    @Test func anEventStartingWithinTheLookaheadIsChosenWhenNoneIsInProgress() {
-        let soon = event([me, ana], title: "soon", from: 300, to: 3600)
-        let tooLate = event([me, ben], title: "too late", from: 11 * 60, to: 3600)
-        #expect(MeetingRoster.pick(from: [tooLate, soon], window: window, sessionName: nil)?.title == "soon")
-        #expect(MeetingRoster.pick(from: [tooLate], window: window, sessionName: nil) == nil)
+    @Test func aRecordingSpanningTwoMeetingsIsNoOnesMeeting() {
+        // 60 minutes over two 30-minute meetings, neither named nor the user's alone.
+        let first = event([me, ana], title: "first", from: 0, to: 1800)
+        let second = event([me, ben], title: "second", from: 1800, to: 3600)
+        #expect(MeetingRoster.pick(from: [first, second], window: window, sessionName: nil) == nil)
+        #expect(MeetingRoster.pick(from: [first, second], window: window, sessionName: "standup") == nil)
     }
 
-    @Test func anEndedAllDayOrDeclinedEventIsNeverChosen() {
+    @Test func ofTwoCoveringEventsTheOneTheUserIsAGuestOfIsChosen() {
+        let shared = event([ana, ben], title: "a colleague's block", from: -600, to: 3600)
+        let mine = event([me, ana], title: "mine", from: 0, to: 3600)
+        #expect(MeetingRoster.pick(from: [shared, mine], window: window, sessionName: nil)?.title == "mine")
+        let organized = event([ana], organizer: me, title: "organized", from: 0, to: 3600)
+        #expect(MeetingRoster.pick(from: [shared, organized], window: window, sessionName: nil)?.title == "organized")
+    }
+
+    @Test func anEndedAllDayCancelledOrDeclinedEventIsNeverChosen() {
         let ended = event([me, ana], from: -3600, to: 0)
         let allDay = event([me, ana], from: -3600, to: 7200, allDay: true)
         let declined = event([me, ana], from: -300, to: 3000, declinedByMe: true)
-        #expect(MeetingRoster.pick(from: [ended, allDay, declined], window: window, sessionName: nil) == nil)
+        let cancelled = event([me, ana], from: -300, to: 3000, cancelled: true)
+        #expect(MeetingRoster.pick(from: [ended, allDay, declined, cancelled], window: window, sessionName: nil) == nil)
     }
 
-    @Test func theEventTheRecordingIsNamedAfterWinsOverTheRule() {
-        let named = event([me, ana], title: "Ana / Ben: review", from: -3600, to: 1800)
-        let later = event([me, ben], title: "other", from: -600, to: 1800)
-        #expect(MeetingRoster.pick(from: [named, later], window: window, sessionName: "ana ben review")?.title
+    @Test func ofTwoCoveringEventsTheOneTheRecordingIsNamedAfterWins() {
+        let named = event([me, ana], title: "Ana / Ben: review", from: -600, to: 3600)
+        let other = event([me, ben], title: "other", from: 0, to: 3600)
+        #expect(MeetingRoster.pick(from: [named, other], window: window, sessionName: "ana ben review")?.title
                 == "Ana / Ben: review")
-        // A name that matches no title: the rule decides.
-        #expect(MeetingRoster.pick(from: [named, later], window: window, sessionName: "standup")?.title == "other")
-        // An unnamed recording: the rule decides.
-        #expect(MeetingRoster.pick(from: [named, later], window: window, sessionName: "")?.title == "other")
+        // Exact, not a prefix: "ana" names neither.
+        #expect(MeetingRoster.pick(from: [named, other], window: window, sessionName: "ana") == nil)
+        // A name that matches no title, or none: neither is chosen.
+        #expect(MeetingRoster.pick(from: [named, other], window: window, sessionName: "standup") == nil)
+        #expect(MeetingRoster.pick(from: [named, other], window: window, sessionName: "") == nil)
     }
 
-    @Test func theNamedEventMustStillFitTheRecordingsStart() {
-        let yesterday = event([me, ana], title: "weekly sync", from: -86_400, to: -82_800)
-        #expect(MeetingRoster.pick(from: [yesterday], window: window, sessionName: "weekly sync") == nil)
+    @Test func aTitleFittedToTheFileNameLimitStillMatches() {
+        let long = String(repeating: "planning ", count: 40)
+        let id = SessionRenamer.newSessionId(oldId: "000000", name: long)
+        let name = String(id.dropFirst(7))
+        #expect(name.count < long.count)
+        let named = event([me, ana], title: long, from: -600, to: 3600)
+        let other = event([me, ben], title: "other", from: 0, to: 3600)
+        #expect(MeetingRoster.pick(from: [named, other], window: window, sessionName: name)?.title == long)
+    }
+
+    @Test func anEventMustCoverAQuarterOfTheRecording() {
+        let brief = event([me, ana], title: "brief", from: 50 * 60, to: 64 * 60)   // 10 of 60 minutes
+        #expect(MeetingRoster.pick(from: [brief], window: window, sessionName: nil) == nil)
+        let enough = event([me, ana], title: "enough", from: 45 * 60, to: 75 * 60) // 15 of 60
+        #expect(MeetingRoster.pick(from: [enough], window: window, sessionName: nil)?.title == "enough")
     }
 
     // MARK: - The recording's span
@@ -198,42 +259,30 @@ struct MeetingRosterTests {
         MeetingRoster(me: "Pat Example", others: (1...max(others, 1)).map { "Guest \($0)" }, othersCount: others, leftOut: 0)
     }
 
-    @Test func theOtherSidesCountStartsAtTheInviteWhenItListsMore() {
-        #expect(RosterHints.countPrefill(track: "remote", detected: 2, roster: roster(others: 4), stated: false) == 4)
-        #expect(RosterHints.countNote(track: "remote", detected: 2, roster: roster(others: 4), stated: false)
-                == "The calendar invite lists 4 other people, so the count starts at 4. Not everyone invited joins: "
-                    + "lower it if fewer spoke.")
+    @Test func theInviteOffersItsCountWhenItListsMore() {
+        #expect(RosterHints.inviteCount(track: "remote", detected: 2, roster: roster(others: 4), stated: false) == 4)
+        #expect(RosterHints.countNote(4) == "The calendar invite lists 4 other people. Not everyone invited joins.")
+        #expect(RosterHints.countNote(1) == "The calendar invite lists 1 other person. Not everyone invited joins.")
+        #expect(RosterHints.countButton(4) == "Invite lists 4: use 4")
     }
 
     @Test func neverFewerThanTheVoicesFound() {
-        #expect(RosterHints.countPrefill(track: "remote", detected: 3, roster: roster(others: 2), stated: false) == 3)
-        #expect(RosterHints.countPrefill(track: "remote", detected: 3, roster: roster(others: 3), stated: false) == 3)
-        #expect(RosterHints.countNote(track: "remote", detected: 3, roster: roster(others: 3), stated: false) == nil)
+        #expect(RosterHints.inviteCount(track: "remote", detected: 3, roster: roster(others: 2), stated: false) == nil)
+        #expect(RosterHints.inviteCount(track: "remote", detected: 3, roster: roster(others: 3), stated: false) == nil)
     }
 
     @Test func theMicsSideIsLeftAsFound() {
-        #expect(RosterHints.countPrefill(track: "local", detected: 1, roster: roster(others: 4), stated: false) == 1)
-        #expect(RosterHints.countNote(track: "local", detected: 1, roster: roster(others: 4), stated: false) == nil)
+        #expect(RosterHints.inviteCount(track: "local", detected: 1, roster: roster(others: 4), stated: false) == nil)
     }
 
     @Test func aCountAReDetectStatedStands() {
-        #expect(RosterHints.countPrefill(track: "remote", detected: 2, roster: roster(others: 4), stated: true) == 2)
-        #expect(RosterHints.countNote(track: "remote", detected: 2, roster: roster(others: 4), stated: true) == nil)
+        #expect(RosterHints.inviteCount(track: "remote", detected: 2, roster: roster(others: 4), stated: true) == nil)
     }
 
-    @Test func noRosterOrABroadcastChangesNothing() {
-        #expect(RosterHints.countPrefill(track: "remote", detected: 2, roster: nil, stated: false) == 2)
-        #expect(RosterHints.countPrefill(track: "remote", detected: 2, roster: roster(others: 11), stated: false) == 2)
-        #expect(RosterHints.countNote(track: "remote", detected: 1, roster: roster(others: 1), stated: false) == nil)
-    }
-
-    @Test func theNoteCountsInTheRightNumber() {
-        let one = MeetingRoster(me: nil, others: [], othersCount: 2, leftOut: 0)
-        #expect(RosterHints.countNote(track: "remote", detected: 1, roster: one, stated: false)?
-            .hasPrefix("The calendar invite lists 2 other people") == true)
-        let note = RosterHints.countNote(track: "remote", detected: 0, roster: MeetingRoster(
-            me: nil, others: [], othersCount: 1, leftOut: 0), stated: false)
-        #expect(note?.hasPrefix("The calendar invite lists 1 other person,") == true)
+    @Test func noRosterOrABroadcastOffersNoCount() {
+        #expect(RosterHints.inviteCount(track: "remote", detected: 2, roster: nil, stated: false) == nil)
+        #expect(RosterHints.inviteCount(track: "remote", detected: 2, roster: roster(others: 11), stated: false) == nil)
+        #expect(RosterHints.inviteCount(track: "remote", detected: 0, roster: roster(others: 1), stated: false) == 1)
     }
 
     // MARK: - The names
