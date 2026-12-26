@@ -1,0 +1,250 @@
+import Foundation
+
+/// `metadata.screenshots` and `metadata.marks` (§6.3, §6.4): the journal folded into the record at finalize, read back by
+/// the Meetings window, the index and the MCP server, rewritten by a session rename, and carried as found by every
+/// later writer of the transcript.
+public enum ScreenshotMetadata {
+    public static let key = "screenshots"
+    public static let marksKey = "marks"
+    public static let startTriggerKey = "start_trigger"
+    public static let version = 1
+
+    /// An image in the folder that no journal line names (a crash between its rename and its line): placed by its
+    /// creation date, marked approximate.
+    public struct OrphanImage: Equatable, Sendable {
+        public let name: String
+        public let created: Date
+        public let bytes: Int
+        public let sha256: String?
+
+        public init(name: String, created: Date, bytes: Int, sha256: String?) {
+            self.name = name
+            self.created = created
+            self.bytes = bytes
+            self.sha256 = sha256
+        }
+    }
+
+    /// What finalize looked at in the folder, off main and bounded.
+    public struct FolderLook: Equatable, Sendable {
+        public var journal: ScreenshotJournal.Contents
+        /// The session's images on disk, by name (journal lines' or not).
+        public var imagesOnDisk: [OrphanImage]
+        public var journalExists: Bool
+
+        public init(journal: ScreenshotJournal.Contents = .init(), imagesOnDisk: [OrphanImage] = [], journalExists: Bool = false) {
+            self.journal = journal
+            self.imagesOnDisk = imagesOnDisk
+            self.journalExists = journalExists
+        }
+
+        public static let empty = FolderLook()
+    }
+
+    public struct Folded {
+        public var screenshots: [String: Any]?
+        public var marks: [[String: Any]]?
+        /// `metadata.start_trigger`: the journal's first start line.
+        public var startTrigger: String?
+    }
+
+    /// The journal (and the images no line names) as the record's two blocks. nil blocks when there is nothing to say.
+    public static func fold(_ look: FolderLook, sessionID: String, chunkStarts: [Int: Date], meetingStart: Date) -> Folded {
+        var items: [[String: Any]] = []
+        var refused: [[String: Any]] = []
+        var marks: [[String: Any]] = []
+        var named: Set<String> = []
+        var startTrigger: String?
+
+        func place(_ chunk: Int, _ offset: Double, into object: inout [String: Any]) {
+            switch ScreenshotTimeline.place(chunk: chunk, chunkOffsetSeconds: offset, chunkStarts: chunkStarts,
+                                            meetingStart: meetingStart) {
+            case .clock(let seconds):
+                object["offset_seconds"] = rounded(seconds)
+                object["time_source"] = "clock"
+            case .unplaced:
+                object["time_source"] = "unplaced"
+            }
+        }
+
+        for entry in look.journal.entries {
+            switch entry {
+            case .shot(let shot):
+                // The same image twice (a line appended again after a retry): the first line stands.
+                guard named.insert(shot.image.file).inserted else { continue }
+                var item: [String: Any] = [
+                    "n": shot.number, "file": shot.image.file, "trigger": shot.trigger.rawValue, "rule": shot.rule.rawValue,
+                    "pixels": [shot.image.pixelWidth, shot.image.pixelHeight], "bytes": shot.image.bytes,
+                    "sha256": shot.image.sha256, "format": shot.image.format,
+                ]
+                if let app = shot.app { item["app"] = app }
+                place(shot.reading.chunk, shot.reading.chunkOffsetSeconds, into: &item)
+                items.append(item)
+            case .refused(let refusal):
+                var item: [String: Any] = ["reason": refusal.reason.rawValue, "trigger": refusal.trigger.rawValue]
+                place(refusal.chunk, refusal.chunkOffsetSeconds, into: &item)
+                refused.append(item)
+            case .mark(let mark):
+                var item: [String: Any] = ["n": mark.number, "trigger": mark.trigger.rawValue]
+                place(mark.chunk, mark.chunkOffsetSeconds, into: &item)
+                marks.append(item)
+            case .start(let trigger):
+                if startTrigger == nil { startTrigger = trigger.rawValue }
+            }
+        }
+
+        for image in look.imagesOnDisk where !named.contains(image.name) {
+            guard let number = ScreenshotFiles.imageNumber(image.name, sessionID: sessionID) else { continue }
+            var item: [String: Any] = ["n": number, "file": image.name, "bytes": image.bytes, "format": "heic",
+                                       "time_source": "file_date", "approximate": true,
+                                       "offset_seconds": rounded(max(0, image.created.timeIntervalSince(meetingStart)))]
+            if let sha = image.sha256 { item["sha256"] = sha }
+            items.append(item)
+        }
+
+        // Shown in time order, unplaced ones at the end (never dropped); ties by number.
+        func sortKey(_ item: [String: Any]) -> (Double, Int) {
+            ((item["offset_seconds"] as? Double) ?? .infinity, (item["n"] as? Int) ?? 0)
+        }
+        items.sort { sortKey($0) < sortKey($1) }
+        refused.sort { sortKey($0).0 < sortKey($1).0 }
+        marks.sort { sortKey($0) < sortKey($1) }
+
+        var folded = Folded()
+        if !items.isEmpty || !refused.isEmpty || look.journal.skipped > 0 || !look.journal.keptAside.isEmpty {
+            var block: [String: Any] = ["version": version, "items": items, "refused": refused,
+                                        "journal_lines_skipped": look.journal.skipped]
+            if !look.journal.keptAside.isEmpty { block["journal_lines_kept_aside"] = look.journal.keptAside }
+            folded.screenshots = block
+        }
+        if !marks.isEmpty { folded.marks = marks }
+        folded.startTrigger = startTrigger
+        return folded
+    }
+
+    /// Puts the folded blocks into `metadata`. With no journal (a finalize run again after the first one deleted it),
+    /// the blocks the transcript on disk already holds are kept instead, so a re-run never drops a recording's screenshots.
+    public static func apply(_ look: FolderLook, sessionID: String, chunkStarts: [Int: Date], meetingStart: Date,
+                             previousMetadata: [String: Any]?, to metadata: inout [String: Any]) {
+        let folded = fold(look, sessionID: sessionID, chunkStarts: chunkStarts, meetingStart: meetingStart)
+        if look.journalExists || folded.screenshots != nil || folded.marks != nil {
+            if let screenshots = folded.screenshots { metadata[key] = screenshots }
+            if let marks = folded.marks { metadata[marksKey] = marks }
+        }
+        if let trigger = folded.startTrigger { metadata[startTriggerKey] = trigger }
+        if metadata[startTriggerKey] == nil, let previous = previousMetadata?[startTriggerKey] { metadata[startTriggerKey] = previous }
+        if metadata[key] == nil, let previous = previousMetadata?[key] { metadata[key] = previous }
+        if metadata[marksKey] == nil, let previous = previousMetadata?[marksKey] { metadata[marksKey] = previous }
+    }
+
+    // MARK: - Reading
+
+    /// One screenshot as the record lists it.
+    public struct Item: Equatable, Sendable {
+        public let number: Int
+        public let file: String
+        /// nil when unplaced.
+        public let offsetSeconds: Double?
+        public let timeSource: String
+        public let app: String?
+        public let rule: ScreenshotTargetRule?
+        public let pixelWidth: Int?
+        public let pixelHeight: Int?
+        public let bytes: Int?
+        public let sha256: String?
+
+        public init(number: Int, file: String, offsetSeconds: Double?, timeSource: String, app: String?,
+                    rule: ScreenshotTargetRule?, pixelWidth: Int?, pixelHeight: Int?, bytes: Int?, sha256: String?) {
+            self.number = number
+            self.file = file
+            self.offsetSeconds = offsetSeconds
+            self.timeSource = timeSource
+            self.app = app
+            self.rule = rule
+            self.pixelWidth = pixelWidth
+            self.pixelHeight = pixelHeight
+            self.bytes = bytes
+            self.sha256 = sha256
+        }
+
+        /// "Zoom" for `us.zoom.xos`; the bundle id when no meeting family has it; nil for a display.
+        public var appDisplayName: String? {
+            guard let app else { return nil }
+            return MeetingApps.classify(bundleID: app)?.displayName ?? app
+        }
+    }
+
+    public struct Refused: Equatable, Sendable {
+        public let offsetSeconds: Double?
+        public let reason: ScreenshotRefusalReason
+    }
+
+    public struct Mark: Equatable, Sendable {
+        public let number: Int
+        public let offsetSeconds: Double?
+    }
+
+    public struct Record: Equatable, Sendable {
+        public var items: [Item] = []
+        public var refused: [Refused] = []
+        public var marks: [Mark] = []
+
+        public var isEmpty: Bool { items.isEmpty && refused.isEmpty && marks.isEmpty }
+    }
+
+    /// What `metadata` says, read tolerantly: an item missing its number or file is skipped, never the block.
+    public static func read(_ metadata: [String: Any]?) -> Record {
+        var record = Record()
+        let block = metadata?[key] as? [String: Any]
+        for raw in (block?["items"] as? [Any]) ?? [] {
+            guard let o = raw as? [String: Any], let n = intValue(o["n"]), let file = o["file"] as? String else { continue }
+            let pixels = (o["pixels"] as? [Any])?.compactMap(intValue)
+            record.items.append(Item(number: n, file: file, offsetSeconds: doubleValue(o["offset_seconds"]),
+                                     timeSource: (o["time_source"] as? String) ?? "clock", app: o["app"] as? String,
+                                     rule: (o["rule"] as? String).flatMap(ScreenshotTargetRule.init(rawValue:)),
+                                     pixelWidth: pixels?.count == 2 ? pixels?[0] : nil,
+                                     pixelHeight: pixels?.count == 2 ? pixels?[1] : nil,
+                                     bytes: intValue(o["bytes"]), sha256: o["sha256"] as? String))
+        }
+        for raw in (block?["refused"] as? [Any]) ?? [] {
+            guard let o = raw as? [String: Any], let reason = o["reason"] as? String else { continue }
+            record.refused.append(Refused(offsetSeconds: doubleValue(o["offset_seconds"]),
+                                          reason: ScreenshotRefusalReason(rawValue: reason) ?? .captureFailed))
+        }
+        for raw in (metadata?[marksKey] as? [Any]) ?? [] {
+            guard let o = raw as? [String: Any], let n = intValue(o["n"]) else { continue }
+            record.marks.append(Mark(number: n, offsetSeconds: doubleValue(o["offset_seconds"])))
+        }
+        return record
+    }
+
+    // MARK: - A session rename
+
+    /// `items[].file` following a rename, as `audio_files` does (`SessionRenamer.updatedTranscript`).
+    static func renamed(_ metadata: inout [String: Any], name: (String) -> String) {
+        guard var block = metadata[key] as? [String: Any], let items = block["items"] as? [Any] else { return }
+        block["items"] = items.map { raw -> Any in
+            guard var item = raw as? [String: Any], let file = item["file"] as? String else { return raw }
+            item["file"] = name(file)
+            return item
+        }
+        metadata[key] = block
+    }
+
+    // MARK: - Helpers
+
+    private static func rounded(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
+
+    static func intValue(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, number.doubleValue.rounded() == number.doubleValue,
+              abs(number.doubleValue) < 1e12 else { return nil }
+        return number.intValue
+    }
+
+    static func doubleValue(_ raw: Any?) -> Double? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite
+        else { return nil }
+        return number.doubleValue
+    }
+}

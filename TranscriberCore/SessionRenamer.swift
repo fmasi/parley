@@ -187,7 +187,8 @@ public enum SessionRenamer {
     // MARK: - Contents
 
     /// The transcript with every reference to a renamed file following it: `audio_files`, `audio_paths` (when the path
-    /// is in the session's folder) and the storage limit's `audio_removed.files` (#224), whose names are `audio_files`'.
+    /// is in the session's folder), the storage limit's `audio_removed.files` (#224), whose names are `audio_files`', and
+    /// `screenshots.items[].file` (#209).
     static func updatedTranscript(_ json: [String: Any], plan: Plan) -> [String: Any] {
         guard var metadata = json["metadata"] as? [String: Any] else { return json }
         func name(_ file: String) -> String {
@@ -208,6 +209,8 @@ public enum SessionRenamer {
             removed["files"] = files.map(name)
             metadata["audio_removed"] = removed
         }
+        // The screenshots beside the recording (#209) are its files too: their names follow.
+        ScreenshotMetadata.renamed(&metadata, name: name)
         var json = json
         json["metadata"] = metadata
         return json

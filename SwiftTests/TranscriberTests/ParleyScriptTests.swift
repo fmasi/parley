@@ -1,0 +1,159 @@
+import Foundation
+import Testing
+@testable import TranscriberCore
+
+/// Parley's Apple Events (#209, spec §3.7): the result grammar (golden), every command over every activity, the
+/// debounces, and the config keys of the screenshots.
+struct ParleyScriptResultTests {
+    static let now = Date(timeIntervalSince1970: 2_000_000)
+
+    /// Every result the commands can answer, once each: a change is a red diff a reviewer approves.
+    ///     UPDATE_GOLDEN=1 bash scripts/swift-test.sh ParleyScriptResultTests
+    static var everyResult: [ParleyScriptResult] {
+        [.taken(3), .marked(2), .started, .naming, .alreadyRecording, .stopped, .notRecording,
+         .status(.idle), .status(.starting), .status(.recording(seconds: 1923, shots: 3, marks: 1)), .status(.stopping),
+         .status(.transcribing), .status(.importing)] + ParleyScriptReason.allCases.map { .refused($0) }
+    }
+
+    static var goldenURL: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures/parley-script-results.golden.txt")
+    }
+
+    @Test func theGrammarMatchesTheGoldenFile() throws {
+        let actual = Self.everyResult.map(\.text).joined(separator: "\n") + "\n"
+        if ProcessInfo.processInfo.environment["UPDATE_GOLDEN"] == "1" { try Data(actual.utf8).write(to: Self.goldenURL) }
+        #expect(actual == (try String(contentsOf: Self.goldenURL, encoding: .utf8)))
+    }
+
+    @Test func everyResultIsOneLineOfFixedWordsAndIntegers() {
+        for result in Self.everyResult {
+            #expect(ParleyScriptResult.isWellFormed(result.text), "\(result.text)")
+            #expect(!result.text.contains("\n"))
+        }
+        #expect(!ParleyScriptResult.isWellFormed("taken 3 Zoom"))
+        #expect(!ParleyScriptResult.isWellFormed("refused because"))
+        #expect(!ParleyScriptResult.isWellFormed("recording 1 2"))
+        #expect(!ParleyScriptResult.isWellFormed("started /Users/x"))
+    }
+
+    @Test func everyScreenshotReasonIsAScriptReason() {
+        for reason in ScreenshotRefusalReason.allCases {
+            #expect(ParleyScriptReason(reason).rawValue == reason.rawValue)
+        }
+        #expect(ParleyScriptDecisions.screenshot(.taken(4)) == .taken(4))
+        #expect(ParleyScriptDecisions.screenshot(.refused(.atCap)).text == "refused at_cap")
+    }
+
+    @Test func theCommandCodesAreTheContracts() {
+        #expect(ParleyScriptCommands.commands.map(\.code) == ["PRLYshot", "PRLYmark", "PRLYstrt", "PRLYstop", "PRLYstat"])
+        #expect(ParleyScriptCommands.commands.map(\.name)
+                == ["take screenshot", "mark moment", "start recording", "stop recording", "get status"])
+    }
+}
+
+struct ParleyScriptDecisionTests {
+    static let now = Date(timeIntervalSince1970: 2_000_000)
+
+    @Test func startOverEveryActivity() {
+        let expected: [ParleyActivity: ParleyScriptDecisions.StartAction] = [
+            .idle: .quickStart, .importing: .quickStart, .naming: .answer(.refused(.namingOpen)),
+            .starting: .answer(.refused(.starting)), .recording: .answer(.alreadyRecording),
+            .stopping: .answer(.refused(.stopping)), .transcribing: .answer(.refused(.transcribing)),
+        ]
+        for activity in ParleyActivity.allCases {
+            #expect(ParleyScriptDecisions.start(activity: activity, naming: .quick, mandatoryPermissionsMissing: false,
+                                                lastStartOrStopAt: nil, now: Self.now) == expected[activity], "\(activity)")
+        }
+        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .ask, mandatoryPermissionsMissing: false,
+                                            lastStartOrStopAt: nil, now: Self.now) == .openNaming)
+        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .quick, mandatoryPermissionsMissing: true,
+                                            lastStartOrStopAt: nil, now: Self.now) == .answer(.refused(.permissionMissing)))
+    }
+
+    @Test func startAndStopRefuseWithinThreeSecondsOfEither() {
+        let recent = Self.now.addingTimeInterval(-2.9)
+        #expect(ParleyScriptDecisions.start(activity: .idle, naming: .quick, mandatoryPermissionsMissing: false,
+                                            lastStartOrStopAt: recent, now: Self.now) == .answer(.refused(.tooSoon)))
+        #expect(ParleyScriptDecisions.stop(activity: .recording, lastStartOrStopAt: recent, now: Self.now)
+                == .answer(.refused(.tooSoon)))
+        #expect(ParleyScriptDecisions.stop(activity: .recording, lastStartOrStopAt: Self.now.addingTimeInterval(-3),
+                                           now: Self.now) == .stop)
+    }
+
+    @Test func stopOverEveryActivity() {
+        let expected: [ParleyActivity: ParleyScriptDecisions.StopAction] = [
+            .idle: .answer(.notRecording), .naming: .answer(.notRecording), .importing: .answer(.notRecording),
+            .transcribing: .answer(.notRecording), .starting: .answer(.refused(.starting)),
+            .stopping: .answer(.refused(.stopping)), .recording: .stop,
+        ]
+        for activity in ParleyActivity.allCases {
+            #expect(ParleyScriptDecisions.stop(activity: activity, lastStartOrStopAt: nil, now: Self.now) == expected[activity],
+                    "\(activity)")
+        }
+    }
+
+    @Test func markOnlyWhileRecordingAndDebounced() {
+        #expect(ParleyScriptDecisions.mark(activity: .recording, marksSoFar: 1, lastMarkAt: nil, now: Self.now) == .mark(2))
+        #expect(ParleyScriptDecisions.mark(activity: .recording, marksSoFar: 1, lastMarkAt: Self.now.addingTimeInterval(-0.5),
+                                           now: Self.now) == .answer(.refused(.tooSoon)))
+        for activity in ParleyActivity.allCases where activity != .recording {
+            guard case .answer(.refused) = ParleyScriptDecisions.mark(activity: activity, marksSoFar: 0, lastMarkAt: nil,
+                                                                      now: Self.now) else {
+                Issue.record("\(activity) marked"); continue
+            }
+        }
+    }
+
+    @Test func statusHasNoSideEffectAndSaysOnlyCounts() {
+        #expect(ParleyScriptDecisions.status(activity: .recording, recordingSince: Self.now.addingTimeInterval(-61.9),
+                                             now: Self.now, shots: 3, marks: 1).text == "recording 61 3 1")
+        #expect(ParleyScriptDecisions.status(activity: .naming, recordingSince: nil, now: Self.now, shots: 0, marks: 0).text
+                == "idle")
+        for activity in ParleyActivity.allCases {
+            let text = ParleyScriptDecisions.status(activity: activity, recordingSince: Self.now, now: Self.now, shots: 0,
+                                                    marks: 0).text
+            #expect(ParleyScriptResult.isWellFormed(text), "\(text)")
+        }
+    }
+}
+
+struct ScreenshotConfigTests {
+    static func decode(_ json: String) throws -> Config {
+        var base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Config.default)) as! [String: Any]
+        for key in ["screenshots", "screenshot_shortcut", "screenshot_max_long_edge", "screenshot_quality",
+                    "screenshot_max_per_recording", "screenshot_permission_offered"] { base[key] = nil }
+        let extra = try JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+        base.merge(extra) { $1 }
+        return try JSONDecoder().decode(Config.self, from: JSONSerialization.data(withJSONObject: base))
+    }
+
+    @Test func theFeatureIsOnByDefaultAndOnlyOffTurnsItOff() throws {
+        #expect(Config.default.screenshots == .on)
+        #expect(try Self.decode("{}").screenshots == .on)
+        #expect(try Self.decode(#"{"screenshots": "off"}"#).screenshots == .off)
+        #expect(try Self.decode(#"{"screenshots": "maybe"}"#).screenshots == .on)
+        #expect(try Self.decode(#"{"screenshots": false}"#).screenshots == .on, "a wrong type never fails the config")
+    }
+
+    @Test func theSizesAreClampedAndAWrongTypeIsTheDefault() throws {
+        let config = try Self.decode(#"{"screenshot_max_long_edge": 99999, "screenshot_quality": 0.01, "screenshot_max_per_recording": 0}"#)
+        #expect(config.resolvedScreenshotMaxLongEdge == 5120)
+        #expect(config.resolvedScreenshotQuality == 0.3)
+        #expect(config.resolvedScreenshotMaxPerRecording == 1)
+        let wrong = try Self.decode(#"{"screenshot_max_long_edge": "big", "screenshot_quality": "x", "screenshot_shortcut": 7, "screenshot_permission_offered": "yes"}"#)
+        #expect(wrong.resolvedScreenshotMaxLongEdge == 2560)
+        #expect(wrong.resolvedScreenshotQuality == 0.55)
+        #expect(wrong.resolvedScreenshotShortcut == .default)
+        #expect(wrong.screenshotPermissionOffered == false)
+        #expect(Config.default.resolvedScreenshotMaxPerRecording == 500)
+    }
+
+    @Test func theShortcutRoundTrips() throws {
+        var config = Config.default
+        config.screenshotShortcut = "ctrl+cmd+9"
+        config.screenshotPermissionOffered = true
+        let back = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
+        #expect(back.resolvedScreenshotShortcut.displayString == "⌃⌘9")
+        #expect(back.screenshotPermissionOffered)
+    }
+}

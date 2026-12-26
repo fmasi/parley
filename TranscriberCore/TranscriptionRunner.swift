@@ -821,6 +821,24 @@ public final class TranscriptionRunner {
             writtenAt: Date()
         )
 
+        // 7-shots. The screenshots and marked moments (#209, spec §6.3): the session's journal and the images beside it,
+        // looked at on the folder's queue, bounded; folded into the record with the merger's placement (§4). A look that
+        // does not answer keeps whatever the transcript on disk already holds (a re-run), never drops it silently: logged.
+        let screenshotLook = await folderReads.read("transcript: screenshots", folder: outputDirectory.path,
+                                                    key: outputDirectory.path + "#finalize-shots:" + sessionId, seconds: folderReadSeconds, {
+            ScreenshotFolder.look(sessionID: sessionId, in: outputDirectory, transcriptURL: transcriptURL)
+        })
+        if let screenshotLook {
+            var metadata = json["metadata"] as? [String: Any] ?? [:]
+            ScreenshotMetadata.apply(screenshotLook.look, sessionID: sessionId,
+                                     chunkStarts: ScreenshotTimeline.chunkStarts(sortedChunks),
+                                     meetingStart: sessionState.meetingStart,
+                                     previousMetadata: screenshotLook.previousMetadata, to: &metadata)
+            json["metadata"] = metadata
+        } else {
+            Logger.files.error("The screenshots' look did not answer within \(self.folderReadSeconds, privacy: .public) s — the journal is kept for the next finalize")
+        }
+
         // 7a. Speaker memory (#68): the prints this recording's chunks gave, pooled per speaker under the
         // transcript's labels. Only its own (the processor's of THIS session), only its chunks', only
         // rows the transcript has. The transcript gets a random reference and nothing else of a print;
@@ -871,6 +889,13 @@ public final class TranscriptionRunner {
         // 4b's deletes, fire-and-forget on the folder's queue once the record is written (L review 215): a mutation never
         // held under a bounded read, so a slow but healthy share is never called "not answering" for it. The list the look
         // found, never looked at again — the merge may have deleted the archives since (L review 240).
+        // The journal goes once the record holds it (§6.3), like the live diagnostic log; kept when its look did not answer.
+        if screenshotLook?.look.journalExists == true {
+            let journal = outputDirectory.appendingPathComponent(ScreenshotFiles.journalName(sessionID: sessionId))
+            folderReads.enqueue("transcript: screenshot journal", folder: outputDirectory.path) {
+                try? FileManager.default.removeItem(at: journal)
+            }
+        }
         let leftovers = look.leftoverWAVs
         if !leftovers.isEmpty {
             folderReads.enqueue("transcript: leftover WAVs", folder: outputDirectory.path) { removal(leftovers) }
