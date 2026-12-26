@@ -2346,3 +2346,21 @@ this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side
       speaker row of yours, the echo voice its own row, "Found no voice on this channel but the other
       side's echo, not 1: …"; `speakers_found_local` is 0. FAIL: a "Local Speaker" row holding lines
       of the podcast.
+- [ ] **RD-06 The voices refused are offered (owner).** Re-detect the 62-minute call's "Other side" at
+      **4** again (RD-01). PASS: under the orange line, one card per voice refused for likeness
+      ("Possible extra voice — N s, mostly in <name>"), each with Play and two buttons; the log's
+      `Re-diarize: N voice(s) refused for likeness offered to keep apart`; in the JSON
+      `redetect_candidates_remote` with `lines`, `seconds`, `folds_into`, `likeness` and no list of
+      vector numbers. Play every sample: note per card whether it is one person, and whom.
+- [ ] **RD-07 Keep as a separate speaker.** Type a name on the row the first card is "mostly in", then
+      press **Keep as a separate speaker** on that card. PASS: a new row ("Remote Speaker N") with an
+      empty name field, the name you typed still in its field, the card gone, the shortfall line one
+      person closer (gone at 4); play the new row's samples: the card's voice. Save, reopen: the new
+      row, its name if you gave one; `speakers_found_remote` one higher, the candidate gone from
+      `redetect_candidates_remote`. FAIL: any line of another person under the new row.
+- [ ] **RD-08 Leave merged, then re-detect.** On another card press **Leave merged**. PASS: the card
+      goes, nothing else changes; reopen: it does not come back. Then Re-detect "Other side" at 2.
+      PASS: no card, `redetect_candidates_remote` absent from the JSON.
+- [ ] **RD-09 This side, never out of the echo.** RD-04's speaker-mode recording, Re-detect "This side"
+      at 2. PASS: no card names lines of the other side's voice (play each card's samples); a card,
+      if any, holds only your or another local person's voice.

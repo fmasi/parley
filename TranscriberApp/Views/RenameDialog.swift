@@ -84,6 +84,11 @@ struct RenameDialog: View {
     /// `RenameWindowController` (one read, off the main thread) and again after a re-detect, which
     /// rewrites it. The copy and the people count are `EchoNotice`'s; nothing is worked out here.
     @State private var echo: EchoNotice.Findings
+    /// Voices a re-detect refused for likeness alone, per channel, offered to keep apart or leave merged
+    /// (`RedetectCandidates`, #407 follow-up). Loaded with the rows, and again after a re-detect or an answer.
+    @State private var candidateOffers: [String: [RedetectCandidates.Offer]]
+    /// The offer whose answer is being written: the other answers, Save and Re-detect wait for it.
+    @State private var answeringCandidate: String?
     /// Whether the recording's audio is still on disk (#29): an old recording's may have been removed by the storage
     /// limit. Re-detect needs all of it; Play shows only where a sample's file is there. Renaming never needs it.
     let audio: RecordingAudioAvailability
@@ -108,6 +113,8 @@ struct RenameDialog: View {
     /// The names a close would lose, each time they change (#359): the window asks before a close
     /// throws them away.
     let onUnsavedNamesChange: ([String]) -> Void
+    /// An answer to a refused voice is being written: the window's close button waits for it.
+    let onAnsweringChange: (Bool) -> Void
     /// Why Re-detect can't run now (`RedetectAvailability`): nil when it can. Read in `body`, so a recording starting
     /// while the dialog is open disables the button and stops a Re-detect already running.
     let redetectBlockedReason: @MainActor () -> String?
@@ -119,11 +126,13 @@ struct RenameDialog: View {
         speakers: [SpeakerEntry],
         initialChannelNames: [String: [String: String]] = [:],
         initialEcho: EchoNotice.Findings = .none,
+        initialCandidates: [String: [RedetectCandidates.Offer]] = [:],
         audio: RecordingAudioAvailability = .available,
         redetectBlockedReason: @escaping @MainActor () -> String? = { nil },
         onSave: @escaping @MainActor ([String: String], String?, URL) async -> RenameSaveOutcome,
         onCancel: @escaping (_ transcriptRewritten: Bool) -> Void = { _ in },
-        onUnsavedNamesChange: @escaping ([String]) -> Void = { _ in }
+        onUnsavedNamesChange: @escaping ([String]) -> Void = { _ in },
+        onAnsweringChange: @escaping (Bool) -> Void = { _ in }
     ) {
         self._jsonPath = State(initialValue: jsonPath)
         self.allowsSessionRename = allowsSessionRename
@@ -132,10 +141,12 @@ struct RenameDialog: View {
         self._speakers = State(initialValue: speakers)
         self._cachedChannelNames = State(initialValue: initialChannelNames)
         self._echo = State(initialValue: initialEcho)
+        self._candidateOffers = State(initialValue: initialCandidates)
         self.audio = audio
         self.onSave = onSave
         self.onCancel = onCancel
         self.onUnsavedNamesChange = onUnsavedNamesChange
+        self.onAnsweringChange = onAnsweringChange
         self.redetectBlockedReason = redetectBlockedReason
     }
 
@@ -234,7 +245,7 @@ struct RenameDialog: View {
                                 .font(.caption)
                                 // Not without the recording's audio (#29): the notice above says why.
                                 .disabled(rediarizing != nil || staleRowsChannel != nil || !audio.allowsRedetect(on: channel)
-                                          || redetectBlockedReason() != nil)
+                                          || redetectBlockedReason() != nil || answeringCandidate != nil)
                                 .help(redetectBlockedReason() ?? audio.redetectHelp(on: channel) ?? "")
                         }
                     }
@@ -288,6 +299,9 @@ struct RenameDialog: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    // Under the shortfall: the voices the re-detect could not tell apart for sure, for the
+                    // person who was there to answer (#407 follow-up).
+                    candidateOffersView(on: channel)
                 }
 
                 if let rediarizeError {
@@ -477,10 +491,13 @@ struct RenameDialog: View {
                 // iCloud-mounted path instead of two.
                 // What the echo check recorded comes from the same read: the re-detect has just
                 // rewritten this channel's verdicts and labels (#244).
-                let (refreshed, namesNow, echoNow) = await Task.detached(priority: .userInitiated) {
+                let (refreshed, namesNow, echoNow, offersNow) = await Task.detached(priority: .userInitiated) {
                     RenameWindowController.parseSpeakersAndChannelNames(from: path, minSegments: 1)
                 }.value
                 await MainActor.run {
+                    // What the re-detect offers now replaces what was offered on the channel (#407 follow-up); an
+                    // unreadable transcript offers nothing.
+                    candidateOffers = offersNow
                     if refreshed.isEmpty {
                         // The transcript HAS been rewritten at this point. Silently keeping the old
                         // rows would show a stale speaker list under a dialog that looked like it
@@ -574,6 +591,143 @@ struct RenameDialog: View {
         }
     }
 
+    /// What a row is called on screen: the name typed in its field, else its label.
+    private func shownName(of label: String) -> String {
+        let typed = speakers.first { $0.id == label }?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return typed.isEmpty ? label : typed
+    }
+
+    /// A voice the re-detect refused for likeness alone (#407 follow-up): how long, where its lines are now,
+    /// samples to hear it by, and the two answers. "Looks like", never "is": the voices were too alike to be sure.
+    @ViewBuilder
+    private func candidateOffersView(on channel: String) -> some View {
+        ForEach(candidateOffers[channel] ?? []) { offer in
+            let name = shownName(of: offer.mostlyIn)
+            let samples = offer.samples
+            let index = sampleIndices[offer.id, default: 0]
+            let sample = samples.indices.contains(index) ? samples[index] : nil
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(RedetectCandidates.title(seconds: offer.candidate.seconds, mostlyIn: name))
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let sample, let audioFile = sample.audioFile {
+                        Button {
+                            playSample(audioFile, from: sample.start, to: sample.end, isLocal: sample.isLocal)
+                        } label: {
+                            Image(systemName: "play.circle.fill")
+                                .symbolRenderingMode(.hierarchical)
+                                .font(.title3)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                        .help("Play Sample")
+                    }
+                    if samples.count > 1 {
+                        Button {
+                            sampleIndices[offer.id] = (index + 1) % samples.count
+                        } label: {
+                            Image(systemName: "forward.circle.fill")
+                                .symbolRenderingMode(.hierarchical)
+                                .font(.title3)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                        .help("Next Sample")
+                    }
+                }
+                Text(RedetectCandidates.explanation(mostlyIn: name))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let sample {
+                    Text("“\(sample.text)”")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button(RedetectCandidates.keepTitle) { answer(offer, keep: true) }
+                    Button(RedetectCandidates.declineTitle) { answer(offer, keep: false) }
+                    if answeringCandidate == offer.id { ProgressView().controlSize(.small) }
+                }
+                .font(.caption)
+                .controlSize(.small)
+                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || answeringCandidate != nil)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quinary))
+        }
+    }
+
+    /// Keep a refused voice as a separate speaker, or leave it merged (#407 follow-up). Written at once, like a
+    /// re-detect, off the main thread under the transcript's lock (`RedetectCandidates`). A keep reloads the rows:
+    /// the new speaker gets a row and a name field; every other row keeps what was typed in its field, since only
+    /// the moved lines changed hands.
+    private func answer(_ offer: RedetectCandidates.Offer, keep: Bool) {
+        stopPlayback()
+        rediarizeError = nil
+        answeringCandidate = offer.id
+        let path = jsonPath, channel = offer.track, id = offer.candidate.id, lines = offer.candidate.lines
+        Task {
+            let written: Result<RedetectCandidates.KeepResult?, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    guard keep else {
+                        try RedetectCandidates.decline(id, lines: lines, track: channel, transcript: path)
+                        return .success(nil)
+                    }
+                    return .success(try RedetectCandidates.keep(id, lines: lines, track: channel, transcript: path))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch written {
+            case .failure(let error):
+                Logger.transcription.error("Re-detect candidate: the answer could not be written: \(error.localizedDescription, privacy: .private)")
+                rediarizeError = "Parley couldn’t write that answer to the transcript. See Console for details."
+                answeringCandidate = nil
+                return
+            case .success(nil):
+                candidateOffers[channel]?.removeAll { $0.id == offer.id }
+                answeringCandidate = nil
+                return
+            case .success(.some(let result)):
+                if result == .stale { rediarizeError = RedetectCandidates.staleNotice }
+                if case .wouldEmpty(let label) = result {
+                    rediarizeError = RedetectCandidates.wouldEmptyNotice(name: shownName(of: label))
+                }
+                if case .kept = result {
+                    // The transcript's lines changed: a Cancel brings its text files along.
+                    transcriptRewritten = true
+                    rediarizeOutcomes[channel] = rediarizeOutcomes[channel]?.keepingOneMoreVoice()
+                }
+            }
+            let (refreshed, namesNow, echoNow, offersNow) = await Task.detached(priority: .userInitiated) {
+                RenameWindowController.parseSpeakersAndChannelNames(from: path, minSegments: 1)
+            }.value
+            answeringCandidate = nil
+            guard !refreshed.isEmpty else {
+                rediarizeError = "The speaker list could not be reloaded."
+                staleRowsChannel = channel
+                return
+            }
+            let typed = Dictionary(speakers.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+            speakers = refreshed.map { row in
+                var row = row
+                row.displayName = typed[row.id] ?? row.id
+                return row
+            }
+            cachedChannelNames = namesNow
+            echo = echoNow
+            candidateOffers = offersNow
+            sampleIndices = [:]
+        }
+    }
+
     /// The names a Cancel or a close would lose (#359): what the fields hold on each channel a
     /// re-detect rewrote. Watched, so the window's close button asks too.
     private var unsavedNames: [String] {
@@ -594,7 +748,7 @@ struct RenameDialog: View {
         let path = jsonPath
         rediarizeError = nil
         Task {
-            let (refreshed, namesNow, echoNow) = await Task.detached(priority: .userInitiated) {
+            let (refreshed, namesNow, echoNow, offersNow) = await Task.detached(priority: .userInitiated) {
                 RenameWindowController.parseSpeakersAndChannelNames(from: path, minSegments: 1)
             }.value
             await MainActor.run {
@@ -602,6 +756,7 @@ struct RenameDialog: View {
                     rediarizeError = "The speaker list could not be reloaded."
                     return
                 }
+                candidateOffers = offersNow
                 let fields = SpeakerNameCarryOver.fields(
                     rows: refreshed.map { ($0.id, self.channel(of: $0)) },
                     previous: Dictionary(speakers.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }),
@@ -656,7 +811,9 @@ struct RenameDialog: View {
                 }
                     .keyboardShortcut(.cancelAction)
                     // Not while a Save renames the session's files (#357): the panel closes when it is done.
-                    .disabled(saving)
+                    // Not while an answer to a refused voice is written (#407 follow-up): its reload would land
+                    // on a dismissed dialog, and a Cancel would rewrite the text files under it.
+                    .disabled(saving || answeringCandidate != nil)
                 Button("Save") {
                     var mapping: [String: String] = [:]
                     for speaker in speakers {
@@ -687,12 +844,15 @@ struct RenameDialog: View {
                 // Saving mid-re-detect is a lost-work race: onSave writes the speaker names, the
                 // dialog closes, and a re-diarization already past its last cancellation check then
                 // rewrites the whole transcript — wiping the names that were just applied.
-                .disabled(rediarizing != nil || saving || staleRowsChannel != nil)
+                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || answeringCandidate != nil)
             }
         }
         .padding(20)
         .frame(width: 400)
         .modifier(GlassBackgroundModifier(cornerRadius: 12))
+        .onChange(of: answeringCandidate) { _, answering in
+            onAnsweringChange(answering != nil)
+        }
         .onChange(of: unsavedNames) { _, names in
             onUnsavedNamesChange(names)
         }
