@@ -45,8 +45,8 @@ enum CLIHandler {
                     break  // handled above, before semaphore
                 case .summarize(let opts):
                     try await handleSummarize(opts)
-                case .downloadModels:
-                    try await handleDownloadModels()
+                case .downloadModels(let includeASR):
+                    try await handleDownloadModels(includeASR: includeASR)
                 }
             } catch {
                 fputs("Error: \(error.localizedDescription)\n", stderr)
@@ -197,17 +197,30 @@ enum CLIHandler {
     /// Fetch the diarization + VAD models with no UI (~23 MB). Exists so CI can actually RUN the
     /// ground-truth diarization guard: without the models those tests skip, the suite reports green,
     /// and a regression that collapses every speaker into one ships unnoticed — which is exactly how
-    /// the original bug survived for months.
-    private static func handleDownloadModels() async throws {
+    /// the original bug survived for months. `--asr` also fetches the Parakeet speech model (~500 MB),
+    /// so a fresh machine can run `transcribe` headless (.github/workflows/memory-fit.yml).
+    private static func handleDownloadModels(includeASR: Bool) async throws {
         if FluidAudioDiarizer.isFullyReady() {
             print("Diarization + VAD models already present.")
-            return
+        } else {
+            print("Downloading diarization + VAD models...")
+            try await FluidAudioDiarizer.preDownloadModels()
+            guard FluidAudioDiarizer.isFullyReady() else {
+                fputs("Error: model download completed but models are still not cached\n", stderr)
+                exit(1)
+            }
         }
-        print("Downloading diarization + VAD models...")
-        try await FluidAudioDiarizer.preDownloadModels()
-        guard FluidAudioDiarizer.isFullyReady() else {
-            fputs("Error: model download completed but models are still not cached\n", stderr)
-            exit(1)
+        if includeASR {
+            if FluidAudioEngine.isModelCached() {
+                print("Speech model (Parakeet) already present.")
+            } else {
+                print("Downloading the speech model (Parakeet)...")
+                try await FluidAudioEngine.preDownloadModel()
+                guard FluidAudioEngine.isModelCached() else {
+                    fputs("Error: speech model download completed but the model is still not cached\n", stderr)
+                    exit(1)
+                }
+            }
         }
         print("Done.")
     }
@@ -314,6 +327,9 @@ enum CLIHandler {
 
           rename-gui  Rename speakers with the GUI dialog
             -i <file>        Input JSON transcript (required)
+
+          download-models  Download the diarization + VAD models (no UI)
+            --asr            Also download the speech model (Parakeet, ~500 MB)
 
           summarize   Generate meeting summary from transcript
             -i <file>        Input JSON transcript (required)

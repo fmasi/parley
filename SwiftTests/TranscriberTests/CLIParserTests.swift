@@ -113,4 +113,43 @@ struct CLIParserTests {
             try CLIParser.parse(["Parley", "transcribe", "-i", "test.m4a", "--split", "--no-split"])
         }
     }
+
+    // MARK: - download-models
+
+    /// Plain `download-models` keeps its old meaning (diarization + VAD only): CI's test job uses it.
+    @Test func downloadModelsWithoutFlagsLeavesOutTheSpeechModel() throws {
+        let cmd = try CLIParser.parse(["Parley", "download-models"])
+        guard case .downloadModels(let includeASR) = cmd else {
+            Issue.record("Expected .downloadModels, got \(String(describing: cmd))")
+            return
+        }
+        #expect(includeASR == false)
+    }
+
+    /// `--asr` adds the Parakeet model, for a headless run of the whole pipeline (memory-fit workflow).
+    @Test func downloadModelsWithASRFlagIncludesTheSpeechModel() throws {
+        let cmd = try CLIParser.parse(["Parley", "download-models", "--asr"])
+        guard case .downloadModels(let includeASR) = cmd else {
+            Issue.record("Expected .downloadModels, got \(String(describing: cmd))")
+            return
+        }
+        #expect(includeASR == true)
+    }
+
+    /// A mistyped flag is refused by name, never ignored into a smaller download that looks fine.
+    @Test(arguments: ["--asrr", "asr", "--all", "-a"])
+    func downloadModelsRefusesAnUnknownOption(_ option: String) {
+        do {
+            _ = try CLIParser.parse(["Parley", "download-models", option])
+            Issue.record("\(option) was accepted")
+        } catch CLIParser.ParseError.unknownOption(let got) {
+            #expect(got == option)
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+    }
+
+    @Test func unknownOptionNamesTheOption() {
+        #expect(CLIParser.ParseError.unknownOption("--x").errorDescription == "Unknown option: --x")
+    }
 }

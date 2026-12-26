@@ -1,0 +1,80 @@
+name: Memory fit
+
+# How much memory the whole pipeline (ASR + diarization + VAD) needs on a small Apple-silicon Mac, measured on the
+# public AMI fixture at both `diarization_compute_units` values (docs/benchmarks/memory-fit.md). MANUAL ONLY: it never
+# runs on a PR or a push (Actions minutes are scarce, and a ~17-minute meeting transcribed twice is not a per-PR
+# check). Not a required check. Run it from the Actions tab, or `gh workflow run memory-fit.yml --ref <branch>`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The standard block: a second dispatch on the same ref waits for the first (cancel only on PR events, never here).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  memory-fit:
+    # macos-15 arm64: an M1 with 7 GB of RAM, free on this public repo, the closest runner to the 8 GB MacBook Air M1
+    # Parley targets. It is a virtual machine: Core ML has no Neural Engine there (`neural_engine` falls back to the
+    # CPU/GPU), so the two runs compare the diarizer's memory per compute-unit request, not ANE speed.
+    runs-on: macos-15
+    # Build ~3 min, models ~1 min cold, two transcriptions of a 17-minute meeting on a slow VM ~10-20 min. 60 bounds a
+    # hang far below GitHub's 6-hour default.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # package_app.sh stamps `git describe` into the bundle: the summary names the build
+          persist-credentials: false  # nothing in this job pushes
+
+      # Since #297 the sources need the macOS 26 SDK (test.yml). The macos-15 image carries Xcode 26 beside its
+      # default Xcode 16; take the newest one and say so, or fail naming what the image has.
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          if [ -z "$xcode" ]; then
+            echo "::error::No Xcode 26 on this image; the sources need the macOS 26 SDK (#297)."
+            find /Applications -maxdepth 1 -name 'Xcode*.app'
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          {
+            echo "## Memory fit"
+            echo
+            echo "- Runner: macos-15, $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, $(sysctl -n hw.ncpu) CPUs, macOS $(sw_vers -productVersion)"
+            echo "- Toolchain: $(basename "$xcode"), $(swift --version 2>&1 | head -1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Its own key: this job also caches the ~500 MB speech model, which test.yml's suite never loads.
+      - name: Cache FluidAudio models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Application Support/FluidAudio/Models
+          key: fluidaudio-models-asr-${{ hashFiles('Package.resolved') }}
+          restore-keys: fluidaudio-models-asr-
+
+      # The same key as test.yml (the same fetch script, the same bytes).
+      - name: Cache AMI reference audio
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fixtures/diarization
+          key: ami-fixture-${{ hashFiles('scripts/fetch-diarization-fixtures.sh') }}
+
+      - name: Fetch the AMI fixture
+        run: bash scripts/fetch-diarization-fixtures.sh
+
+      # A RELEASE bundle in dist/ (dev.py --build: never installs, ad-hoc signed, not hardened, so `footprint` can read
+      # it). A debug build allocates differently (gotcha 84).
+      - name: Build Parley (release)
+        run: |
+          set -euo pipefail
+          python3 scripts/dev.py --build
+          echo "- Build: $(/usr/bin/defaults read "$PWD/dist/Parley.app/Contents/Info.plist" ATGitDescription)" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Measure (default and neural_engine)
+        run: bash scripts/memory-fit.sh dist/Parley.app/Contents/MacOS/Parley "$RUNNER_TEMP/memory-fit" "$GITHUB_STEP_SUMMARY"
