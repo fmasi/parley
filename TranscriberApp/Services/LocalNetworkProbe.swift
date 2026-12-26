@@ -65,9 +65,11 @@ enum LocalNetworkProbe {
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                 Logger.config.info("Summary endpoint reached on Save (Local Network check): HTTP \(status, privacy: .public)")
             } catch let error as URLError {
-                Logger.config.notice("Summary endpoint not reached on Save (Local Network check): URLError \(error.code.rawValue, privacy: .public)")
+                // The code only (a number: -1009 offline, -1001 timed out…); the error itself can name the host.
+                let code = error.code.rawValue
+                Logger.config.notice("Summary endpoint not reached on Save (Local Network check): URLError \(code, privacy: .public)")
             } catch {
-                Logger.config.notice("Summary endpoint not reached on Save (Local Network check): \(String(describing: type(of: error)), privacy: .public)")
+                Logger.config.notice("Summary endpoint not reached on Save (Local Network check): \(error, privacy: .private)")
             }
         }
     }
