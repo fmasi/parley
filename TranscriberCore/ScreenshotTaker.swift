@@ -274,9 +274,8 @@ public actor ScreenshotTaker {
                 Logger.files.error("Screenshots: a refusal could not be journaled")
             }
         }
-        Logger.files.info("""
-            Screenshot refused: \(reason.rawValue, privacy: .public) (\(press.trigger.rawValue, privacy: .public))
-            """)
+        let why = reason.rawValue, trigger = press.trigger.rawValue
+        Logger.files.info("Screenshot refused: \(why, privacy: .public) (\(trigger, privacy: .public))")
         return .refused(reason)
     }
 
