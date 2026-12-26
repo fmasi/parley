@@ -157,25 +157,26 @@ The alarm rows are: "The other side may not be recorded", "Your microphone isn�
   - Do: `tccutil reset AudioCapture eu.fmasi.parley`, then quit and reopen Parley.
   - PASS: at launch NO system prompt appears by itself. The **Permission Needed** window lists System Audio Recording with **Grant**. Click Grant: the system prompt "“Parley.app” would like to record your system audio" appears. Allow: the window closes by itself. System Settings → Privacy & Security → Screen & System Audio Recording → **System Audio Recording Only** lists Parley, switched on.
 
-- [ ] **P-02 Never asked at Record: held, asked on a click, then recorded (changed by the permission sweep).**
+- [ ] **P-02 Never asked at Record: starts at once without the other side, no prompt (changed by the permission sweep: never a held start).**
   - Do: output on the **built-in speakers**. `tccutil reset AudioCapture eu.fmasi.parley`, relaunch, click **Later** on the launch window, play audio, press Record (menu and, separately, the island's one-click start).
-  - PASS: no system prompt appears at the press. The Permission Needed window says the recording waits for the permission; no naming panel, no recording yet. Click Grant, Allow: the naming panel opens (menu path) or the recording starts (island path) by itself. After Stop the right channel has audio from the start (`rch`), `remote_coverage.exact_zero_seconds` is small.
-  - Do: repeat, but click Later instead of Grant.
-  - PASS: nothing records and nothing prompts.
+  - PASS: no system prompt appears at the press or at any point after it. The recording starts at once (timer running; the naming panel first on the menu path). The alarm "The other side of the call is not being recorded: System Audio Recording was never granted" is up and stays until Stop; the Permission Needed window opens (no prompt) saying this recording started without that side. `log show … category == "permissions"` has "Capture start: not opening [\"system (systemAudioRecording notDetermined)\"]".
+  - PASS after Stop: the completion notice reads "Transcription Complete — the other side was not captured", its body "remote audio not captured: System Audio Recording was never granted". `meta` shows `capture_provenance.not_opened` = system / systemAudioRecording / notDetermined and `remote_coverage.status` `never_delivered`. The `.m4a` is mic-only.
+  - Do: Grant from the window during a second such recording (the prompt appears on the click), Allow.
+  - PASS: that recording stays without the other side (nothing opens mid-call); the NEXT recording has it.
 
 - [ ] **P-03 Denied at launch: repair, not lockout.**
   - Do: switch Parley **off** under System Audio Recording Only, then quit and reopen it.
   - PASS: the menu is usable (no "Setup required"). A floating **Permission Needed** window lists System Audio Recording with **Open Settings**, which lands on the right pane. Switching Parley on closes the window by itself within ~2 s.
 
-- [ ] **P-04 Recording with the permission off: starts, alarms, persists.**
+- [ ] **P-04 Recording with the permission off: starts, alarms, persists (changed by the permission sweep).**
   - Do: with the permission off, press Record. Then click **Later**, and cause an unrelated banner (switch the mic).
-  - PASS: the recording STARTS (timer running, mic captured). The repair window opens saying "Parley isn’t recording everything", with a notification and the red row "The other side may not be recorded". The row can't be dismissed and survives the unrelated banner. The window reopens by itself after ~3 min.
+  - PASS: the recording STARTS (timer running, mic captured) and no tap is created (no prompt can come). The repair window opens saying "Parley isn’t recording everything … this recording started without that side", with the alarm "The other side of the call is not being recorded: System Audio Recording is turned off". The alarm can't be dismissed and survives the unrelated banner. The window reopens by itself after ~3 min.
   - Do: Stop, then start another recording with the permission still off.
-  - PASS: the window opens again.
+  - PASS: the window opens again; `meta` `not_opened` says `denied`.
 
-- [ ] **P-05 Fixed after Later, in the same recording.**
+- [ ] **P-05 Fixed after Later: the next recording (changed by the permission sweep).**
   - Do: in P-04's second recording, with the window dismissed, switch Parley on in System Settings.
-  - PASS: within ~5 s the helper rebuilds the tap by itself. Once remote audio plays, the row clears and a quiet banner says it is being recorded again. After Stop, `rch` has audio after the fix.
+  - PASS: the window closes by itself, the alarm stays up and this recording stays without the other side (a side not opened at the start is not opened mid-call). Stop, Record again: the other side is recorded from its start, no alarm. (A permission REVOKED during a recording whose tap was open still heals in that recording: P-06.)
 
 - [ ] **P-06 Revoked mid-call.**
   - Do: Record with remote audio playing. After ~20 s, switch Parley off under System Audio Recording Only. Then also switch the output device (this forces a rebuild).
@@ -203,10 +204,10 @@ for these.
   - Do: relaunch. PASS: no window, no prompt; `log show --predicate 'subsystem == "eu.fmasi.parley" && category == "permissions"' --last 2m` has one "Launch permission check" line naming `calendar` as skipped.
 - [ ] **NP-02 Denied, then relaunch.**
   - Do: on the same account, switch Microphone off in System Settings, relaunch.
-  - PASS: the repair window lists Microphone with Open Settings at launch; no prompt. Press Record anyway: the recording starts (denied raises no prompt) and the window says the mic is not captured. Settings → Audio's level meter says "No access" and no prompt appears.
+  - PASS: the repair window lists Microphone with Open Settings at launch; no prompt. Press Record anyway: the recording starts at once with the other side only, the alarm "Your microphone is not being recorded: Microphone is turned off" stays up, and the menu's mic switch says this recording has no microphone. Settings → Audio's level meter says "No access" and no prompt appears. After Stop the notice says "microphone not captured: Microphone is turned off".
 - [ ] **NP-03 Microphone never asked, mid-session.**
-  - Do: `tccutil reset Microphone eu.fmasi.parley` on the TEST account only, relaunch, click Later. Open Settings → Audio, then press Record.
-  - PASS: the level meter says "No access" (no prompt). Record opens the Permission Needed window ("the recording waits"); Grant → the macOS prompt → Allow → the naming panel opens.
+  - Do: `tccutil reset Microphone eu.fmasi.parley` on the TEST account only, relaunch, click Later. Open Settings → Audio, then press Record (and, separately, the island's one-click start during a call).
+  - PASS: the level meter says "No access" (no prompt). The recording starts at once without the mic, no prompt at the press; the Permission Needed window lists Microphone with Grant. Grant → the macOS prompt → Allow: the meter goes live, this recording stays without the mic, the next one has it.
 - [ ] **NP-04 Grants wait for idle.**
   - Do: with Calendar never asked, start a recording and open Settings → Permissions.
   - PASS: Calendar's Grant is disabled with "Grant is available when Parley isn't recording or transcribing."; the menu's notifications "Turn On" raises nothing while recording. After Stop and transcription, Grant works.
@@ -216,8 +217,16 @@ for these.
 - [ ] **NP-06 Calendar prompt shows Parley's reason.**
   - Do: on the test account, Setup → Calendar → Grant.
   - PASS: the macOS prompt appears with Parley's sentence. This is the device check of gotcha 129's unverified claim that without `NSCalendarsFullAccessUsageDescription` the request was refused with no prompt (record which build was tested); after Allow, a meeting in progress names the naming panel's field.
+- [ ] **NP-07 A TCC reset after onboarding: nothing to record, nothing prompted.**
+  - Do: on the test account, `tccutil reset All eu.fmasi.parley` (that account only), relaunch, click Later, press Record.
+  - PASS: no system prompt. The start fails with "Parley has no permission to record: grant Microphone and the other side’s permission in the permission window"; the Permission Needed window lists both with Grant. No WAV or session file is left in the day folder.
+- [ ] **NP-08 ScreenCaptureKit without Screen Recording.**
+  - Do: Capture Method → Screen Recording (legacy) and Save, with Screen Recording not granted to Parley; press Record.
+  - PASS: no prompt; the recording has the mic only; the alarm and the notice name Screen Recording ("was never granted": its preflight cannot tell denied from never asked).
 
-## P1 — tap healing
+Helper changes to watch in these runs (`log stream --predicate 'subsystem == "eu.fmasi.parley" && category == "audio"'`): "Capture started — mic NOT opened" or "system source NOT opened", "Capture: <track> not opened — <permission> <status>", and no `MicCaptureSession` / "System tap" / SCStream lines for the side left out, before or after a sleep and wake.
+
+## P1 — tap healing## P1 — tap healing
 
 - [ ] **D-10 Incident B, reproduced for real (M-C).**
   - Do: mic = AirPods (HFP), default output = AirPods, clock anchor = built-in speaker, Safari playing to the AirPods. Record, and wait 15 s past the mic start. In a second Terminal, watch `log stream --process audio-capture-helper-xpc | grep -E 'PauseIO|ResumeIO'`. Try 3 times. Control run: a wired mic.
