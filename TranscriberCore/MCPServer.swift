@@ -30,6 +30,8 @@ public final class MCPServer: @unchecked Sendable {
         public var serverVersion: String
         /// Dates a bare `yyyy-MM-dd` argument (this Mac's calendar in production).
         public var calendar: Calendar
+        /// Reads a screenshot's file for `get_screenshots` (#209).
+        public var screenshotFiles: MCPScreenshotReads.Files = .disk
 
         public init(library: @escaping @Sendable () async throws -> any AgentLibraryReading, gate: any AgentAccessReading,
                     log: any AgentAccessLogging, now: @escaping @Sendable () -> Date,
@@ -275,12 +277,13 @@ public final class MCPServer: @unchecked Sendable {
 
         let context = MCPTools.Context(library: environment.library,
                                        recordingInProgressSince: environment.recordingInProgressSince,
-                                       calendar: environment.calendar)
+                                       calendar: environment.calendar, screenshotFiles: environment.screenshotFiles)
         let outcome = await MCPTools.call(name, arguments: arguments, context: context)
 
         if let access = outcome.access {
             let entry = AgentAccessEntry(at: environment.now(), client: client, protocolVersion: version, tool: name,
-                                         kind: access.kind, meetings: access.meetings, lines: access.lines, hits: access.hits)
+                                         kind: access.kind, meetings: access.meetings, lines: access.lines, hits: access.hits,
+                                         images: access.images)
             do {
                 try environment.log.append(entry)
             } catch {
@@ -299,6 +302,10 @@ public final class MCPServer: @unchecked Sendable {
     private func toolResult(_ outcome: MCPTools.Outcome) -> [String: Any] {
         var content: [[String: Any]] = [["type": "text", "text": Self.compactJSON(outcome.payload)]]
         if let body = outcome.body { content.append(["type": "text", "text": fenced(body)]) }
+        // Screenshots (#209): one image item each, JPEG, after the text. Only ever reached once the read is logged.
+        for image in outcome.images {
+            content.append(["type": "image", "data": image.base64EncodedString(), "mimeType": "image/jpeg"])
+        }
         return ["content": content, "isError": outcome.isError]
     }
 

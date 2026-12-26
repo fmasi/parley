@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TranscriberCore
 
-/// The six read-only tools (#152) against a fake library: what each returns, how bad arguments and unknown ids are
+/// The seven read-only tools (#152, #209) against a fake library: what each returns, how bad arguments and unknown ids are
 /// answered, the access gate, the `index` envelope on every answer, the fenced text, the 200 KB cut, and the access
 /// log: written before anything is returned, and nothing returned when it cannot be written.
 @Suite struct MCPToolsTests {
@@ -17,6 +17,7 @@ import Testing
         "search_meetings": ["query": "budget"], "list_meetings": ["limit": 5],
         "get_meeting": ["id": MCPFixtures.budgetKey.rawValue], "get_transcript": ["id": MCPFixtures.budgetKey.rawValue],
         "get_summary": ["id": MCPFixtures.budgetKey.rawValue], "list_people": ["limit": 5],
+        "get_screenshots": ["id": MCPFixtures.budgetKey.rawValue],
     ]
 
     @Test func theValidArgumentsReadTheLibraryWhileAccessIsOn() async throws {
@@ -42,7 +43,7 @@ import Testing
 
     @Test func theToolsAreListedWhileAccessIsOff() async throws {
         let result = try #require(try await MCPHarness(access: .off).modern("tools/list")?["result"] as? [String: Any])
-        #expect((result["tools"] as? [Any])?.count == 6)
+        #expect((result["tools"] as? [Any])?.count == 7)
     }
 
     @Test func turningAccessOffTakesEffectOnTheNextCall() async throws {

@@ -175,6 +175,8 @@ public enum LibraryWindowText {
             .map { $0 == AgentAccessStamp.unknownClient ? "a client that gave no name" : $0 }
         var line = "Read by an agent"
         if !clients.isEmpty { line += ": " + clients.joined(separator: ", ") }
+        // Screenshots given to an agent (#209) are said beside the transcript.
+        if block[TranscriptDisclosure.screenshotsTransmittedKey] as? Bool == true { line += " (transcript, screenshots)" }
         if let first = (access["first_at"] as? String).flatMap(AgentAccessDates.date) {
             line += ", first on " + formatter("dMMMyyyy", locale: locale, timeZone: timeZone).string(from: first)
         }

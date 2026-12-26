@@ -66,7 +66,8 @@ import Testing
         #expect(result["resultType"] == nil)
         #expect(result["ttlMs"] == nil)
         let names = (result["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
-        #expect(names == ["search_meetings", "list_meetings", "get_meeting", "get_transcript", "get_summary", "list_people"])
+        #expect(names == ["search_meetings", "list_meetings", "get_meeting", "get_transcript", "get_summary", "list_people",
+                          "get_screenshots"])
     }
 
     @Test func aLegacyCallIsLoggedUnderTheInitializedClient() async throws {
@@ -110,7 +111,7 @@ import Testing
         #expect(result["resultType"] as? String == "complete")
         #expect(result["ttlMs"] as? Int == 3_600_000)
         #expect(result["cacheScope"] as? String == "public")
-        #expect((result["tools"] as? [Any])?.count == 6)
+        #expect((result["tools"] as? [Any])?.count == 7)
     }
 
     @Test func aModernCallHasResultTypeAndServerInfo() async throws {
