@@ -11,12 +11,7 @@ import Foundation
 ///
 /// Nothing here requests a permission. Screenshots request Screen Recording only through `ScreenshotPermissionFallback`
 /// (`mayRequest`: idle only).
-public enum PermissionTier: String, Equatable, Sendable {
-    /// Gates onboarding's Continue; missing at launch, the repair window opens.
-    case mandatory
-    /// Never gates Continue; a Skip is remembered; missing at launch, no window — the menu and Settings say so.
-    case optional
-}
+// `PermissionTier` lives in PermissionPolicy.swift (the permission sweep).
 
 /// The permissions that are optional for some purpose.
 public enum OptionalPermissions: Sendable {

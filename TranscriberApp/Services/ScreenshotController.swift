@@ -164,7 +164,7 @@ final class ScreenshotController {
         guard ScreenshotPermissionFallback.mayRequest(activity: coordinator.activity, startInFlight: coordinator.isStartInFlight)
         else { return }
         let permissions = permissions
-        Task { await permissions.requestScreenRecording() }
+        Task { await permissions.request(.screenRecording, origin: .settings) }
     }
 
     var mayRequestGrant: Bool {
