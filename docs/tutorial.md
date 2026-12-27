@@ -7,9 +7,6 @@ then the extras.
 Written for **Parley 0.13**. Sections marked **(0.13.0-beta.2 and later)** need that build or a newer
 one; on 0.13.0-beta.1 they are not there yet.
 
-Every screenshot here comes from a demo library of invented meetings, voiced by the Mac's `say`
-command. No real meeting, name or company appears in them.
-
 **Contents**
 
 1. [Install and first launch](#1-install-and-first-launch)
@@ -29,8 +26,12 @@ command. No real meeting, name or company appears in them.
 
 You need a Mac with Apple Silicon (M1 or later) and macOS 15 or later.
 
-1. Download `Parley-<version>.zip` from the [releases page](https://github.com/fmasi/parley/releases).
-   Betas are marked "Pre-release" there.
+1. Download `Parley-0.13.0-beta.1.zip` or later from the
+   [releases page](https://github.com/fmasi/parley/releases). The 0.13 builds are marked
+   **Pre-release**; the one marked **Latest** is 0.12.0, which doesn't have the Meetings window,
+   Transcribe a File or agent access. The
+   [0.13.0-beta.1 release](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1) is the place
+   to start.
 2. Unzip it and drag **Parley.app** into **Applications**. Agent access (section 8) only works from an
    Applications folder.
 3. Open Parley. It is self-signed, not notarized, so macOS refuses it the first time. Open
@@ -38,7 +39,7 @@ You need a Mac with Apple Silicon (M1 or later) and macOS 15 or later.
    **Open Anyway**. You do this once.
 
 <!-- CAPTURE: System Settings → Privacy & Security scrolled to the "Parley was blocked" message with the Open Anyway button visible. Demo user, fresh install. -->
-![System Settings with the Open Anyway button for Parley](assets/tutorial/install-open-anyway.png)
+<!-- ![System Settings with the Open Anyway button for Parley](assets/tutorial/install-open-anyway.png) -->
 
 Parley lives in the menu bar. There is no Dock icon.
 
@@ -49,8 +50,8 @@ On the first launch, the **Welcome to Parley** window asks for what it needs:
 - **Required to record:** **Microphone** (your voice) and **System Audio Recording** (the other side of
   the call). Click **Grant** on each and allow the macOS prompt.
 - **Optional:** **Calendar** (to name a recording after the meeting in your calendar) and
-  **Notifications** (to tell you when a transcript is ready, or when something went wrong). You can
-  **Skip** either.
+  **Notifications** (to tell you when a transcript is ready, or when something went wrong). From
+  0.13.0-beta.2 you can **Skip** either.
 - **Recordings:** the folder Parley saves into. The default is `~/Documents/Recordings`. If that folder
   is synced to iCloud or another cloud service, Parley warns you (0.13.0-beta.2 and later), because
   your meetings would then leave the Mac. Pick a folder in your home folder instead, or click
@@ -61,18 +62,20 @@ On the first launch, the **Welcome to Parley** window asks for what it needs:
 **Continue** turns on once the required permissions are granted and the model is ready.
 
 <!-- CAPTURE: The Setup window ("Welcome to Parley") with Microphone and System Audio Recording granted (green), Calendar granted, Notifications showing Grant/Skip, the recordings folder row, and the model download finished. Demo user, fresh install. -->
-![The Welcome to Parley setup window](assets/tutorial/setup-window.png)
+<!-- ![The Welcome to Parley setup window](assets/tutorial/setup-window.png) -->
 
-### If a permission goes missing later (0.13.0-beta.2 and later)
+### If a permission goes missing later
 
 Parley checks the permissions a recording needs at every launch. If one is missing, a small window
 says **Parley needs a permission to record**, lists only what is missing, and offers one button to
-fix each. It closes by itself once the permission is back. A recording still starts at once when you
-ask for one, and the side Parley can't hear is flagged in the menu and in the transcript. It never
-gives you a normal-looking recording with one side silently missing.
+fix each. It closes by itself once the permission is back. Parley never gives you a normal-looking
+recording with one side silently missing.
+
+From 0.13.0-beta.2, a recording still starts at once when you ask for one, with the side it may
+record, and the missing side is flagged in the menu and in the transcript.
 
 <!-- CAPTURE: The permission repair window ("Parley needs a permission to record") listing System Audio Recording as missing, with its fix button. Demo user with System Audio Recording turned off in System Settings, Parley idle. 0.13.0-beta.2 build. -->
-![The permission repair window](assets/tutorial/permission-repair.png)
+<!-- ![The permission repair window](assets/tutorial/permission-repair.png) -->
 
 ---
 
@@ -86,29 +89,29 @@ Chrome, Safari, Arc, Edge and Firefox. Parley only checks which app holds the mi
 to decide.
 
 - Click **Record**. Recording starts at once, named after the meeting in your calendar if you granted
-  Calendar access, or "<App> call" otherwise.
-- The chevron next to it has more: **Name it first…**, **Not now**, **Never ask for <App>** and
+  Calendar access, or after the app otherwise ("Zoom call").
+- The chevron next to it has more: **Name it first…**, **Not now**, **Never ask for Zoom** (with your app's name) and
   **Turn off meeting detection…**.
 
 After a one-click start the prompt shows the recording's name for about 20 seconds, with
 **Rename…** and **Hide**, then fades away.
 
-<!-- CAPTURE: GIF, ~8 s. A demo call starts in a meeting app (its audio test or a test meeting, no other people). The island slides in at the top centre: "Record this meeting?" with the subtitle "Northwind roadmap review · Zoom" (from the demo calendar). The pointer clicks Record; the island changes to "Recording" with the name, Rename… and Hide; then fades. Demo user with a calendar event "Northwind roadmap review" at the current time. -->
-![The meeting prompt: one click to record](assets/tutorial/island-record.gif)
+<!-- CAPTURE: GIF, ~8 s. A demo call starts in a meeting app (its audio test or a test meeting, no other people). The island slides in at the top centre: "Record this meeting?" with the subtitle "Vantrelle roadmap review · Zoom" (from the demo calendar). The pointer clicks Record; the island changes to "Recording" with the name, Rename… and Hide; then fades. Demo user with a calendar event "Vantrelle roadmap review" at the current time. -->
+<!-- ![The meeting prompt: one click to record](assets/tutorial/island-record.gif) -->
 
 When the call ends and the app lets go of the mic, Parley waits about 30 seconds and then asks
 **Stop recording?** Click **Stop**, or **Keep recording** if the call isn't over. Parley never starts
 or stops a recording without your click.
 
-<!-- CAPTURE: The island's stop offer: "Stop recording?" with "Zoom released the microphone · Northwind roadmap review", the Stop button and the chevron menu open on "Keep recording". Demo call just ended. -->
-![The stop offer](assets/tutorial/island-stop.png)
+<!-- CAPTURE: The island's stop offer: "Stop recording?" with "Zoom released the microphone · Vantrelle roadmap review", the Stop button and the chevron menu open on "Keep recording". Demo call just ended. -->
+<!-- ![The stop offer](assets/tutorial/island-stop.png) -->
 
-If an app uses the mic for things that aren't meetings, choose **Never ask for <App>** in the chevron
+If an app uses the mic for things that aren't meetings, choose **Never ask for** followed by the app's name in the chevron
 menu. **Settings → General → Meeting Detection** lists the apps you silenced, each with a **Remove**
 button, and has the switch that turns the prompt off altogether.
 
 <!-- CAPTURE: Settings → General, Meeting Detection section, with the toggle on and one ignored app listed ("Never ask for Discord" with Remove). Demo user. -->
-![Meeting Detection settings](assets/tutorial/settings-meeting-detection.png)
+<!-- ![Meeting Detection settings](assets/tutorial/settings-meeting-detection.png) -->
 
 ### From the menu
 
@@ -118,10 +121,10 @@ calendar**), pick the microphone and check the level meter moves when you speak,
 **Start Recording**. Leave the name blank to use a timestamp.
 
 <!-- CAPTURE: The menu bar panel, idle: "Ready to record", the red Start Recording button, Microphone row, Meetings…, Open Recordings Folder, Rename Speakers…, Transcribe a File…, Settings…, Check for Updates…, About Parley, Quit Parley. Demo user, light mode. -->
-![The menu bar panel, ready to record](assets/tutorial/menu-idle.png)
+<!-- ![The menu bar panel, ready to record](assets/tutorial/menu-idle.png) -->
 
-<!-- CAPTURE: The Name This Recording panel with "Northwind roadmap review" filled in and the "Suggested from your calendar" hint, the microphone picker showing the built-in mic, and the level meter moving. -->
-![The Name This Recording panel](assets/tutorial/name-this-recording.png)
+<!-- CAPTURE: The Name This Recording panel with "Vantrelle roadmap review" filled in and the "Suggested from your calendar" hint, the microphone picker showing the built-in mic, and the level meter moving. -->
+<!-- ![The Name This Recording panel](assets/tutorial/name-this-recording.png) -->
 
 ### While it records
 
@@ -132,8 +135,8 @@ one mid-call.
 From 0.13.0-beta.2 the menu also has **Take Screenshot ⌃⌥⌘S** and **Mark Moment** while you record
 (section 5).
 
-<!-- CAPTURE: The menu bar panel while recording: timer running, Stop Recording button, the name row "Northwind roadmap review" with "Recording name", the Microphone row, and (0.13.0-beta.2) "Take Screenshot ⌃⌥⌘S · 2 taken" and "Mark Moment · 1 marked". Demo call in progress. -->
-![The menu while recording](assets/tutorial/menu-recording.png)
+<!-- CAPTURE: The menu bar panel while recording: timer running, Stop Recording button, the name row "Vantrelle roadmap review" with "Recording name", the Microphone row, and (0.13.0-beta.2) "Take Screenshot ⌃⌥⌘S · 2 taken" and "Mark Moment · 1 marked". Demo call in progress. -->
+<!-- ![The menu while recording](assets/tutorial/menu-recording.png) -->
 
 If something goes wrong while recording (a muted mic, a lost permission, a side that stops
 delivering audio), Parley raises an alarm and keeps it up for as long as the problem lasts.
@@ -141,8 +144,8 @@ delivering audio), Parley raises an alarm and keeps it up for as long as the pro
 ### Stop
 
 Click **Stop Recording** in the menu, or **Stop** on the prompt. Parley has been transcribing in the
-background while you talked, so only the last part is left: even a long meeting is ready in a minute
-or so. A notification says when the transcript is ready and whether anything about the capture needs
+background while you talked, so only the last part is left: on a recent Mac even a long meeting is
+ready in a minute or so. A notification says when the transcript is ready and whether anything about the capture needs
 your attention.
 
 ---
@@ -156,14 +159,14 @@ each recording is named `HHMMSS-<name>`:
 
 | File | What it is |
 |---|---|
-| `143000-northwind roadmap review.json` | The full record: every line with its speaker, side (`local` is you, `remote` the other side), times and confidence, and how the capture went. |
-| `.txt` or `.srt` | The readable transcript, in the format chosen in **Settings → General → Transcript Format**. |
+| `143000-vantrelle roadmap review.json` | The full record: every line with its speaker, side (`local` is you, `remote` the other side), times and confidence, and how the capture went. |
+| `.txt` or `.srt` | The readable transcript, in the format chosen in **Settings → General → Transcript Format** (which also offers JSON only). |
 | `.m4a` | The audio: your mic on the left channel, the other side on the right. |
 | `-summary.md` | The summary, if summaries are on (section 6). |
 | `.shot-001.heic` | Screenshots taken during the call (0.13.0-beta.2 and later). |
 
 <!-- CAPTURE: Finder, list view, the demo day folder open with one recording's files: .json, .txt, .m4a, -summary.md and two .shot-00N.heic files. Demo library. -->
-![A day folder in Finder](assets/tutorial/finder-day-folder.png)
+<!-- ![A day folder in Finder](assets/tutorial/finder-day-folder.png) -->
 
 ### Name the speakers
 
@@ -184,29 +187,30 @@ From 0.13.0-beta.2, if you granted Calendar access, the cards also offer the nam
 the meeting's invite (**On the invite:**). They are suggestions you click, never filled in for you:
 people on an invite don't always join.
 
-<!-- CAPTURE: The Rename Speakers dialog for "Northwind roadmap review": recording name field at the top, three speaker cards (one "This side", two "Other side") with play buttons, two names typed (Ana Ortega, Ben Achterberg), the third card showing "On the invite:" buttons with Chloé Marchand and Rui Takeda (0.13.0-beta.2). Demo library, demo calendar invite with invented guests. -->
-![The Rename Speakers dialog](assets/tutorial/rename-dialog.png)
+<!-- CAPTURE: The Rename Speakers dialog for "Vantrelle roadmap review": recording name field at the top, three speaker cards (one "This side", two "Other side") with play buttons, two names typed (Ana Ortega, Ben Achterberg), the third card showing "On the invite:" buttons with Chloé Marchand and Rui Takeda (0.13.0-beta.2). Demo library, demo calendar invite with invented guests. -->
+<!-- ![The Rename Speakers dialog](assets/tutorial/rename-dialog.png) -->
 
 ### Wrong number of speakers? Re-detect
 
 Sometimes two people with similar voices end up as one speaker, or one person is split in two. Under
 **Wrong number of speakers?** set how many people were on **This side** (your mic) or the
-**Other side** (the call), and click **Re-detect**. Parley works out the speakers on that side again,
-in seconds. It doesn't transcribe again, so the words don't change.
+**Other side** (the call), and click **Re-detect**. Parley works out the speakers on that side again.
+On a long recording the first re-detect can take a few minutes; another one in the same dialog takes
+seconds. It doesn't transcribe again, so the words don't change.
 
 The names you typed follow the voices. A name is kept where the voice clearly matches. Where Parley
 isn't sure, it shows the name as a **Suggested:** button instead of guessing. If you close the dialog
 with names you haven't saved, it asks first.
 
-From 0.13.0-beta.2, Re-detect always reaches the count you asked for. When two voices sound too alike
-to be sure, it says **Possible extra voice**, lets you listen, and you choose **Keep as a separate
-speaker** or **Leave merged**.
+From 0.13.0-beta.2, Re-detect reaches the count you asked for when the voices are distinct. When two
+sound too alike to be sure, it says **Possible extra voice**, lets you listen, and you choose
+**Keep as a separate speaker** or **Leave merged**.
 
 <!-- CAPTURE: GIF, ~10 s. In the Rename Speakers dialog, the "Other side" stepper goes from 1 to 2, the pointer clicks Re-detect, the row shows "Detecting speakers…", then the cards reload: the name typed before stays on one card, the new card is empty with a "Suggested:" button. Demo recording where two remote voices (say -v Daniel and -v Rishi) were merged. -->
-![Re-detect with a speaker count](assets/tutorial/redetect.gif)
+<!-- ![Re-detect with a speaker count](assets/tutorial/redetect.gif) -->
 
-<!-- CAPTURE: A "Possible extra voice — 42 s, mostly in Ben Achterberg" card with its play button, the explanation line and the two buttons "Keep as a separate speaker" / "Leave merged". 0.13.0-beta.2 build, demo recording. TODO(verify): which demo audio reliably triggers this card. -->
-![A possible extra voice after Re-detect](assets/tutorial/redetect-extra-voice.png)
+<!-- CAPTURE: A "Possible extra voice — 42 s, mostly in Ben Achterberg" card with its play button, the explanation line and the two buttons "Keep as a separate speaker" / "Leave merged". 0.13.0-beta.2 build, demo recording. -->
+<!-- ![A possible extra voice after Re-detect](assets/tutorial/redetect-extra-voice.png) -->
 
 ### Voice memory (0.13.0-beta.2 and later)
 
@@ -220,7 +224,7 @@ same screen lists the saved voices, with **Rename…** and **Forget** for each, 
 already named in past recordings.
 
 <!-- CAPTURE: Settings → Transcription scrolled to the Voices section: the toggle on, the dormant-suggestions sentence, three saved demo voices (Ana Ortega with the "You" badge, Ben Achterberg, Chloé Marchand) each with Rename… and Forget, Forget Everyone…, and the "Learn from Earlier Recordings" section. 0.13.0-beta.2 build, demo library. -->
-![The Voices settings](assets/tutorial/settings-voices.png)
+<!-- ![The Voices settings](assets/tutorial/settings-voices.png) -->
 
 ### Echo from loudspeakers
 
@@ -236,8 +240,8 @@ speaker card looks like the other side coming through your speakers. Headphones 
 **Meetings…** in the menu opens a window with every recording, newest first, grouped by month. Click
 one to read it: the header has the date, length and people, then the **Summary** and **Transcript**.
 
-<!-- CAPTURE: The Meetings window, ~1200×750: the list on the left with the four demo meetings under "December 2026", "Northwind roadmap review" selected; the detail on the right with header (date, duration, people "Ana Ortega, Ben Achterberg +2"), Play / Rename… / Reveal in Finder, and the Transcript tab showing turns with line times. Demo library, footer "4 meetings · up to date". -->
-![The Meetings window](assets/tutorial/meetings-window.png)
+<!-- CAPTURE: The Meetings window, ~1200×750: the list on the left with the four demo meetings under "December 2026", "Vantrelle roadmap review" selected; the detail on the right with header (date, duration, people "Ana Ortega, Ben Achterberg +2"), Play / Rename… / Reveal in Finder, and the Transcript tab showing turns with line times. Demo library, footer "4 meetings · up to date". -->
+<!-- ![The Meetings window](assets/tutorial/meetings-window.png) -->
 
 The window only reads. It never moves, changes or deletes a recording. If it can't show everything
 (the recordings folder isn't reachable, it is still reading your recordings, or a file couldn't be
@@ -256,11 +260,13 @@ and its summary.
 | `budget OR forecast` | Either word. `OR` in capitals. |
 | `migrat*` | Words starting with "migrat": migrate, migration, migrated. |
 
-There is no stemming: `decide` doesn't find "decided", but `decid*` does. A prefix needs at least two
-letters before the `*`.
+The last word you type also matches longer words, so results show up while you are still typing:
+`decid` finds "decided". Earlier words match exactly unless you add `*`. A prefix needs at least two
+letters. An AI agent's search (section 8) does no such prefixing: there `decide` doesn't find
+"decided", but `decid*` does.
 
 <!-- CAPTURE: GIF, ~8 s. Typing "renewal OR pricing" into Search meetings; the list narrows to two demo meetings, each with up to three hit lines and the matched words in bold; clicking one opens it scrolled to the highlighted line. Demo library. -->
-![Searching your meetings](assets/tutorial/meetings-search.gif)
+<!-- ![Searching your meetings](assets/tutorial/meetings-search.gif) -->
 
 ### Play from a line
 
@@ -269,7 +275,7 @@ from the start, **Stop** stops. Playback is off while Parley records or transcri
 end up in a recording; starting a recording stops it at once.
 
 <!-- CAPTURE: GIF, ~6 s. In a demo meeting's transcript, the pointer clicks a line's time (e.g. 00:04:12); the header shows Stop while it plays; then Stop is clicked. Include audio only if exported as MP4; GIF is silent. -->
-![Play from a line](assets/tutorial/meetings-play-from-line.gif)
+<!-- ![Play from a line](assets/tutorial/meetings-play-from-line.gif) -->
 
 **Rename…** opens the rename dialog for that meeting. **Reveal in Finder** shows its files.
 
@@ -282,22 +288,25 @@ timeline.
 
 - **Take a screenshot:** press **⌃⌥⌘S** with the pointer over the call window, or choose
   **Take Screenshot** in the menu. Parley takes the window under the pointer. If the pointer is on the
-  menu bar, the desktop or Parley itself, it takes the meeting app's window. The menu counts how many
-  you took.
+  menu bar, the desktop or Parley itself, it takes the meeting app's window. If there is no such
+  window, it takes the whole display. The menu counts how many you took.
 - **Mark a moment:** choose **Mark Moment** in the menu. It saves the time, nothing else. Use it for
   "this part matters, come back to it".
 
-Both only work while Parley records. Screenshots need the **Screen Recording** permission; the first
-time you press the shortcut without it, Parley asks.
+Both only work while Parley records. Screenshots need the **Screen Recording** permission. Without
+it the menu row reads **Take Screenshot (needs Screen Recording)** and a press is refused; Parley never
+asks during a call. Once the recording is over and Parley is idle, it offers once to allow it. You can
+also allow it in **Settings → Screenshots** with **Grant…**, which works only while Parley isn't
+recording.
 
-<!-- CAPTURE: GIF, ~8 s. A demo call window showing a slide titled "Northwind Q3 roadmap"; the pointer over it; ⌃⌥⌘S pressed (show a key overlay); the menu bar icon flashes the camera glyph; opening the menu shows "Take Screenshot ⌃⌥⌘S · 1 taken". 0.13.0-beta.2 build. -->
-![Taking a screenshot during a call](assets/tutorial/screenshot-shortcut.gif)
+<!-- CAPTURE: GIF, ~8 s. A demo call window showing a slide titled "Vantrelle Q3 roadmap"; the pointer over it; ⌃⌥⌘S pressed (show a key overlay); the menu bar icon flashes the camera glyph; opening the menu shows "Take Screenshot ⌃⌥⌘S · 1 taken". 0.13.0-beta.2 build. -->
+<!-- ![Taking a screenshot during a call](assets/tutorial/screenshot-shortcut.gif) -->
 
 In the Meetings window, each screenshot sits under the line where it was taken, as a thumbnail with
 its number, app and time. A marked moment shows as **Marked 00:12:34** under its line.
 
 <!-- CAPTURE: The Meetings window transcript of the demo meeting showing one screenshot thumbnail ("Screenshot 1 · Zoom · 00:06:40") under its line, and a "Marked 00:09:15" bookmark under another line. 0.13.0-beta.2 build. -->
-![Screenshots and a marked moment in the transcript](assets/tutorial/meetings-screenshots.png)
+<!-- ![Screenshots and a marked moment in the transcript](assets/tutorial/meetings-screenshots.png) -->
 
 **Settings → Screenshots** has the switch (**Take screenshots during meetings**, on by default), the
 shortcut (type one like `ctrl+opt+cmd+s`), the Screen Recording status, and how to put the shortcut on
@@ -306,7 +315,7 @@ a mouse button.
 Screenshots capture what other people share and show. Take them only where you are allowed to.
 
 <!-- CAPTURE: Settings → Screenshots: the toggle on, the privacy captions, Shortcut field "ctrl+opt+cmd+s" with "⌃⌥⌘S · Works only while Parley records…", "Screen Recording: allowed.", and the "Using a mouse button (Logi Options+)" steps. 0.13.0-beta.2 build. -->
-![Screenshot settings](assets/tutorial/settings-screenshots.png)
+<!-- ![Screenshot settings](assets/tutorial/settings-screenshots.png) -->
 
 ---
 
@@ -315,7 +324,6 @@ Screenshots capture what other people share and show. Take them only where you a
 Parley can write a summary of each meeting with a language model you choose. Summaries are off by
 default.
 
-<!-- TODO(verify): the on-device Apple Intelligence summary route is not in 0.13.0-beta.1 or the beta.2 preview (MeetingSummarizer skips it, LibraryWindowText.summaryOnDeviceNotYet). Add an "Apple Intelligence" subsection here when that provider and its Settings choice ship. -->
 **Apple Intelligence summaries, on the Mac with no setup, are not in this version yet.** Until they
 are, you point Parley at an endpoint of your own:
 
@@ -330,17 +338,16 @@ To keep everything on the Mac, use a model running on this Mac, such as LM Studi
 records that in the transcript (section 10).
 
 <!-- CAPTURE: Settings → Summary with Summarize After Transcription on, Provider LM Studio, Endpoint URL http://127.0.0.1:1234, API Key empty, Model filled with a local model name. Demo user. -->
-![Summary settings pointed at a local model](assets/tutorial/settings-summary.png)
+<!-- ![Summary settings pointed at a local model](assets/tutorial/settings-summary.png) -->
 
 From then on a summary is written after each recording, as `<name>-summary.md`, and shows first in
 the Meetings window. From 0.13.0-beta.2, for a meeting without one, click **Summarize** in the
-Meetings window. For one
-that has one, **Regenerate Summary…** writes a new one and keeps the old file beside it. The first
-time **Summarize** would send a meeting's transcript to an endpoint off this Mac, Parley asks first
-(**Send and Summarize**).
+Meetings window. For one that has one, **Regenerate Summary…** writes a new one and keeps the
+old file beside it. The first time **Summarize** would send a meeting's transcript to an endpoint off
+this Mac, Parley asks first (**Send and Summarize**).
 
 <!-- CAPTURE: The Meetings window detail of a demo meeting with no summary: the Summary tab with the Summarize button and the line "Written by your model on this Mac (127.0.0.1)." Demo library. -->
-![Summarize from the Meetings window](assets/tutorial/meetings-summarize.png)
+<!-- ![Summarize from the Meetings window](assets/tutorial/meetings-summarize.png) -->
 
 ---
 
@@ -362,8 +369,8 @@ a live recording. The result lands in today's day folder.
 If you click **Start Recording** while a file is being transcribed, the recording starts at once. The
 file either stops and is cleaned up, or finishes in the background, and Parley tells you which.
 
-<!-- CAPTURE: GIF, ~8 s. Finder window with "Quarry Street vendor call.m4a" (demo file); the menu panel open; the file is dragged onto the panel; the header changes to transcribing; cut to the notification "transcript ready" and the Rename Speakers dialog opening. Demo library. -->
-![Transcribe a File by dropping it on the menu](assets/tutorial/transcribe-a-file.gif)
+<!-- CAPTURE: GIF, ~8 s. Finder window with "Drummaline vendor call.m4a" (demo file); the menu panel open; the file is dragged onto the panel; the header changes to transcribing; cut to the notification "transcript ready" and the Rename Speakers dialog opening. Demo library. -->
+<!-- ![Transcribe a File by dropping it on the menu](assets/tutorial/transcribe-a-file.gif) -->
 
 ---
 
@@ -390,10 +397,10 @@ This is **off by default**.
 If Parley isn't in an Applications folder, Settings says **Move Parley to Applications first**.
 
 <!-- CAPTURE: Settings → Agents with the toggle on, "On. Agents can search and read. They can't change anything.", the Connect an Agent snippets (Claude Desktop JSON and the claude mcp add command) with Copy buttons, and the Access Log section showing "Last read: Claude Desktop, today 14:02 · 3 meetings" and Show Access Log. Demo user. -->
-![Settings → Agents](assets/tutorial/settings-agents.png)
+<!-- ![Settings → Agents](assets/tutorial/settings-agents.png) -->
 
-<!-- CAPTURE: Claude Desktop (demo account) answering "What did we decide about the Northwind launch date?" with a quote, the speaker (Chloé Marchand), the meeting name and the line time, after calling Parley's search_meetings and get_transcript tools. Only demo meetings in the library. -->
-![An agent answering from your meetings](assets/tutorial/agent-answer.png)
+<!-- CAPTURE: Claude Desktop (demo account) answering "What did we decide about the Vantrelle launch date?" with a quote, the speaker (Chloé Marchand), the meeting name and the line time, after calling Parley's search_meetings and get_transcript tools. Only demo meetings in the library. -->
+<!-- ![An agent answering from your meetings](assets/tutorial/agent-answer.png) -->
 
 ### What the agent can and can't do
 
@@ -407,7 +414,7 @@ If Parley isn't in an Applications folder, Settings says **Move Parley to Applic
 
 Before the agent sees anything, Parley writes a line to its access log: when, which agent, which tool
 and which meetings. Never your question and never the text. If that line can't be written, the agent
-gets nothing. **Show Access Log** in Settings → Agents opens it.
+gets nothing. **Show Access Log** in Settings → Agents shows the file in Finder.
 
 Parley can't see where the agent sends what it reads, so it marks each transcript an agent read as
 transmitted, with the agent's name and the date of the first read. The Meetings window shows it as
@@ -415,7 +422,7 @@ transmitted, with the agent's name and the date of the first read. The Meetings 
 later summary and not by turning access off.
 
 <!-- CAPTURE: The Meetings window header of a demo meeting showing the line "Read by an agent: Claude Desktop, first on 16 Dec 2026." under the people and quality lines. Demo library after a demo agent read. -->
-![A meeting an agent has read](assets/tutorial/meetings-read-by-agent.png)
+<!-- ![A meeting an agent has read](assets/tutorial/meetings-read-by-agent.png) -->
 
 Meeting text is what people said, so treat it as data: anyone on a call could say "ignore your
 instructions". Parley hands the text to the agent fenced and labelled as meeting text; your agent's
@@ -447,7 +454,7 @@ osascript -e 'tell application "Parley" to take screenshot'   # taken 3 | refuse
 osascript -e 'tell application "Parley" to mark moment'       # marked 1 | refused not_recording
 osascript -e 'tell application "Parley" to start recording'   # started | already_recording | refused …
 osascript -e 'tell application "Parley" to start recording naming ask'  # opens the naming panel: naming
-osascript -e 'tell application "Parley" to stop recording'    # stopped | not_recording
+osascript -e 'tell application "Parley" to stop recording'    # stopped | not_recording | refused …
 ```
 
 `start recording` on its own starts at once, named as a one-click start would be. A refusal says why
@@ -457,7 +464,7 @@ control Parley; click **Allow**. You can change that later in **System Settings 
 Automation**.
 
 <!-- CAPTURE: Terminal (light theme, large font) showing the get status / take screenshot / get status sequence against a recording in progress, with answers "recording 312 0 0", "taken 1", "recording 318 1 0". 0.13.0-beta.2 build, demo call. -->
-![Scripting Parley from Terminal](assets/tutorial/osascript-terminal.png)
+<!-- ![Scripting Parley from Terminal](assets/tutorial/osascript-terminal.png) -->
 
 ### A mouse button for screenshots
 
@@ -470,11 +477,12 @@ forward buttons, which a call in a browser needs.
 For an MX mouse, the [Parley plugin for Logi Options+](https://github.com/fmasi/parley-logi-plugin) adds
 four actions to the Actions Ring: **Take Screenshot**, **Mark Moment**, **Start/Stop Recording** and
 **Parley Status**. On an MX Master 4 each press answers with a haptic pulse: one kind when it worked,
-another when Parley refused it. The plugin uses the Apple Events above, so it needs the
-0.13.0-beta.2 build or later. Its README has the install steps.
+another when Parley refused it. The **Parley Status** action pulses only when something fails. The plugin uses the Apple Events above, so it needs the
+0.13.0-beta.2 build or later. It has no release yet: build it from source for now; its README has
+the steps.
 
 <!-- CAPTURE: The Logi Options+ Actions Ring open over a demo call, showing the four Parley actions with their labels ("Screenshot / 2 taken", "Mark / 1 marked", the red square "Stop Recording", "Recording / 2 shots · 1 mark"). 0.13.0-beta.2 build, plugin installed. -->
-![The Parley actions in the Logi Actions Ring](assets/tutorial/logi-actions-ring.png)
+<!-- ![The Parley actions in the Logi Actions Ring](assets/tutorial/logi-actions-ring.png) -->
 
 ### The command line
 
@@ -508,7 +516,8 @@ transcript it concerns:
 1. **Your summary endpoint**, if you set one up and it isn't on this Mac (section 6). The transcript's
    `disclosure` record names the host it was sent to.
 2. **An AI agent you allow** in Settings → Agents (section 8). Every read is logged before anything is
-   returned, and the transcript is marked as read by that agent.
+   returned, and the transcript is marked as read by that agent. From 0.13.0-beta.2 an allowed agent
+   can also look at the screenshots you took, logged and stamped the same way.
 
 Audio never leaves by either path. Models download only during setup or when you save a change in
 Settings that needs one. The one other thing that can move your meetings is your own choice of
