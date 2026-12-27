@@ -71,7 +71,7 @@ New to Parley? The [tutorial](docs/tutorial.md) walks through every feature, ste
 - **Who said what, on the Mac.** Automatic who-said-what (pyannote + WeSpeaker + VBx), with a quality score
   on every line.
 - **Fix it afterwards.** Name speakers while listening to their voice, set the speaker count and
-  re-detect in seconds, keeping the names you typed. Rename a recording while it records or any time
+  re-detect the speakers, keeping the names you typed. Rename a recording while it records or any time
   after.
 - **Meetings window** ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)). Browse every recording, search all transcripts and summaries as you type
   (words, `"phrases"`, `OR`, `prefix*`), read a meeting's summary and transcript, and play the audio
