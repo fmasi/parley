@@ -237,6 +237,9 @@ public struct Config: Codable, Equatable, Sendable {
     /// copy of each chunk's mic that ASR and diarization read; the raw mic stays the recording.
     /// Default `.off` until the device test.
     public var micEchoCancel: MicEchoCancelMode
+    /// Live transcript (#406): `.on` shows a draft of the call while it records; the profile picks its tier. Default
+    /// `.off` on every Mac. The draft is never the record (docs/specs/live-transcript.md). Nothing reads it yet (M1).
+    public var liveTranscript: LiveTranscriptMode
     /// Agent access (#152): whether the MCP server may answer AI agents' reads. Default `.off`; no Settings UI yet.
     public var agentAccess: AgentAccessMode
     /// Meeting screenshots (#209): on by default. The shortcut (`screenshot_shortcut`, `ctrl+opt+cmd+s`), the stored
@@ -345,6 +348,7 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing: .prompt,
         meetingSensingIgnoredApps: [],
         micEchoCancel: .off,
+        liveTranscript: .off,
         agentAccess: .off,
         screenshots: .on,
         speakerMemory: .off,
@@ -392,6 +396,7 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing: MeetingSenseMode = .prompt,
         meetingSensingIgnoredApps: [String] = [],
         micEchoCancel: MicEchoCancelMode = .off,
+        liveTranscript: LiveTranscriptMode = .off,
         agentAccess: AgentAccessMode = .off,
         screenshots: ScreenshotsMode = .on,
         screenshotShortcut: String = ScreenshotShortcut.default.configString,
@@ -447,6 +452,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.meetingSensing = meetingSensing
         self.meetingSensingIgnoredApps = meetingSensingIgnoredApps
         self.micEchoCancel = micEchoCancel
+        self.liveTranscript = liveTranscript
         self.agentAccess = agentAccess
         self.screenshots = screenshots
         self.screenshotShortcut = screenshotShortcut
@@ -504,6 +510,7 @@ public struct Config: Codable, Equatable, Sendable {
         case meetingSensing = "meeting_sensing"
         case meetingSensingIgnoredApps = "meeting_sensing_ignored_apps"
         case micEchoCancel = "mic_echo_cancel"
+        case liveTranscript = "live_transcript"
         case agentAccess = "agent_access"
         case screenshots
         case screenshotShortcut = "screenshot_shortcut"
@@ -565,6 +572,8 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing = try c.decodeIfPresent(MeetingSenseMode.self, forKey: .meetingSensing) ?? .prompt
         meetingSensingIgnoredApps = (try? c.decodeIfPresent(LossyStrings.self, forKey: .meetingSensingIgnoredApps))?.values ?? []
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
+        // A value of the wrong type is off, never a config that fails to load (`LiveTranscriptMode.init(from:)`).
+        liveTranscript = try c.decodeIfPresent(LiveTranscriptMode.self, forKey: .liveTranscript) ?? .off
         // A value of the wrong type is off, never a config that fails to load (`AgentAccessMode.init(from:)`).
         agentAccess = try c.decodeIfPresent(AgentAccessMode.self, forKey: .agentAccess) ?? .off
         // Screenshots (#209): every key read tolerantly — a wrong type is the default, never a config that fails to load.
