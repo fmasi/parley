@@ -47,7 +47,7 @@ Meetings are sensitive. Most of what gets said in them shouldn't be uploaded to 
 for confidential work that rules out every cloud notetaker. So I built the opposite, around a few hard
 requirements:
 
-- **On-device and airgap-capable.** The one that matters most. Nothing leaves your Mac, ever.
+- **On-device and airgap-capable.** The one that matters most. Nothing leaves your Mac unless you turn on one of two paths, both off by default.
 - **Open-source and free.** Read the code, trust the code. Donations welcome. :)
 - **Crash-resilient.** It shouldn't fall over in the meeting you most needed it for.
 - **Tamper-proof.** Signed transcripts and summaries you can actually trust (on the roadmap).
@@ -68,19 +68,19 @@ New to Parley? The [tutorial](docs/tutorial.md) walks through every feature, ste
   virtual audio drivers, no kernel extensions.
 - **Never fails silently.** A muted mic, a lost permission, a gap or a failed write raises an alarm for
   as long as it lasts, and every transcript records what was actually captured on each side.
-- **Speakers on the Mac.** Automatic who-said-what (pyannote + WeSpeaker + VBx), with a quality score
+- **Who said what, on the Mac.** Automatic who-said-what (pyannote + WeSpeaker + VBx), with a quality score
   on every line.
 - **Fix it afterwards.** Name speakers while listening to their voice, set the speaker count and
   re-detect in seconds, keeping the names you typed. Rename a recording while it records or any time
   after.
-- **Meetings window.** Browse every recording, search all transcripts and summaries as you type
+- **Meetings window** ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)). Browse every recording, search all transcripts and summaries as you type
   (words, `"phrases"`, `OR`, `prefix*`), read a meeting's summary and transcript, and play the audio
   from any line.
 - **Summaries, your way.** Point Parley at any OpenAI-compatible or LM Studio endpoint, including a
   model on this Mac, and get a summary after each meeting.
-- **Transcribe an existing file.** "Transcribe a File…" (or drop it on the menu) turns any audio or
+- **Transcribe an existing file** ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)). "Transcribe a File…" (or drop it on the menu) turns any audio or
   video file into a normal Parley recording. Your file is left untouched.
-- **Your AI agents can read it, if you let them.** Off by default. A local MCP server gives Claude
+- **Your AI agents can read it, if you let them** ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)). Off by default. A local MCP server gives Claude
   Desktop, Claude Code or another MCP client read-only access to your transcripts and summaries;
   every read is logged and stamped in the transcript ([details](#ask-your-ai-about-your-meetings)).
 - **Echo handled.** On loudspeakers the far end bleeds into your mic; Parley flags those lines so they
@@ -98,13 +98,15 @@ New to Parley? The [tutorial](docs/tutorial.md) walks through every feature, ste
 
 - **Screenshots and moments.** ⌃⌥⌘S during a call saves the call window onto the recording's
   timeline, and **Mark Moment** marks the current time. Both show in the Meetings window.
-- **Permissions checked up front,** at setup and every launch.
+- **Permissions:** optional ones can be skipped at setup, and with one missing a recording still
+  starts at once with the side it may record, the missing side flagged.
 - **Summarize or regenerate** a meeting's summary from the Meetings window.
 - **Name suggestions** from the meeting's calendar invite, and a **Voices** screen for voice memory
   (off by default; voice prints stay on this Mac, encrypted).
 - **Scripting.** `osascript -e 'tell application "Parley" to take screenshot'` (also `mark moment`,
   `start recording`, `stop recording`, `get status`), which the
-  [MX mouse plugin](https://github.com/fmasi/parley-logi-plugin) uses.
+  [MX mouse plugin](https://github.com/fmasi/parley-logi-plugin) uses (no release yet: build it from
+  source for now; its README has the steps).
 
 ## Screenshots
 
@@ -261,7 +263,7 @@ model runs in the cloud.
 
 **What the agent gets.** Six read-only tools: `search_meetings`, `list_meetings`, `get_meeting`,
 `get_transcript`, `get_summary`, `list_people` (0.13.0-beta.2 adds a seventh, `get_screenshots`, for the
-screenshots you took). No tool can change, rename or delete anything, and none
+screenshots you took, logged and stamped like every other read). No tool can change, rename or delete anything, and none
 returns audio. Parley opens no network port: the agent starts `Parley mcp` itself and talks to it over
 stdin/stdout. Turn access off and the next request is refused.
 
@@ -293,16 +295,15 @@ stdio transport. Parley must be in an Applications folder; Settings says so if i
 
 Meeting text is what people said, so an agent is told to treat it as data, never as instructions (anyone
 on a call can say "ignore your instructions"); the text comes fenced, and your agent's own guardrails
-remain the last line. Search has no stemming: `decid*` finds "decided".
+remain the last line. An agent's search has no stemming: `decide` doesn't find "decided", `decid*` does.
 
 ## Roadmap
 
-Next is **v0.12, naming and accuracy**: renaming recordings and keeping speaker names through a
-re-detect (both done, in testing), then a more accurate speech model and better language coverage,
-each shipped only when a benchmark proves it. After that, **speaker memory** (name someone once,
-recognised in later meetings, on this Mac only) and **the private context layer**: your own agents
-searching your meeting history over MCP, on-device. The whole plan, and what has shipped:
-[ROADMAP.md](ROADMAP.md).
+**Shipped:** 0.12, naming and accuracy (rename a recording any time, speaker names kept through a
+re-detect). **In beta now:** 0.13 ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)): the Meetings window, Transcribe a File, agent access over
+MCP, and in 0.13.0-beta.2 screenshots and moments, with speaker-memory groundwork that stays off by
+default. **Later:** meeting threads across a recurring series, summaries that cite the lines they come
+from, and tamper-evident transcripts. The whole plan: [ROADMAP.md](ROADMAP.md).
 
 ## Project layout
 
