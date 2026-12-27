@@ -6,6 +6,16 @@ comment that repeats the brief.
 
 Capture after the 0.13.0-beta.2 UI is final (#421), so the images don't go stale within days.
 
+## Captured so far (first batch, 0.13.0-beta.2 preview build)
+
+Taken from the owner's own library with his OK, light mode: `menu-idle.png`, `meetings-window.png`,
+`meetings-search.png` (a still for now, in place of the GIF), `rename-picker.png`, `settings-general.png`,
+`settings-permissions.png`, `settings-voices.png`, `settings-screenshots.png`, `settings-summary.png`,
+`settings-agents.png`. Every other meeting's name and every other search hit is blurred (pixellated,
+then blurred, so it can't be recovered); only meetings the owner chose stay readable. The rest of the
+list still needs a live call or the demo library below. Retake a shot with the demo library whenever
+it is convenient.
+
 ## Rules for every capture
 
 - **A separate macOS user** made for this ("Parley Demo"), never your own account. Its recordings
