@@ -41,6 +41,8 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// Names in the panel's fields a close would lose (#359), those on a channel a re-detect rewrote. Closing the
     /// window asks first. Reported by the dialog.
     private var unsavedNames: [String] = []
+    /// An answer to a refused voice is being written (#407 follow-up): the close button waits for it.
+    private var answeringCandidate = false
 
     /// The app's rename panels, one at a time (L review 90): a recovery pass that salvages several recordings
     /// presents each transcript in turn, and a rename asked for from the menu waits for the one on screen —
@@ -151,7 +153,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 onDismiss?(jsonPath)
                 return
             }
-            guard let (speakers, channelNames, echo, audio) = parsed else {
+            guard let (speakers, channelNames, echo, audio, candidates) = parsed else {
                 Logger.files.error("Rename: the transcript could not be read in time — its panel is skipped")
                 let alert = NSAlert()
                 alert.messageText = "Speaker names can be set later"
@@ -176,7 +178,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 return
             }
             self.present(jsonPath: jsonPath, speakers: speakers, channelNames: channelNames, echo: echo, audio: audio,
-                         pastPick: pastPick, onDismiss: onDismiss)
+                         candidates: candidates, pastPick: pastPick, onDismiss: onDismiss)
         }
     }
 
@@ -192,12 +194,14 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// Build and show the panel. Main actor; assumes `speakers` is non-empty.
     private func present(
         jsonPath: URL, speakers: [SpeakerEntry], channelNames: [String: [String: String]],
-        echo: EchoNotice.Findings, audio: RecordingAudioAvailability, pastPick: Bool, onDismiss: ((URL) -> Void)?
+        echo: EchoNotice.Findings, audio: RecordingAudioAvailability, candidates: [String: [RedetectCandidates.Offer]],
+        pastPick: Bool, onDismiss: ((URL) -> Void)?
     ) {
 
         self.onDismissCallback = onDismiss
         self.presentedPath = jsonPath
         self.unsavedNames = []
+        self.answeringCandidate = false
 
         let closePanel = { [weak self] in
             Logger.state.debug("Panel closed: RenameSpeakers")
@@ -213,6 +217,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
             speakers: speakers,
             initialChannelNames: channelNames,
             initialEcho: echo,
+            initialCandidates: candidates,
             audio: audio,
             redetectBlockedReason: { [weak self] in self?.redetectBlockedReason?() },
             onSave: { [weak self] mapping, sessionName, path in
@@ -249,7 +254,8 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 }
                 closePanel()
             },
-            onUnsavedNamesChange: { [weak self] names in self?.unsavedNames = names }
+            onUnsavedNamesChange: { [weak self] names in self?.unsavedNames = names },
+            onAnsweringChange: { [weak self] answering in self?.answeringCandidate = answering }
         )
 
         let hostingView = NSHostingView(rootView: dialog)
@@ -347,7 +353,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// The window's close button: kept names not yet saved are asked about first (#359). Save and
     /// Cancel close the panel with `close()`, which does not come through here.
     nonisolated func windowShouldClose(_ sender: NSWindow) -> Bool {
-        MainActor.assumeIsolated { RenameDialog.confirmDiscard(names: unsavedNames) }
+        MainActor.assumeIsolated { !answeringCandidate && RenameDialog.confirmDiscard(names: unsavedNames) }
     }
 
     nonisolated func windowWillClose(_ notification: Notification) {
@@ -420,25 +426,31 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// concretely, a recording directory can be iCloud-mounted, where `Data(contentsOf:)` blocks
     /// on the network per call — halving the round trips halves that latency.
     ///
-    /// An unreadable/unparseable transcript degrades to `([], [:], .none)`, matching what the two
+    /// The voices a re-detect could not tell apart for sure, offered under their channel's row
+    /// (`RedetectCandidates`, #407 follow-up), come from the same read.
+    ///
+    /// An unreadable/unparseable transcript degrades to `([], [:], .none, [:])`, matching what the two
     /// individual URL-based helpers above would have returned on the same failure.
     nonisolated static func parseSpeakersAndChannelNames(
         from jsonPath: URL, minSegments: Int = 5
-    ) -> (speakers: [SpeakerEntry], channelNames: [String: [String: String]], echo: EchoNotice.Findings) {
-        guard let json = readTranscript(jsonPath) else { return ([], [:], .none) }
+    ) -> (speakers: [SpeakerEntry], channelNames: [String: [String: String]], echo: EchoNotice.Findings,
+          candidates: [String: [RedetectCandidates.Offer]]) {
+        guard let json = readTranscript(jsonPath) else { return ([], [:], .none, [:]) }
         return (parseSpeakers(json: json, minSegments: minSegments), loadChannelNames(json: json),
-                EchoNotice.Findings(json: json))
+                EchoNotice.Findings(json: json), RedetectCandidates.offers(json: json))
     }
 
     /// What the panel opens with: `parseSpeakersAndChannelNames`, and whether the recording's audio is still on disk for
     /// Play and Re-detect (#29), from the same single read. Off the main thread: it looks for every audio file.
     nonisolated static func parseForPanel(from jsonPath: URL) -> (
         speakers: [SpeakerEntry], channelNames: [String: [String: String]], echo: EchoNotice.Findings,
-        audio: RecordingAudioAvailability
+        audio: RecordingAudioAvailability, candidates: [String: [RedetectCandidates.Offer]]
     ) {
-        guard let json = readTranscript(jsonPath) else { return ([], [:], .none, RecordingAudioAvailability(status: .notListed, redetectable: [])) }
+        guard let json = readTranscript(jsonPath) else {
+            return ([], [:], .none, RecordingAudioAvailability(status: .notListed, redetectable: []), [:])
+        }
         return (parseSpeakers(json: json), loadChannelNames(json: json), EchoNotice.Findings(json: json),
-                RecordingAudioAvailability.of(json: json))
+                RecordingAudioAvailability.of(json: json), RedetectCandidates.offers(json: json))
     }
 
     private nonisolated static func readTranscript(_ jsonPath: URL) -> [String: Any]? {
