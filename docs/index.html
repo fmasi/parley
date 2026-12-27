@@ -86,6 +86,7 @@
     </div>
     <div class="cta">
       <a class="btn primary" href="https://github.com/fmasi/parley/releases/latest">Download for Mac →</a>
+      <a class="btn" href="https://github.com/fmasi/parley/blob/main/docs/tutorial.md">Tutorial</a>
       <a class="btn" href="https://github.com/fmasi/parley">View on GitHub</a>
       <a class="btn" href="#roadmap">Roadmap</a>
     </div>
@@ -117,23 +118,34 @@
       <li><b>Open-source and free.</b> Read the code, trust the code. Donations welcome. :)</li>
       <li><b>Crash-resilient.</b> It shouldn't fall over in the meeting you most needed it for.</li>
       <li><b>Tamper-proof.</b> Signed transcripts and summaries you can actually trust (on the roadmap).</li>
-      <li><b>Agent-queryable.</b> Your own AI agents can search the record over MCP, on your machine (also coming).</li>
+      <li><b>Agent-queryable.</b> Your own AI agents can search the record over MCP, on your machine: off until you turn it on, every read logged.</li>
     </ul>
   </section>
 
   <section>
     <h2>What it does</h2>
+    <p class="muted" style="margin-top:0">New to Parley? <a href="https://github.com/fmasi/parley/blob/main/docs/tutorial.md"><b>Read the tutorial</b></a>: every feature, step by step, from the first launch to letting an AI agent read your meetings.</p>
     <div class="grid">
       <div class="card"><h3>Notices your meetings</h3><p>When Zoom, Teams, Webex, Slack, Discord or a browser call starts, a small prompt offers to record it, and to stop when it ends. One click; never without it.</p></div>
-      <div class="card"><h3>Dual-stream capture</h3><p>Records your mic and system audio as separate streams, so local and remote voices stay distinguishable. iPhone calls included. No virtual drivers.</p></div>
+      <div class="card"><h3>Dual-stream capture</h3><p>Records your mic and system audio as separate streams, so your side and the other side stay apart. iPhone calls included. No virtual drivers.</p></div>
       <div class="card"><h3>Never fails silently</h3><p>A muted mic, a lost permission or a gap raises an alarm while it lasts, and every transcript records what was actually captured.</p></div>
-      <div class="card"><h3>Fix it afterwards</h3><p>Name speakers while hearing their voice, correct the count and re-detect in seconds, rename any recording, past or in progress.</p></div>
+      <div class="card"><h3>Fix it afterwards</h3><p>Name speakers while hearing their voice, set the count and re-detect in seconds, keeping your names. Rename any recording, past or in progress.</p></div>
+      <div class="card"><h3>Meetings window</h3><p>Browse every recording, search all transcripts and summaries as you type, read a meeting, and play the audio from any line.</p></div>
+      <div class="card"><h3>Transcribe a file</h3><p>Turn any audio or video file you already have into a Parley transcript, with speakers and a summary. Your file is left untouched.</p></div>
+      <div class="card"><h3>Summaries your way</h3><p>Optional summaries via any OpenAI-compatible or LM Studio endpoint. Point it at a model on your Mac and even the summary never leaves it.</p></div>
+      <div class="card"><h3>Ask your AI agent</h3><p>Off by default. Let Claude Desktop, Claude Code or another MCP client on this Mac search and read your meetings: read-only, no audio, every read logged and stamped in the transcript.</p></div>
       <div class="card"><h3>On-device diarization</h3><p>Automatic who-said-what (pyannote + WeSpeaker + VBx), with a quality score per segment.</p></div>
       <div class="card"><h3>Two engines</h3><p>FluidAudio / Parakeet, the default (fastest, 25 European languages). Apple SpeechAnalyzer for more languages is coming.</p></div>
       <div class="card"><h3>Echo handled</h3><p>On loudspeakers the far end bleeds into your mic. Parley flags those lines so they aren't a phantom speaker, and can cancel the echo too.</p></div>
       <div class="card"><h3>Crash-safe recording</h3><p>Survives UI and XPC crashes with auto-relaunch, silent re-attach, and multi-segment stitching.</p></div>
       <div class="card"><h3>Open formats</h3><p>JSON, SRT, and TXT with timestamps, speaker labels, confidence scores, and local/remote tags.</p></div>
-      <div class="card"><h3>Local LLM summaries</h3><p>Optional meeting summaries via any OpenAI-compatible or LM Studio endpoint — point it at a local model and even the summary never leaves your Mac.</p></div>
+    </div>
+    <p class="muted" style="margin:18px 0 8px"><b>Coming in 0.13.0-beta.2</b> (in the <a href="https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.2-preview.1">preview build</a> now):</p>
+    <div class="grid">
+      <div class="card"><h3>Screenshots and moments</h3><p>Press ⌃⌥⌘S during a call to keep the shared slide on the recording's timeline, or mark a moment to come back to. Both show in the Meetings window.</p></div>
+      <div class="card"><h3>Scripting and the MX mouse</h3><p>Take a screenshot, mark a moment, start, stop or ask for status with <code>osascript</code>, or from an MX mouse with the <a href="https://github.com/fmasi/parley-logi-plugin">Logi plugin</a>.</p></div>
+      <div class="card"><h3>Names from the invite</h3><p>The rename dialog suggests the names on the meeting's calendar invite. Optional voice memory, off by default, stays on this Mac, encrypted.</p></div>
+      <div class="card"><h3>Permissions checked up front</h3><p>Setup and every launch check what a recording needs. A small window lists what is missing, with a one-click fix for each.</p></div>
     </div>
   </section>
 
