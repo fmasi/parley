@@ -39,6 +39,9 @@ final class SystemTapSession {
     /// The result of every mid-session rebuild, on `configQueue`: (rung, token, succeeded, reason).
     /// Token 0 = a rebuild the healing ladder did not order (output change, rate drift, permission).
     var onRebuildResult: ((TapRecoveryLadder.Rung, Int, Bool, String) -> Void)?
+    /// A build during the recording refused the aggregate, or its layout changed with no rebuild left
+    /// (`TapInputLayout`): the alarm says what to do (`Refusal.alarmMessage`). Not at start: the start's reply says it.
+    var onLayoutRefused: ((TapInputLayout.Refusal) -> Void)?
     /// An aggregate listener fired (fourcc: "goin" (value 0 only), "stpd", "diff", "agrp"), on
     /// `monitorQueue`. Accelerators only (§5): the liveness driver checks the heartbeat, never a blind rebuild.
     var onAggregateEvent: ((String) -> Void)?
@@ -83,7 +86,17 @@ final class SystemTapSession {
     private var procID: AudioDeviceIOProcID?
     private var tapFormat: AVAudioFormat?
     private var bytesPerFrame: UInt32 = 0
+    /// Buffers the tap's one stream fills per IO cycle (`TapInputLayout.buffersPerStream`), published with
+    /// `tapFormat`: the IOProc never reads a cycle that brings more (`TapInputLayout`).
+    private var tapBuffers = 1
     private var isStopping = false
+    /// Whether this build's input layout was found changed under the capture and reported (a new build when a build
+    /// publishes its format: a cycle that read the format belongs to that build, `AudioDeviceStop` waits for it),
+    /// and the rebuilds that ordered this session (`TapInputLayout.FaultLatch`). Under `stateLock`.
+    private var layoutFault = TapInputLayout.FaultLatch()
+    /// The first build is done (`start` returned): a refusal after it is a rebuild's, during the recording, and
+    /// raises the alarm (`onLayoutRefused`); one before it fails the start, whose reply says it. Under `stateLock`.
+    private var started = false
 
     /// Serial queue the HAL property-listener block runs on (never the audio/main queue).
     private let monitorQueue = DispatchQueue(label: "system-tap.device-monitor")
@@ -180,6 +193,7 @@ final class SystemTapSession {
             try createTap()
             try buildAggregateAndStart()
         }
+        stateLock.sync { started = true }
         startDeviceMonitoring()
     }
 
@@ -238,51 +252,60 @@ final class SystemTapSession {
         // instead. The tap still captures everything (it is not bound to a device), it just gets
         // carried on an undegraded clock. The user keeps listening on their headset; we simply stop
         // letting their headset's limitations dictate what we record.
-        var anchor = output
+        //
+        // And never clock it off a device with a microphone (a USB headset, a speakerphone, a dock): a sub-device
+        // brings its input streams into the aggregate beside the tap's, and nothing tells them apart
+        // (`TapInputLayout`). An unreadable input count counts as inputs: it cannot be ruled out.
+        // The decision is `ClockAnchorPolicy.plan`'s (built in, then physical, never Bluetooth or virtual, never a device
+        // with inputs); this reads the devices and carries it out. An unreadable input count counts as inputs.
+        let devices = Self.allDevices()
+        let candidates = devices.map(Self.anchorCandidate)
+        let outputIndex = devices.firstIndex(of: output)
+        let plan = ClockAnchorPolicy.plan(
+            output: outputIndex.map { candidates[$0] } ?? Self.anchorCandidate(output), outputIndex: outputIndex,
+            candidates: candidates, forcedByDrift: stateLock.sync { forceFullRateAnchor })
         let outputRate = Int(Self.deviceNominalRate(output).rounded())
-        let decision = ClockAnchorPolicy.decide(
-            outputRate: outputRate,
-            isBluetooth: Self.isBluetooth(output),
-            isVirtual: Self.isVirtual(output),
-            forcedByDrift: stateLock.sync { forceFullRateAnchor })
-        if case .reanchor(let reason) = decision {
-            if let fullRate = Self.fullRateOutputDevice(minimum: 44100), fullRate != output {
-                Logger.audio.info(
-                    "System tap: clocking capture off \(Self.deviceName(fullRate), privacy: .private) at \(Self.deviceNominalRate(fullRate), privacy: .public)Hz instead of output device \(Self.deviceName(output), privacy: .private) at \(outputRate, privacy: .public)Hz — reason: \(reason.rawValue, privacy: .public)"
-                )
-                anchor = fullRate
-            } else {
-                // Nothing full-rate to clock off (a Mac with no built-in output, headset as the only
-                // device). Whether that is already costing us audio depends on WHY we wanted to move.
-                switch reason {
-                case .degradedRate, .driftRemediation:
-                    // Actively degraded right now. Say so at setup rather than leaving it to the
-                    // watchdog, which only fires 5+ seconds in. Distinguish "there is nothing better"
-                    // from "the best full-rate device IS the one we are already on" — the second is
-                    // what happens when a wired built-in output under-delivers, and calling that
-                    // "no full-rate device available" sends the next debugger down the wrong path.
-                    let alreadyBest = Self.fullRateOutputDevice(minimum: 44100) == output
-                    Logger.audio.error(
-                        "System tap: \(alreadyBest ? "the clock anchor is already the best full-rate device" : "no full-rate device is available to clock the capture", privacy: .public) and the output is at \(outputRate, privacy: .public)Hz (\(reason.rawValue, privacy: .public)) — remote audio will be captured at reduced quality"
-                    )
-                    onEvent?(.rateDrift, .anomaly, [
-                        "source": "system-tap",
-                        "reason": "no full-rate anchor available",
-                        "trigger": reason.rawValue,
-                        "outputRate": "\(outputRate)",
-                    ])
-                case .bluetoothVolatileRate, .virtualVolatileClock:
-                    // Delivering fine at this instant; it just has no safety net if its rate changes
-                    // later (a Bluetooth profile flip, or a virtual device's hidden clock member
-                    // doing the same). Not an anomaly yet — the watchdog catches it if it happens.
-                    Logger.audio.warning(
-                        "System tap: clocking off \(reason.rawValue, privacy: .public) output \(Self.deviceName(output), privacy: .private) at \(outputRate, privacy: .public)Hz — no full-rate device available to re-anchor to if its rate changes"
-                    )
-                }
-            }
+        let anchor: AudioObjectID
+        switch plan.anchor {
+        case .output: anchor = output
+        case .candidate(let i): anchor = devices[i]
+        }
+        if anchor != output, case .reanchor(let reason) = plan.decision {
+            Logger.audio.info(
+                "System tap: clocking capture off \(Self.deviceName(anchor), privacy: .private) at \(Self.deviceNominalRate(anchor), privacy: .public)Hz instead of output device \(Self.deviceName(output), privacy: .private) at \(outputRate, privacy: .public)Hz — reason: \(reason.rawValue, privacy: .public)"
+            )
+        }
+        switch plan.note {
+        case .noFullRateAnchor(let reason, let alreadyBest):
+            // Nothing full-rate to clock off, and actively degraded right now: say so at setup rather than leaving it
+            // to the watchdog, which only fires 5+ seconds in. "Already the best" is what happens when a wired output
+            // under-delivers, and calling that "no full-rate device available" sends the next debugger down the
+            // wrong path.
+            Logger.audio.error(
+                "System tap: \(alreadyBest ? "the clock anchor is already the best full-rate device" : "no full-rate device is available to clock the capture", privacy: .public) and the output is at \(outputRate, privacy: .public)Hz (\(reason.rawValue, privacy: .public)) — remote audio will be captured at reduced quality"
+            )
+            onEvent?(.rateDrift, .anomaly, [
+                "source": "system-tap",
+                "reason": "no full-rate anchor available",
+                "trigger": reason.rawValue,
+                "outputRate": "\(outputRate)",
+            ])
+        case .noSafetyNet(let reason):
+            // Delivering fine at this instant; it just has no safety net if its rate changes later (a Bluetooth
+            // profile flip, or a virtual device's hidden clock member doing the same). Not an anomaly yet.
+            Logger.audio.warning(
+                "System tap: clocking off \(reason.rawValue, privacy: .public) output \(Self.deviceName(output), privacy: .private) at \(outputRate, privacy: .public)Hz — no full-rate device available to re-anchor to if its rate changes"
+            )
+        case nil:
+            break
         }
         guard let outUID = Self.deviceUID(anchor) else {
             throw SystemTapError.noDefaultOutput
+        }
+        // The tap's input must be the aggregate's only input (`TapInputLayout`). Checked before anything is built:
+        // an anchor with a microphone is refused here, whatever the policy could do about it.
+        if let refusal = plan.refusal {
+            throw refuseLayout(refusal, anchorInputs: plan.anchorInputStreams, aggregateInputs: nil)
         }
         // Remember what is clocking us. When the anchor is NOT the default output — which is now the
         // common case, since any Bluetooth or virtual default sends us elsewhere — the default-output
@@ -329,9 +352,22 @@ final class SystemTapSession {
         // wrong rate → chipmunk). Runs on configQueue (the build path), never the audio path, so a
         // short sleep is acceptable; ≤~105ms worst case and only when the stream is slow to appear (#111).
         var aggFmt: AudioStreamBasicDescription?
+        var aggregateInputs: Int?
         for attempt in 0..<8 {
-            if let f = Self.aggregateInputFormat(agg), f.mSampleRate > 0 { aggFmt = f; break }
+            if let f = Self.aggregateInputFormat(agg), f.format.mSampleRate > 0 {
+                aggFmt = f.format
+                aggregateInputs = f.streams
+                break
+            }
             if attempt < 7 { Thread.sleep(forTimeInterval: 0.015) }
+        }
+        // With an anchor that has no inputs, every input stream is the tap's, and the tap is ONE stream
+        // ("a stereo stream", `CATapDescription`). Any other count is a layout this code does not know: refused,
+        // never read by position. Unreadable here (a slow rebuild, #111): the IOProc's buffer check holds it.
+        if let refusal = TapInputLayout.refusal(anchorInputStreams: plan.anchorInputStreams,
+                                                aggregateInputStreams: aggregateInputs) {
+            AudioHardwareDestroyAggregateDevice(agg)
+            throw refuseLayout(refusal, anchorInputs: plan.anchorInputStreams, aggregateInputs: aggregateInputs)
         }
         if let aggFmt {
             asbd = aggFmt
@@ -386,9 +422,14 @@ final class SystemTapSession {
         // frames after every start AND every output-switch rebuild were lost to silence.
         // aggregateID/procID stay unset until Start succeeds so teardown never targets a dead aggregate;
         // handleTapBuffers doesn't read those, only tapFormat/bytesPerFrame/isStopping.
+        let buffersPerCycle = TapInputLayout.buffersPerStream(
+            channels: Int(asbd.mChannelsPerFrame),
+            nonInterleaved: asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0)
         stateLock.sync {
             tapFormat = avFormat
             bytesPerFrame = asbd.mBytesPerFrame
+            tapBuffers = buffersPerCycle
+            layoutFault.newBuild()
         }
 
         let startSt = AudioDeviceStart(agg, proc)
@@ -463,8 +504,9 @@ final class SystemTapSession {
     /// The `AudioStreamBasicDescription` the aggregate device's input stream will actually deliver to
     /// the IOProc. This is the authoritative delivery format (it tracks the output device's current
     /// rate); the tap's own `kAudioTapPropertyFormat` can disagree. Returns nil if the aggregate has no
-    /// readable input stream yet, in which case the caller falls back to the tap format.
-    private static func aggregateInputFormat(_ agg: AudioObjectID) -> AudioStreamBasicDescription? {
+    /// readable input stream yet, in which case the caller falls back to the tap format. `streams` is the
+    /// aggregate's input stream count: reading `streams.first` is right only when it is 1 (`TapInputLayout`).
+    private static func aggregateInputFormat(_ agg: AudioObjectID) -> (format: AudioStreamBasicDescription, streams: Int)? {
         var streamsAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
             mScope: kAudioObjectPropertyScopeInput,
@@ -482,7 +524,36 @@ final class SystemTapSession {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
         guard AudioObjectGetPropertyData(stream, &fmtAddr, 0, nil, &fsize, &fmt) == noErr else { return nil }
-        return fmt
+        return (fmt, streams.count)
+    }
+
+    /// How many input streams a device has; nil when it cannot be read. An output-only device answers 0.
+    private static func inputStreamCount(_ device: AudioObjectID) -> Int? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr else { return nil }
+        return Int(size) / MemoryLayout<AudioObjectID>.size
+    }
+
+    /// Record a refused layout and give the error to throw (on `configQueue`, the build path). A refused START
+    /// fails the capture with the refusal's message; a refused rebuild is a `restartFailed` the healer climbs.
+    private func refuseLayout(_ refusal: TapInputLayout.Refusal, anchorInputs: Int?, aggregateInputs: Int?) -> SystemTapError {
+        Logger.audio.error(
+            "System tap: refusing the aggregate — \(refusal.rawValue, privacy: .public) (anchor inputs \(anchorInputs.map(String.init) ?? "unreadable", privacy: .public), aggregate inputs \(aggregateInputs.map(String.init) ?? "unread", privacy: .public)); the other side is not recorded"
+        )
+        if isLive {
+            onEvent?(.tapStreamLayout, .anomaly, [
+                "source": "system-tap",
+                "reason": refusal.rawValue,
+                "anchor_inputs": anchorInputs.map(String.init) ?? "unreadable",
+                "aggregate_inputs": aggregateInputs.map(String.init) ?? "unread",
+            ])
+            if stateLock.sync(execute: { started }) { onLayoutRefused?(refusal) }
+        }
+        return .tapStreamUnidentified(refusal)
     }
 
     /// Stop + destroy the IOProc and aggregate (NOT the tap). Used by stop() and by an output-switch
@@ -497,6 +568,7 @@ final class SystemTapSession {
             // if the new output device differs, e.g. speakers -> AirPods).
             tapFormat = nil
             bytesPerFrame = 0
+            tapBuffers = 1
             // Reset the monitor under the same lock: the next generation must not be judged against
             // frames delivered by the previous one, across a dead rebuild window.
             driftMonitor.reset()
@@ -563,11 +635,21 @@ final class SystemTapSession {
         if dropFramesForDiagnostics { return }
         let entryTicks = mach_absolute_time()
         heartbeat.withLock { $0 = (DispatchTime.now().uptimeNanoseconds, $0.count + 1) }
-        let (format, bpf, stopping) = stateLock.sync { (tapFormat, bytesPerFrame, isStopping) }
+        let (format, bpf, stopping, expectedBuffers, faultReported) = stateLock.sync {
+            (tapFormat, bytesPerFrame, isStopping, tapBuffers, layoutFault.reportedThisBuild)
+        }
         guard !stopping, let format, bpf > 0 else { return }
 
         let srcABL = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
         guard srcABL.count > 0 else { return }
+        // More buffers than the tap's stream fills: the aggregate's inputs changed under the capture, and the first
+        // buffer may be a microphone. Nothing is read (the heartbeat is stamped, so the write-progress alarm says the
+        // other side arrives but is not recorded); the first such cycle of a build reports it and asks for a
+        // rebuild, whose build checks the layout again. Integer compares only, until that one-off report.
+        guard TapInputLayout.holdsOnlyTheTap(bufferCount: srcABL.count, tapBuffers: expectedBuffers) else {
+            if !faultReported { reportLayoutFault(buffers: srcABL.count, expected: expectedBuffers) }
+            return
+        }
         let frames = Int(srcABL[0].mDataByteSize) / Int(bpf)
         guard frames > 0 else { return }
 
@@ -600,7 +682,7 @@ final class SystemTapSession {
 
         // Watchdog: delivered frames vs wall clock. A sustained shortfall means the declared format
         // no longer matches what the device is really producing.
-        checkRateDrift(frames: frames, declaredRate: format.sampleRate, hostNanos: {
+        let pausedSeconds = checkRateDrift(frames: frames, declaredRate: format.sampleRate, hostNanos: {
             let h = inInputTime.pointee.mHostTime
             return h != 0 ? AudioConvertHostTimeToNanos(h) : AudioConvertHostTimeToNanos(mach_absolute_time())
         }())
@@ -619,7 +701,31 @@ final class SystemTapSession {
         onSamples(samples, pts, TapCycleLead(
             startTicks: anchored ? cycleStartTicks : entryTicks,
             queueWaitTicks: anchored ? entryTicks &- cycleStartTicks : 0,
-            convertTicks: IOCycleStats.elapsed(from: convertStartTicks, to: convertEndTicks)))
+            convertTicks: IOCycleStats.elapsed(from: convertStartTicks, to: convertEndTicks),
+            pausedSeconds: pausedSeconds))
+    }
+
+    /// The IOProc saw more buffers than the tap's stream fills (once per build; on the audio queue, off the
+    /// per-cycle path). Records it and, within `TapInputLayout.maxLayoutRebuilds` a session, rebuilds the
+    /// aggregate: the build re-reads the anchor's inputs and refuses what it cannot vouch for.
+    private func reportLayoutFault(buffers: Int, expected: Int) {
+        let action = stateLock.sync { layoutFault.fault(stopping: isStopping) }
+        guard case .report(let rebuild) = action else { return }
+        Logger.audio.error(
+            "System tap: the aggregate delivers \(buffers, privacy: .public) input buffers, the tap fills \(expected, privacy: .public) — not recording them\(rebuild ? "; rebuilding" : "", privacy: .public)"
+        )
+        onEvent?(.tapStreamLayout, .anomaly, [
+            "source": "system-tap",
+            "reason": TapInputLayout.bufferCountReason,
+            "buffers": "\(buffers)",
+            "expected": "\(expected)",
+        ])
+        if rebuild {
+            // Hops to configQueue internally — never blocks the audio queue we are on.
+            self.rebuild(rung: .rebuildAggregate, token: 0, reason: "tap input layout changed")
+        } else {
+            onLayoutRefused?(.extraInputStreams)
+        }
     }
 
     // MARK: - Default-output monitoring (HAL) — clock continuity across output switches
@@ -861,8 +967,10 @@ final class SystemTapSession {
     /// Compare frames actually delivered against elapsed wall time. Runs on the audio queue, so it
     /// does only integer arithmetic. Reports once per session — this is a persistent condition, not
     /// a transient glitch, and the recording is already compromised by the time we can tell.
-    private func checkRateDrift(frames: Int, declaredRate: Double, hostNanos: UInt64) {
-        guard declaredRate > 0 else { return }
+    /// Returns the seconds of a pause this callback ends (`RateDriftMonitor.Verdict.paused`), 0 for none: the
+    /// append records it (`TapIOPauses`), with the watchdog's idle readings that say whether anything played.
+    private func checkRateDrift(frames: Int, declaredRate: Double, hostNanos: UInt64) -> Double {
+        guard declaredRate > 0 else { return 0 }
 
         // ONE lock acquisition for the WHOLE decision — the monitor's accumulate/judge/latch must
         // advance atomically, or a teardown landing mid-decision reopens the exact race this closes.
@@ -870,7 +978,8 @@ final class SystemTapSession {
             (driftMonitor.record(frames: frames, declaredRate: declaredRate, hostNanos: hostNanos), driftMonitor.onsetWithinSeconds)
         }
 
-        guard case .drift(let effectiveRate, let ratio) = verdict else { return }
+        if case .paused(let seconds) = verdict { return seconds }
+        guard case .drift(let effectiveRate, let ratio) = verdict else { return 0 }
 
         Logger.audio.error(
             """
@@ -909,7 +1018,7 @@ final class SystemTapSession {
             Logger.audio.error(
                 "System tap: rate drift persists after \(ClockAnchorPolicy.maxDriftRemediations, privacy: .public) re-anchor attempts — not rebuilding again"
             )
-            return
+            return 0
         }
         Logger.audio.error(
             "System tap: re-anchoring the capture clock to a full-rate device and rebuilding (attempt \(attempt, privacy: .public))"
@@ -922,12 +1031,18 @@ final class SystemTapSession {
         ])
         // Hops to configQueue internally — never blocks the audio queue we are on.
         rebuild(rung: .rebuildAggregate, token: 0, reason: "rate drift remediation")
+        return 0
     }
 
-    /// An output device running at or above `minimum` Hz, preferring the built-in one.
-    /// Used to clock the capture aggregate when the user's actual output device is degraded
-    /// (Bluetooth HFP), so a headset's bandwidth limit cannot dictate our recording quality.
-    static func fullRateOutputDevice(minimum: Double) -> AudioObjectID? {
+    /// Every device the HAL lists (empty when it does not answer), for `ClockAnchorPolicy.plan`.
+    ///
+    /// The plan's rule, as the helper always had it: built-in first, unconditionally (it cannot be unplugged, so it
+    /// can't strand the aggregate; we only listen for changes to the DEFAULT output device, so an anchor that is
+    /// something else and disappears stalls the IOProc with nothing noticing). Then a physical, non-virtual,
+    /// non-Bluetooth device: virtual/aggregate devices (ZoomAudioDevice, BlackHole, Krisp) appear and vanish under
+    /// us, and Bluetooth is the volatile clock the policy exists to forbid. Never a device with input streams, built
+    /// in or not (`TapInputLayout`).
+    static func allDevices() -> [AudioObjectID] {
         var size = UInt32(0)
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
@@ -935,32 +1050,22 @@ final class SystemTapSession {
             mElement: kAudioObjectPropertyElementMain)
         guard AudioObjectGetPropertyDataSize(
             AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr, size > 0
-        else { return nil }
+        else { return [] }
 
         let count = Int(size) / MemoryLayout<AudioObjectID>.size
         var devices = [AudioObjectID](repeating: kAudioObjectUnknown, count: count)
         guard AudioObjectGetPropertyData(
             AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devices) == noErr
-        else { return nil }
+        else { return [] }
+        return Array(devices.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+    }
 
-        // Built-in first, unconditionally: it cannot be unplugged, so it can't strand the aggregate.
-        // We only listen for changes to the DEFAULT output device — if our anchor is something else
-        // and it disappears, the IOProc stalls with no notification and nothing notices.
-        for device in devices where hasOutputStreams(device) && isBuiltIn(device) {
-            if deviceNominalRate(device) >= minimum { return device }
-        }
-        // Fallback: a physical, non-virtual, non-Bluetooth device. Virtual/aggregate devices
-        // (ZoomAudioDevice, BlackHole, Krisp) are exactly the ones that appear and vanish under us —
-        // and Bluetooth must be excluded here too, or a Mac with no usable built-in output would
-        // refuse the Bluetooth DEFAULT and then anchor to a different Bluetooth device: precisely the
-        // volatile clock this whole policy exists to forbid. If that empties the candidate list, the
-        // caller's no-anchor branch handles it honestly.
-        for device in devices
-        where hasOutputStreams(device) && deviceNominalRate(device) >= minimum
-            && !isVirtual(device) && !isBluetooth(device) {
-            return device
-        }
-        return nil
+    /// What `ClockAnchorPolicy` judges a device by, read from the HAL.
+    static func anchorCandidate(_ device: AudioObjectID) -> ClockAnchorPolicy.AnchorCandidate {
+        ClockAnchorPolicy.AnchorCandidate(
+            isBuiltIn: isBuiltIn(device), hasOutputStreams: hasOutputStreams(device),
+            inputStreams: inputStreamCount(device), nominalRate: deviceNominalRate(device),
+            isVirtual: isVirtual(device), isBluetooth: isBluetooth(device))
     }
 
     /// Bluetooth links switch profile (A2DP -> HFP) whenever something opens their microphone — which
@@ -1079,7 +1184,7 @@ final class SystemTapSession {
 }
 
 /// What one tap callback measured before it handed its samples over (#247), in host-clock ticks
-/// (`mach_absolute_time`). Three integers, passed by value.
+/// (`mach_absolute_time`), and the pause it ends. Passed by value.
 struct TapCycleLead {
     /// Where the cycle's total is counted from: the HAL's cycle start (`inNow`), or the callback's
     /// first line when `inNow` carried no host time.
@@ -1088,6 +1193,8 @@ struct TapCycleLead {
     let queueWaitTicks: UInt64
     /// Buffer allocation, copy and conversion to 48 kHz mono Int16.
     let convertTicks: UInt64
+    /// The pause in the tap's IO this callback ends (`RateDriftMonitor.Verdict.paused`), in seconds; 0 for none.
+    let pausedSeconds: Double
 }
 
 enum SystemTapError: LocalizedError {
@@ -1098,6 +1205,8 @@ enum SystemTapError: LocalizedError {
     case formatReadFailed
     case ioProcCreateFailed(OSStatus)
     case deviceStartFailed(OSStatus)
+    /// The aggregate's input could not be shown to be the tap's alone (`TapInputLayout`): nothing is recorded.
+    case tapStreamUnidentified(TapInputLayout.Refusal)
 
     var errorDescription: String? {
         switch self {
@@ -1115,6 +1224,8 @@ enum SystemTapError: LocalizedError {
             return "Could not install the system-audio IO callback (\(st))"
         case .deviceStartFailed(let st):
             return "Could not start the system-audio tap device (\(st))"
+        case .tapStreamUnidentified(let refusal):
+            return refusal.message
         }
     }
 }

@@ -25,6 +25,10 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
     public var longestGapSeconds: Double = 0
     public var gapCount: Int = 0
     public var rebuilds: Int = 0
+    /// The tap's IO pauses (`TapIOPauses`): how many, and the host time they took. nil = not measured (SCK, the mic, a
+    /// record made before the field existed), never a claimed 0. Summed over the sessions that measured them.
+    public var ioPauseCount: Int?
+    public var ioPauseSeconds: Double?
     /// The value sums measured sessions with unmeasured ones (a tap session and an SCK one): it is
     /// a lower bound, and the record says so (R2b item 8). One mark for both exact-zero values: it is also
     /// set when only the unproven seconds were unmeasured in one of the sessions.
@@ -42,7 +46,8 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case expectedSeconds, heartbeatCallbacks, deliveredSeconds, exactZeroSeconds, exactZeroUnprovenSeconds, paddedSeconds,
-             longestGapSeconds, gapCount, rebuilds, exactZeroIsLowerBound, heartbeatCallbacksIsLowerBound, coverageIncomplete
+             longestGapSeconds, gapCount, rebuilds, exactZeroIsLowerBound, heartbeatCallbacksIsLowerBound, coverageIncomplete,
+             ioPauseCount, ioPauseSeconds
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -59,6 +64,8 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
         if exactZeroIsLowerBound { try c.encode(true, forKey: .exactZeroIsLowerBound) }
         if heartbeatCallbacksIsLowerBound { try c.encode(true, forKey: .heartbeatCallbacksIsLowerBound) }
         if coverageIncomplete { try c.encode(true, forKey: .coverageIncomplete) }
+        try c.encodeIfPresent(ioPauseCount, forKey: .ioPauseCount)
+        try c.encodeIfPresent(ioPauseSeconds, forKey: .ioPauseSeconds)
     }
 
     /// Tolerant (C-M7): session.json persists this inside the provenance, and synthesized Decodable
@@ -78,6 +85,8 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
         exactZeroIsLowerBound = try c.decodeIfPresent(Bool.self, forKey: .exactZeroIsLowerBound) ?? false
         heartbeatCallbacksIsLowerBound = try c.decodeIfPresent(Bool.self, forKey: .heartbeatCallbacksIsLowerBound) ?? false
         coverageIncomplete = try c.decodeIfPresent(Bool.self, forKey: .coverageIncomplete) ?? false
+        ioPauseCount = try c.decodeIfPresent(Int.self, forKey: .ioPauseCount)
+        ioPauseSeconds = try c.decodeIfPresent(Double.self, forKey: .ioPauseSeconds)
     }
 
     /// `contentAnomalies` is the count of CONTENT-compromising events on this track (rate drift,
@@ -130,6 +139,8 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
         lhs.longestGapSeconds = max(lhs.longestGapSeconds, rhs.longestGapSeconds)
         lhs.gapCount += rhs.gapCount
         lhs.rebuilds += rhs.rebuilds
+        lhs.ioPauseCount = sum(lhs.ioPauseCount, rhs.ioPauseCount)
+        lhs.ioPauseSeconds = sum(lhs.ioPauseSeconds, rhs.ioPauseSeconds)
         lhs.coverageIncomplete = lhs.coverageIncomplete || rhs.coverageIncomplete
     }
 
@@ -154,6 +165,8 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
             ("longest_gap_seconds", String(format: "%.1f", longestGapSeconds)),
             ("gap_count", "\(gapCount)"),
             ("rebuilds", "\(rebuilds)"),
+            ("io_pause_count", ioPauseCount.map { "\($0)" }),
+            ("io_pause_seconds", ioPauseSeconds.map { String(format: "%.2f", $0) }),
             ("exact_zero_seconds_is_lower_bound", exactZeroIsLowerBound ? "1" : nil),
             ("heartbeat_callbacks_is_lower_bound", heartbeatCallbacksIsLowerBound ? "1" : nil),
         ]
@@ -193,6 +206,11 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
         heartbeatCallbacksIsLowerBound = detail["\(prefix)_heartbeat_callbacks_is_lower_bound"] == "1"
         gapCount = detail["\(prefix)_gap_count"].flatMap(Int.init) ?? 0
         rebuilds = detail["\(prefix)_rebuilds"].flatMap(Int.init) ?? 0
+        ioPauseCount = detail["\(prefix)_io_pause_count"].flatMap(Int.init)
+        if detail["\(prefix)_io_pause_seconds"] != nil {
+            guard let pauses = finiteOrDefault("io_pause_seconds", 0) else { return nil }
+            ioPauseSeconds = pauses
+        }
         // The stop's own mark, for both sides: NOT prefixed (`AudioCaptureService`'s timed-out seal, R-M1).
         coverageIncomplete = detail["coverage_incomplete"] == "true"
     }
@@ -209,6 +227,8 @@ public struct TrackAccounting: Codable, Equatable, Sendable {
         if exactZeroIsLowerBound { d["exact_zero_seconds_is_lower_bound"] = true }
         if heartbeatCallbacksIsLowerBound { d["heartbeat_callbacks_is_lower_bound"] = true }
         if coverageIncomplete { d["coverage_incomplete"] = true }
+        if let ioPauseCount { d["io_pause_count"] = ioPauseCount }
+        if let ioPauseSeconds { d["io_pause_seconds"] = ioPauseSeconds }
         return d
     }
 }

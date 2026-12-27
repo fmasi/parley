@@ -121,8 +121,12 @@ the spec (§4 to §6) and `docs/parameters.md`.
   lasts, rebuilds the tap on a grant, and reports "restored" only when real audio arrives.
 - **Content and writes.** A run of exact digital zero on the mic (`ExactZeroRunMonitor`), a track
   whose callback runs but writes nothing (`WriteProgressMonitor`), too much padding
-  (`PadRatioMonitor`), a device delivering slower than it claims (`RateDriftMonitor`) and a failed
+  (`PadRatioMonitor`, not counting the stretches with nothing playing), a device delivering slower
+  than it claims (`RateDriftMonitor`, which tells a pause in the IO from a drift) and a failed
   write are each detected and reported.
+- **Which input is the tap's.** The aggregate's clock anchor never has input streams of its own
+  (`ClockAnchorPolicy`), so the tap's stream is its only input; `TapInputLayout` refuses any other
+  layout and the IOProc never reads one (gotcha 124).
 - **Sleep.** The helper pauses its monitors across sleep (`SleepPauseClock`), from the app's
   message and from its own IOKit observer, so a sleeping Mac is not an alarm and a wake re-arms
   everything. The coordinator records the sleep as a gap in the record.

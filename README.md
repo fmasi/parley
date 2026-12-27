@@ -9,6 +9,7 @@
 ![Swift](https://img.shields.io/badge/Swift-6-orange?logo=swift)
 ![Tests](https://img.shields.io/badge/tests-4625%20passing-brightgreen)
 ![Tests](https://img.shields.io/badge/tests-4623%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4630%20passing-brightgreen)
 ![Cloud](https://img.shields.io/badge/cloud-none-success)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 
@@ -292,6 +293,7 @@ AudioCaptureHelper/    XPC audio-capture service (Core Audio tap or ScreenCaptur
 AudioCaptureProtocol/  shared @objc XPC protocol
 SwiftTests/            4625 tests across 441 suites
 SwiftTests/            4623 tests across 442 suites
+SwiftTests/            4630 tests across 438 suites
 tools/engine-benchmark/  WER + speed benchmark harness
 docs/                  architecture, pipeline, parameters, gotchas
 ```

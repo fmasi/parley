@@ -296,4 +296,42 @@ import Testing
         let remote = try #require(p.asMetadataDictionary()["remote_coverage"] as? [String: Any])
         #expect(remote["exact_zero_unproven_seconds"] as? Double == 27)
     }
+
+    // MARK: - The tap's IO pauses (review of fix/tap-stream-and-drift)
+
+    /// Measured on the tap: in the helper's detail, the record and its JSON. Unmeasured (SCK, the mic): absent, never 0.
+    @Test func ioPausesRoundTrip() throws {
+        var tap = TrackAccounting()
+        tap.expectedSeconds = 600; tap.deliveredSeconds = 598
+        tap.ioPauseCount = 3; tap.ioPauseSeconds = 1.25
+        let detail = tap.asDetail(prefix: "remote")
+        #expect(detail["remote_io_pause_count"] == "3" && detail["remote_io_pause_seconds"] == "1.25")
+        let parsed = try #require(TrackAccounting(detail: detail, prefix: "remote"))
+        #expect(parsed.ioPauseCount == 3 && parsed.ioPauseSeconds == 1.25)
+        let decoded = try JSONDecoder().decode(TrackAccounting.self, from: JSONEncoder().encode(tap))
+        #expect(decoded == tap)
+        let metadata = tap.asMetadataDictionary(status: .healthy)
+        #expect(metadata["io_pause_count"] as? Int == 3 && metadata["io_pause_seconds"] as? Double == 1.25)
+
+        var sck = TrackAccounting(); sck.expectedSeconds = 600
+        #expect(sck.asDetail(prefix: "remote")["remote_io_pause_count"] == nil)
+        #expect(sck.asMetadataDictionary(status: .healthy)["io_pause_count"] == nil)
+        let sckParsed = try #require(TrackAccounting(detail: sck.asDetail(prefix: "remote"), prefix: "remote"))
+        #expect(sckParsed.ioPauseCount == nil && sckParsed.ioPauseSeconds == nil)
+        let sckJSON = String(decoding: try JSONEncoder().encode(sck), as: UTF8.self)
+        #expect(!sckJSON.contains("ioPause"))
+
+        sck += tap
+        #expect(sck.ioPauseCount == 3 && sck.ioPauseSeconds == 1.25, "summed over the sessions that measured it")
+        sck += tap
+        #expect(sck.ioPauseCount == 6 && sck.ioPauseSeconds == 2.5)
+    }
+
+    /// A non-finite pause length from the helper is refused at the parse boundary, like every other Double.
+    @Test func nonFiniteIoPauseSecondsAreRefused() {
+        var tap = TrackAccounting(); tap.expectedSeconds = 10
+        var detail = tap.asDetail(prefix: "remote")
+        detail["remote_io_pause_seconds"] = "nan"
+        #expect(TrackAccounting(detail: detail, prefix: "remote") == nil)
+    }
 }
