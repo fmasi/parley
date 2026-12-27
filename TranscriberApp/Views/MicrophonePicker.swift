@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import TranscriberCore
 
 struct MicrophonePicker: View {
@@ -46,6 +47,13 @@ struct MicrophonePicker: View {
         .onDisappear {
             levelMonitor.stop()
         }
+        // A meter without microphone access opens nothing (no prompt); it starts again once access is granted.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            levelMonitor.retryIfAccessGranted()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .parleyMicrophoneAccessMayHaveChanged)) { _ in
+            levelMonitor.retryIfAccessGranted()
+        }
         .onChange(of: selectedDeviceId) { _, newValue in
             levelMonitor.start(deviceId: newValue)
         }
@@ -64,6 +72,9 @@ extension MicrophonePicker {
                 .help("This microphone isn't responding. Pick another one.")
         case .unavailable:
             meterCaption("Unavailable", color: .secondary)
+        case .noPermission:
+            meterCaption("No access", color: .orange)
+                .help("Parley doesn't have microphone access. Grant it in Settings → Permissions.")
         case .off, .starting, .live:
             // Level meter — matches System Settings style
             LevelMeterView(level: levelMonitor.level)
@@ -102,4 +113,9 @@ struct LevelMeterView: View {
         if level > 0.5 { return .yellow }
         return .green
     }
+}
+
+extension Notification.Name {
+    /// Posted after a microphone Grant, so an open level meter that had no access starts again.
+    static let parleyMicrophoneAccessMayHaveChanged = Notification.Name("eu.fmasi.parley.microphoneAccessMayHaveChanged")
 }

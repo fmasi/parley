@@ -87,6 +87,9 @@ public enum LevelMeterStatus: Equatable, Sendable {
     case notResponding
     /// No such device, or it could not be opened.
     case unavailable
+    /// Microphone access is not granted. Never opened: opening a device before the grant raises the system
+    /// prompt, and a level meter (the naming panel, Settings) is the middle of a flow (no surprise prompts).
+    case noPermission
 }
 
 /// Monitors audio input level from a specified device (or system default).
@@ -119,6 +122,8 @@ public final class InputLevelMonitor: NSObject {
     private let recordingMicrophone: RecordingMicrophone
     /// How long a start may take before the picker says the device is not responding.
     private let unresponsiveAfter: TimeInterval
+    /// Whether microphone access is granted, read before any device is touched. Never `requestAccess`.
+    private let microphoneGranted: @Sendable () -> Bool
 
     /// Guards `current` and `generation`. A leaf lock: never held across a device call, so it cannot
     /// deadlock with a `startRunning()` that never returns.
@@ -157,6 +162,7 @@ public final class InputLevelMonitor: NSObject {
         self.pendingStarts = .shared
         self.recordingMicrophone = .shared
         self.unresponsiveAfter = 2
+        self.microphoneGranted = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
         super.init()
     }
 
@@ -167,7 +173,8 @@ public final class InputLevelMonitor: NSObject {
         publish: @escaping (@escaping () -> Void) -> Void,
         pendingStarts: PendingStartRegistry,
         recordingMicrophone: RecordingMicrophone = RecordingMicrophone(),
-        unresponsiveAfter: TimeInterval = 2
+        unresponsiveAfter: TimeInterval = 2,
+        microphoneGranted: @escaping @Sendable () -> Bool = { true }
     ) {
         self.makeSession = makeSession
         self.physicalDevice = physicalDevice
@@ -175,14 +182,28 @@ public final class InputLevelMonitor: NSObject {
         self.pendingStarts = pendingStarts
         self.recordingMicrophone = recordingMicrophone
         self.unresponsiveAfter = unresponsiveAfter
+        self.microphoneGranted = microphoneGranted
         super.init()
     }
 
     /// Start monitoring the given device. Pass `nil` for system default.
     /// If already monitoring, stops the previous session first. Returns immediately; `status` becomes
     /// `.live` only once the new session is actually running.
+    /// The device the last `start` asked for, so a meter that stopped at `.noPermission` can start again.
+    @ObservationIgnored private var lastRequestedDevice: String?
+
+    /// `.noPermission` is final for that start: when microphone access may have changed (the app became active
+    /// again, a Grant in Settings), the picker calls this and the meter starts again once access is granted.
+    /// Reads the status only (the start checks it again); never requests it.
+    @MainActor
+    public func retryIfAccessGranted() {
+        guard status == .noPermission else { return }
+        start(deviceId: lastRequestedDevice)
+    }
+
     @MainActor
     public func start(deviceId: String?) {
+        lastRequestedDevice = deviceId
         let slot: Slot
         let old: Slot?
         lock.lock()                       // supersede and install in ONE critical section
@@ -201,6 +222,7 @@ public final class InputLevelMonitor: NSObject {
         let pending = pendingStarts
         let recording = recordingMicrophone
         let unresponsiveAfter = self.unresponsiveAfter
+        let microphoneGranted = self.microphoneGranted
         slot.queue.async { [weak self] in
             // `self` is only ever held briefly below — never across a wait or a blocking device call — so
             // a monitor dropped meanwhile can still deinit and retire the session.
@@ -235,6 +257,8 @@ public final class InputLevelMonitor: NSObject {
             // 1. Which physical device, and may we meter it at all?
             let key: String? = {
                 guard let m = self, m.isCurrent(slot.generation) else { return nil }   // superseded
+                // Before any device read: without the grant, opening the mic is what raises the system prompt.
+                guard microphoneGranted() else { settle(.noPermission, m); return nil }
                 guard let key = physicalDevice(deviceId) else { settle(.unavailable, m); return nil }
                 if isRecordingMic(key) { settle(.inUseByRecording, m); return nil }
                 return key
