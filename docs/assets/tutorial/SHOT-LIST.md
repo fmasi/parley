@@ -11,18 +11,21 @@ Capture after the 0.13.0-beta.2 UI is final (#421), so the images don't go stale
 Taken from the owner's own library with his OK, light mode: `menu-idle.png`, `meetings-window.png`,
 `meetings-search.png` (a still for now, in place of the GIF), `rename-picker.png`, `settings-general.png`,
 `settings-permissions.png`, `settings-voices.png`, `settings-screenshots.png`, `settings-summary.png`,
-`settings-agents.png`. Every other meeting's name and every other search hit is blurred (pixellated,
-then blurred, so it can't be recovered); only meetings the owner chose stay readable. The rest of the
+`settings-agents.png`. Every other meeting's name, every other search hit and every third party's
+name is blurred (pixellated, then blurred, so it can't be recovered); only what the owner approved stays
+readable. The rest of the
 list still needs a live call or the demo library below. Retake a shot with the demo library whenever
 it is convenient.
 
 ## Rules for every capture
 
-- **A separate macOS user** made for this ("Parley Demo"), never your own account. Its recordings
+- **A separate macOS user** made for this (except the owner-approved shots above) ("Parley Demo"), never your own account. Its recordings
   folder, calendar, Keychain and Parley data folder hold demo data only.
-- **Synthetic data only.** Every voice is `say`, every person, company and meeting is invented (the
-  list below). No real meeting, transcript, name, email or calendar entry may appear anywhere in a
-  frame: check the menu bar, notifications, Finder sidebars and window titles too.
+- **Synthetic data by default.** Every voice is `say`, every person, company and meeting is invented
+  (the list below). The one exception is a shot from the owner's own library, taken with his explicit
+  OK for that shot: there, every other person's name is blurred beyond recovery (pixellated, then
+  blurred), and only what the owner approved stays readable. Check the menu bar, notifications, Finder
+  sidebars and window titles too.
 - **No other product named or shown**, apart from the meeting app the call runs in and the agent
   client in `agent-answer.png`.
 - **Light mode**, default accent colour, a plain desktop picture. Hide desktop icons
