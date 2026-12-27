@@ -11,6 +11,7 @@
 ![Tests](https://img.shields.io/badge/tests-4623%20passing-brightgreen)
 ![Tests](https://img.shields.io/badge/tests-4630%20passing-brightgreen)
 ![Tests](https://img.shields.io/badge/tests-4669%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4703%20passing-brightgreen)
 ![Cloud](https://img.shields.io/badge/cloud-none-success)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 
@@ -296,6 +297,7 @@ SwiftTests/            4625 tests across 441 suites
 SwiftTests/            4623 tests across 442 suites
 SwiftTests/            4630 tests across 438 suites
 SwiftTests/            4669 tests across 444 suites
+SwiftTests/            4703 tests across 445 suites
 tools/engine-benchmark/  WER + speed benchmark harness
 docs/                  architecture, pipeline, parameters, gotchas
 ```

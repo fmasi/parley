@@ -231,6 +231,9 @@ struct TranscriberApp: App {
         RenameWindowController.shared.onSessionRenamed = { renamingCoordinator.transcriptRenamed(from: $0, to: $1) }
         // A name chosen during the recording that its finish could not apply (#358): the dialog starts from it.
         RenameWindowController.shared.unappliedSessionName = { renamingCoordinator.unappliedSessionName(forTranscript: $0) }
+        // Who the calendar invite lists (#408): the re-detect count and the names the cards offer. Never in the CLI.
+        let rosterCalendar = calendarService
+        RenameWindowController.shared.rosterLookup = { await rosterCalendar.roster(for: $0, sessionName: $1) }
 
         // Single-instance guard (#109): the crash-recovery LaunchAgent can make launchd spawn a
         // duplicate GUI copy while a user-launched instance is already running. Keep only the oldest
