@@ -133,9 +133,14 @@ public struct LibraryStatus: Equatable, Sendable {
     public let unreadRecordings: Int
     /// Whether `search` can run (FTS5 probed at open).
     public let searchAvailable: Bool
+    /// Since when the full check of the folder has waited for the Mac to cool (a hot Mac, `ProcessingPolicy`); nil when
+    /// none waits. While it waits, recordings changed outside Parley (added, moved, edited) may be missing: an answer
+    /// from the index is not the whole folder's.
+    public let fullCheckDeferredSince: Date?
 
     public init(state: State, meetings: Int, onDisk: Int?, newestMeetingAt: Date?, checkedAt: Date?,
-                unreadRecordings: Int, searchAvailable: Bool) {
+                unreadRecordings: Int, searchAvailable: Bool, fullCheckDeferredSince: Date? = nil) {
+        self.fullCheckDeferredSince = fullCheckDeferredSince
         self.state = state
         self.meetings = meetings
         self.onDisk = onDisk

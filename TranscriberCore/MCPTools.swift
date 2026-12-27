@@ -204,6 +204,7 @@ public enum MCPTools {
             "checked_at": status.checkedAt.map(MCPDates.string) ?? NSNull(),
         ]
         if let recordingSince { index["recording_in_progress_since"] = MCPDates.string(recordingSince) }
+        if let since = status.fullCheckDeferredSince { index["full_check_deferred_since"] = MCPDates.string(since) }
         if let note = incompleteNote(gaps) { index["note"] = note }
         return index
     }
@@ -221,6 +222,10 @@ public enum MCPTools {
             parts.append("Parley is still reading the recordings (state building). This answer covers only what it has read so far.")
         case .current:
             break
+        }
+        // A folder not reachable says more than this; under it the wait for a cooler Mac is moot.
+        if status.fullCheckDeferredSince != nil, status.state != .folderUnreachable {
+            parts.append("The Mac is hot, so Parley has postponed its full check of the recordings folder (full_check_deferred_since; at most 10 minutes). Recordings Parley wrote itself are read; recordings added, moved or edited outside Parley since may be missing.")
         }
         if gaps.toRead > 0 {
             parts.append("\(gaps.toRead) recording\(gaps.toRead == 1 ? "" : "s") in the folder \(gaps.toRead == 1 ? "has" : "have") not been read yet; try again shortly.")

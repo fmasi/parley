@@ -122,7 +122,9 @@ public enum MeetingSummarizer {
         keepingPrevious: Bool = false
     ) async -> SummaryOutcome {
         do {
-            try await summarize(transcriptPath: transcriptPath, provider: provider, endpoint: endpoint, keepingPrevious: keepingPrevious)
+            try await PerformanceSignposts.interval(PerformanceSignposts.Stage.summary) {
+                try await summarize(transcriptPath: transcriptPath, provider: provider, endpoint: endpoint, keepingPrevious: keepingPrevious)
+            }
             return .succeeded
         } catch SummaryError.invalidEndpoint {
             // The endpoint URL can carry a token in some proxies (e.g. Cloudflare AI Gateway), so its

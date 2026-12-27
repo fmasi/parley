@@ -124,6 +124,10 @@ struct MenuView: View {
                 meetingBanner(detected)
             }
 
+            if let notice = appState.processingNotice {
+                processingNoticeRow(notice)
+            }
+
             if permissionManager.notificationWarning.shouldWarn {
                 notificationWarningRow
             }
@@ -390,6 +394,21 @@ struct MenuView: View {
             dismissPanel()
             PrivacyPane.notifications.open()
         }
+    }
+
+    /// Work Parley holds back while the Mac is hot or in Low Power Mode (`ProcessingNotice`): quiet, not dismissible, gone
+    /// once the work starts. Nothing is lost while it shows: the work waits its turn.
+    private func processingNoticeRow(_ notice: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "thermometer.medium").foregroundStyle(.secondary).font(.footnote)
+            Text(notice)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quinary))
     }
 
     /// Backup surface for a standing meeting-sensing offer (#118): the island may have been collapsed,
