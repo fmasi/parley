@@ -61,6 +61,14 @@ On the first launch, the **Welcome to Parley** window asks for what it needs:
 
 **Continue** turns on once the required permissions are granted and the model is ready.
 
+You can check them at any time in **Settings → Permissions**:
+
+![Settings → Permissions with every permission granted](assets/tutorial/settings-permissions.png)
+
+The folder warning stays in **Settings → General → Recording Folder** if you kept a synced folder:
+
+![The synced-folder warning in Settings → General](assets/tutorial/settings-general.png)
+
 <!-- CAPTURE: The Setup window ("Welcome to Parley") with Microphone and System Audio Recording granted (green), Calendar granted, Notifications showing Grant/Skip, the recordings folder row, and the model download finished. Demo user, fresh install. -->
 <!-- ![The Welcome to Parley setup window](assets/tutorial/setup-window.png) -->
 
@@ -121,7 +129,7 @@ calendar**), pick the microphone and check the level meter moves when you speak,
 **Start Recording**. Leave the name blank to use a timestamp.
 
 <!-- CAPTURE: The menu bar panel, idle: "Ready to record", the red Start Recording button, Microphone row, Meetings…, Open Recordings Folder, Rename Speakers…, Transcribe a File…, Settings…, Check for Updates…, About Parley, Quit Parley. Demo user, light mode. -->
-<!-- ![The menu bar panel, ready to record](assets/tutorial/menu-idle.png) -->
+![The menu bar panel, ready to record](assets/tutorial/menu-idle.png)
 
 <!-- CAPTURE: The Name This Recording panel with "Vantrelle roadmap review" filled in and the "Suggested from your calendar" hint, the microphone picker showing the built-in mic, and the level meter moving. -->
 <!-- ![The Name This Recording panel](assets/tutorial/name-this-recording.png) -->
@@ -183,6 +191,8 @@ of the dialog: saving renames its audio, transcript and summary files.
 To name the speakers of an older recording, choose **Rename Speakers…** in the menu. It lists your
 recent recordings, newest first; **Choose File…** opens any other transcript.
 
+![The list of recent recordings behind Rename Speakers…](assets/tutorial/rename-picker.png)
+
 From 0.13.0-beta.2, if you granted Calendar access, the cards also offer the names of the people on
 the meeting's invite (**On the invite:**). They are suggestions you click, never filled in for you:
 people on an invite don't always join.
@@ -224,7 +234,7 @@ same screen lists the saved voices, with **Rename…** and **Forget** for each, 
 already named in past recordings.
 
 <!-- CAPTURE: Settings → Transcription scrolled to the Voices section: the toggle on, the dormant-suggestions sentence, three saved demo voices (Ana Ortega with the "You" badge, Ben Achterberg, Chloé Marchand) each with Rename… and Forget, Forget Everyone…, and the "Learn from Earlier Recordings" section. 0.13.0-beta.2 build, demo library. -->
-<!-- ![The Voices settings](assets/tutorial/settings-voices.png) -->
+![The Voices settings](assets/tutorial/settings-voices.png)
 
 ### Echo from loudspeakers
 
@@ -241,7 +251,7 @@ speaker card looks like the other side coming through your speakers. Headphones 
 one to read it: the header has the date, length and people, then the **Summary** and **Transcript**.
 
 <!-- CAPTURE: The Meetings window, ~1200×750: the list on the left with the four demo meetings under "December 2026", "Vantrelle roadmap review" selected; the detail on the right with header (date, duration, people "Ana Ortega, Ben Achterberg +2"), Play / Rename… / Reveal in Finder, and the Transcript tab showing turns with line times. Demo library, footer "4 meetings · up to date". -->
-<!-- ![The Meetings window](assets/tutorial/meetings-window.png) -->
+![The Meetings window](assets/tutorial/meetings-window.png)
 
 The window only reads. It never moves, changes or deletes a recording. If it can't show everything
 (the recordings folder isn't reachable, it is still reading your recordings, or a file couldn't be
@@ -266,7 +276,7 @@ letters. An AI agent's search (section 8) does no such prefixing: there `decide`
 "decided", but `decid*` does.
 
 <!-- CAPTURE: GIF, ~8 s. Typing "renewal OR pricing" into Search meetings; the list narrows to two demo meetings, each with up to three hit lines and the matched words in bold; clicking one opens it scrolled to the highlighted line. Demo library. -->
-<!-- ![Searching your meetings](assets/tutorial/meetings-search.gif) -->
+![Searching your meetings](assets/tutorial/meetings-search.png)
 
 ### Play from a line
 
@@ -315,7 +325,7 @@ a mouse button.
 Screenshots capture what other people share and show. Take them only where you are allowed to.
 
 <!-- CAPTURE: Settings → Screenshots: the toggle on, the privacy captions, Shortcut field "ctrl+opt+cmd+s" with "⌃⌥⌘S · Works only while Parley records…", "Screen Recording: allowed.", and the "Using a mouse button (Logi Options+)" steps. 0.13.0-beta.2 build. -->
-<!-- ![Screenshot settings](assets/tutorial/settings-screenshots.png) -->
+![Screenshot settings](assets/tutorial/settings-screenshots.png)
 
 ---
 
@@ -338,7 +348,7 @@ To keep everything on the Mac, use a model running on this Mac, such as LM Studi
 records that in the transcript (section 10).
 
 <!-- CAPTURE: Settings → Summary with Summarize After Transcription on, Provider LM Studio, Endpoint URL http://127.0.0.1:1234, API Key empty, Model filled with a local model name. Demo user. -->
-<!-- ![Summary settings pointed at a local model](assets/tutorial/settings-summary.png) -->
+![Summary settings pointed at a local model](assets/tutorial/settings-summary.png)
 
 From then on a summary is written after each recording, as `<name>-summary.md`, and shows first in
 the Meetings window. From 0.13.0-beta.2, for a meeting without one, click **Summarize** in the
@@ -397,7 +407,7 @@ This is **off by default**.
 If Parley isn't in an Applications folder, Settings says **Move Parley to Applications first**.
 
 <!-- CAPTURE: Settings → Agents with the toggle on, "On. Agents can search and read. They can't change anything.", the Connect an Agent snippets (Claude Desktop JSON and the claude mcp add command) with Copy buttons, and the Access Log section showing "Last read: Claude Desktop, today 14:02 · 3 meetings" and Show Access Log. Demo user. -->
-<!-- ![Settings → Agents](assets/tutorial/settings-agents.png) -->
+![Settings → Agents](assets/tutorial/settings-agents.png)
 
 <!-- CAPTURE: Claude Desktop (demo account) answering "What did we decide about the Vantrelle launch date?" with a quote, the speaker (Chloé Marchand), the meeting name and the line time, after calling Parley's search_meetings and get_transcript tools. Only demo meetings in the library. -->
 <!-- ![An agent answering from your meetings](assets/tutorial/agent-answer.png) -->
