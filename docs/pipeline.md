@@ -241,6 +241,15 @@ every launch, whatever the setting). A re-detect drops its channel's prints befo
 when it cannot (speaker memory off, the store not answering) it marks the channel in
 `speaker_recognition.stale_tracks` and nothing reads those prints. Details: docs/specs/speaker-memory.md §4.9.
 
+The rename dialog (#68 C1/C2, with `speaker_memory` on) reads the recording's prints through
+`SpeakerRecognitionRecord.usablePrints` and offers the people saved from other recordings whose voices
+they are near ("Sounds like:"; nothing is recognised until `SpeakerMemoryPolicy.calibration` is set). Its
+Save writes the names first, then makes the store's record of the recording exactly that Save
+(`SpeakerEnrolment.learn`: a named row without a print is read from the archive, behind the library index's
+gate) and stamps `speaker_recognition.speakers` (per proposed row: track, pipeline label, decision, person
+ids and scores, seconds, `outcome` `confirmed` / `corrected` / `ignored`; never a name, never a vector),
+`ran_at` and `thresholds`.
+
 ### Stage 8 — Audio Archival
 
 **What it does:** Combines the two mono WAV files into a stereo AAC `.m4a` archive (L=mic, R=system) via `AVAssetWriter`. Source WAVs are deleted on success. Reads/writes in fixed 65536-frame blocks (~1 MB memory usage, O(block) not O(file)). WAV is a transient crash-resiliency format only — **every** chunk flushes to `.m4a` in the success path, including single-stream (no-mic) and single-chunk recordings (#59).

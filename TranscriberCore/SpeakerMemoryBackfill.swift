@@ -66,6 +66,24 @@ public enum SpeakerRecognitionRecord {
     static func merged(
         onDisk: [String: Any]?, readRef: UUID?, track: String, oldPrintsDropped: Bool, newRef: UUID?
     ) -> (record: [String: Any]?, filesUnder: UUID?) {
+        let result = mergedKeepingEntries(onDisk: onDisk, readRef: readRef, track: track, oldPrintsDropped: oldPrintsDropped, newRef: newRef)
+        // What a Save recorded of the channel's rows quotes labels the re-detect just gave to other
+        // voices: it goes. The other channel's entries stay.
+        guard var record = result.record, let speakers = record[SpeakerMemoryBackfill.speakersKey] as? [[String: Any]] else { return result }
+        let kept = speakers.filter { $0["track"] as? String != track }
+        if kept.isEmpty {
+            record[SpeakerMemoryBackfill.speakersKey] = nil
+            record[SpeakerMemoryBackfill.ranAtKey] = nil
+            record[SpeakerMemoryBackfill.thresholdsKey] = nil
+        } else {
+            record[SpeakerMemoryBackfill.speakersKey] = kept
+        }
+        return (record, result.filesUnder)
+    }
+
+    private static func mergedKeepingEntries(
+        onDisk: [String: Any]?, readRef: UUID?, track: String, oldPrintsDropped: Bool, newRef: UUID?
+    ) -> (record: [String: Any]?, filesUnder: UUID?) {
         let diskRef = (onDisk?[SpeakerMemoryBackfill.refKey] as? String).flatMap(UUID.init(uuidString:))
         var holder: [String: Any] = onDisk.map { [SpeakerMemoryBackfill.recordKey: $0] } ?? [:]
         func record() -> [String: Any]? { holder[SpeakerMemoryBackfill.recordKey] as? [String: Any] }
@@ -155,6 +173,13 @@ public enum SpeakerMemoryBackfill {
     public static let refKey = "ref"
     /// In it: `{at, recipe, rows}`, written once the back-fill has done a recording.
     public static let stampKey = "backfill"
+    /// In it, from a rename dialog's Save (spec §4.5): what was proposed per row and what the user did —
+    /// person ids, scores, outcomes; never a name, never a vector.
+    public static let speakersKey = "speakers"
+    /// In it: when that Save's check ran.
+    public static let ranAtKey = "ran_at"
+    /// In it: the thresholds that check scored against.
+    public static let thresholdsKey = "thresholds"
 
     /// How long one recording's folder reads, and its extraction, may take before the run stops.
     static let readSeconds: Double = 30
@@ -357,15 +382,22 @@ public enum SpeakerMemoryBackfill {
     }
 
     /// `written` carries the reference the transcript holds after the write.
-    private enum StampResult: Sendable { case written(ref: String?), failed, notAnswering }
+    enum StampResult: Sendable { case written(ref: String?), failed, notAnswering }
 
     /// Changes `metadata.speaker_recognition` of the transcript as it is on disk NOW, under the
     /// transcript's lock: a rename or a re-detect made since it was read is kept.
     private static func stamp(
         _ transcript: URL, root: URL, reads: FolderReads, _ update: @escaping (inout [String: Any]) -> Void
     ) async -> StampResult {
+        await stamp(transcript, folder: root.path, reads: reads, update)
+    }
+
+    /// The same, the read bounded on `folder`'s reader (a rename dialog's Save: the transcript's own folder).
+    static func stamp(
+        _ transcript: URL, folder: String, reads: FolderReads, _ update: @escaping (inout [String: Any]) -> Void
+    ) async -> StampResult {
         let update = Unchecked(value: update)
-        let result = await reads.read("back-fill: stamp", folder: root.path, seconds: readSeconds) { () -> StampResult in
+        let result = await reads.read("speaker memory: stamp", folder: folder, seconds: readSeconds) { () -> StampResult in
             let written: StampResult? = try? TranscriptWrites.exclusive(transcript) {
                 guard var json = try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any] else { return .failed }
                 var metadata = json["metadata"] as? [String: Any] ?? [:]
@@ -386,4 +418,37 @@ public enum SpeakerMemoryBackfill {
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
     }
+}
+
+/// The library index's gate is the back-fill's (spec §4.9.5: "the same signal as the library index's
+/// `LibraryIndexGating`"): open only while Parley neither records nor transcribes.
+extension LibraryIndexGate: SpeakerBackfillGating {
+    public var mayRun: Bool { mayIndex }
+}
+
+/// Whether a rename dialog's diarizer is in use (open, re-detecting, or a Save's learning after it
+/// closed). The back-fill loads a model stack of its own; beside the dialog's that is two, on an 8 GB Mac
+/// (#68 review): it does not start while this is in use, and stops at its next check when one opens.
+public final class SpeakerModelsInUse: @unchecked Sendable {
+    public static let renameDialog = SpeakerModelsInUse()
+    private let lock = NSLock()
+    private var count = 0
+
+    public init() {}
+    public func begin() { lock.withLock { count += 1 } }
+    public func end() { lock.withLock { count = max(0, count - 1) } }
+    public var isInUse: Bool { lock.withLock { count > 0 } }
+}
+
+/// The back-fill's gate: Parley idle (the library index's gate) and no rename dialog's models in use.
+public struct SpeakerBackfillGate: SpeakerBackfillGating {
+    public let idle: any SpeakerBackfillGating
+    public let models: SpeakerModelsInUse
+
+    public init(idle: any SpeakerBackfillGating, models: SpeakerModelsInUse = .renameDialog) {
+        self.idle = idle
+        self.models = models
+    }
+
+    public var mayRun: Bool { idle.mayRun && !models.isInUse }
 }

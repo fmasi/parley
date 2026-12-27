@@ -25,6 +25,9 @@ final class LibraryIndexService {
     }
 
     let coordinator: LibraryIndexCoordinator
+    /// Open only while Parley neither records nor transcribes: the library index's gate, and speaker memory's
+    /// back-fill and a Save's archive extraction (#68, spec §4.9.5).
+    let gate: LibraryIndexGate
     let keeper: LibraryIndexKeeper
     let reader: LibraryReader
     let details = MeetingDetailReader()
@@ -36,6 +39,7 @@ final class LibraryIndexService {
         let folder = AppPaths.dataDirectory
         let url = LibraryDatabase.url(in: folder)
         let gate = LibraryIndexGate()
+        self.gate = gate
         let indexer = LibraryIndexer(index: LibraryIndexConnection(url: url, mode: .writer), gate: gate)
         let coordinator = LibraryIndexCoordinator(indexer: indexer, gate: gate, root: nil)
         self.coordinator = coordinator
