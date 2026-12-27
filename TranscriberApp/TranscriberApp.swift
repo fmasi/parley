@@ -139,6 +139,8 @@ struct TranscriberApp: App {
     /// Meeting sensing (#118): senses nothing until `activate()`, which runs only after launch recovery
     /// and the permission gate.
     private let meetingPresenter: MeetingPromptPresenter
+    /// Meeting screenshots (#209): the shortcut while recording, the menu row, the icon's discreet confirmation.
+    private let screenshots: ScreenshotController
     /// Sleep and wake forwarded to the coordinator for the app's lifetime (§8.10); a volume mount and a wake retry
     /// the pending sessions; the power-off notice only notes the termination's kind and marks a transcript being
     /// finished — the stop happens when the quit itself arrives (L review 110).
@@ -183,6 +185,9 @@ struct TranscriberApp: App {
                     // Auto-summarize after rename completes (so summary has real speaker names), on the
                     // transcript's path as the panel left it: a renamed session's new one (#357).
                     MenuView.autoSummarize(jsonPath: finalPath, config: config)
+                    // The one after-call Screen Recording offer, once ever, now that Parley is idle (#209, §3.3): after
+                    // the summary has started, and never in this callback (`afterCall` presents it on a later turn).
+                    ScreenshotController.shared?.afterCall()
                 }
             },
             onSystemAudioPermissionDenied: {
@@ -230,6 +235,10 @@ struct TranscriberApp: App {
             appState: state, configManager: ConfigManager.shared, coordinator: coordinator,
             launcher: recordingLauncher, calendarService: calendarService
         )
+        let sensing = meetingPresenter
+        screenshots = ScreenshotController(coordinator: coordinator, appState: state, configManager: ConfigManager.shared,
+                                           permissions: _launchGate.wrappedValue.permissionManager,
+                                           micHolders: { sensing.micHolders })
 
         // FluidAudio offline and off stderr from the start, CLI included (#351, #343).
         FluidAudioRuntime.configure()
@@ -281,6 +290,11 @@ struct TranscriberApp: App {
         }
 
         UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+
+        // Apple Events (#209, §3.7): the sdef's commands reach the app through this one bridge.
+        ParleyScripting.shared = ParleyScripting(coordinator: coordinator, appState: state, launcher: recordingLauncher,
+                                                 screenshots: screenshots, permissions: launchGate.permissionManager,
+                                                 launchReady: { [gate = launchGate] in gate.permissionsReady })
 
         PermissionRepairWindowController.shared.configure(
             permissionManager: launchGate.permissionManager, captureClient: client, appState: appState
@@ -680,7 +694,7 @@ struct TranscriberApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Parley", systemImage: appState.menuBarIcon) {
+        MenuBarExtra {
             if launchGate.permissionsReady {
                 MenuView(
                     appState: appState,
@@ -694,6 +708,22 @@ struct TranscriberApp: App {
             } else {
                 SetupRequiredPanel(launchGate: launchGate, configManager: configManager)
             }
+        }
+        label: {
+            // A shot taken: the glyph for a second; one refused: a dot until the menu opens (#209, §3.5). Never a sound.
+            Group {
+                if screenshots.indicator.badge {
+                    HStack(spacing: 1) {
+                        Image(systemName: screenshots.indicator.icon(base: appState.menuBarIcon))
+                        Image(systemName: ScreenshotIndicator.badgeSymbol).font(.system(size: 5))
+                    }
+                } else {
+                    Image(systemName: screenshots.indicator.icon(base: appState.menuBarIcon))
+                }
+            }
+            // The title `MenuBarExtra("Parley", …)` gave it before the label became a view: what VoiceOver says.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Parley")
         }
         // .window (not .menu): the panel is the app's face — status header, live
         // timer, prominent record button. See docs/design/design-system-0.8.x.md.

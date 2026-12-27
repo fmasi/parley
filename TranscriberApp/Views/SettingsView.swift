@@ -122,6 +122,8 @@ struct SettingsView: View {
                 .tabItem { Label("Summary", systemImage: "doc.text") }
             tabPage(height: 400) { permissionsSections }
                 .tabItem { Label("Permissions", systemImage: "lock.shield") }
+            tabPage(height: 560) { screenshotSections }
+                .tabItem { Label(ScreenshotSettingsText.tabTitle, systemImage: "camera.viewfinder") }
             tabPage(height: config.agentAccess == .read ? 680 : 380) { agentsSections }
                 .tabItem { Label("Agents", systemImage: "sparkles") }
                 .alert(AgentAccessSetup.confirmTitle, isPresented: $confirmingAgentAccess) {
@@ -632,6 +634,53 @@ struct SettingsView: View {
     /// sees it on its next request.
     @ViewBuilder
     private var agentsSections: some View {
+        agentsSectionsBody
+    }
+
+    /// Settings → Screenshots (#209): the toggle, the shortcut, the permission (Grant… only while idle), the mouse steps.
+    @ViewBuilder
+    private var screenshotSections: some View {
+        Section(ScreenshotSettingsText.tabTitle) {
+            Toggle(ScreenshotSettingsText.toggle, isOn: Binding(
+                get: { config.screenshots == .on },
+                set: { config.screenshots = $0 ? .on : .off }))
+            Text(ScreenshotSettingsText.privacy).font(.caption).foregroundStyle(.secondary)
+            Text(ScreenshotSettingsText.stays).font(.caption).foregroundStyle(.secondary)
+        }
+        Section(ScreenshotSettingsText.shortcutLabel) {
+            TextField(ScreenshotSettingsText.shortcutLabel, text: $config.screenshotShortcut)
+            if let problem = ScreenshotSettingsText.problem(config.screenshotShortcut) {
+                Text(problem).font(.caption).foregroundStyle(.orange)
+            } else {
+                Text("\(config.resolvedScreenshotShortcut.displayString) · \(ScreenshotSettingsText.shortcutCaption)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if ScreenshotController.shared?.shortcutUnavailable == true {
+                Text(ScreenshotSettingsText.shortcutTaken).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        Section("Screen Recording") {
+            if permissionManager.screenRecordingForScreenshots.isGranted {
+                Text(ScreenshotSettingsText.granted).font(.caption)
+            } else {
+                Text(ScreenshotSettingsText.notGranted).font(.caption)
+                if ScreenshotController.shared?.mayRequestGrant == true {
+                    Button(ScreenshotSettingsText.grantButton) { ScreenshotController.shared?.requestGrant() }
+                } else {
+                    Text(ScreenshotSettingsText.grantOnlyWhenIdle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        Section(ScreenshotSettingsText.mouseTitle) {
+            ForEach(Array(ScreenshotSettingsText.mouseSteps(shortcut: config.resolvedScreenshotShortcut.displayString)
+                .enumerated()), id: \.offset) { step in
+                Text("\(step.offset + 1). \(step.element)").font(.caption)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var agentsSectionsBody: some View {
         Section("AI Agents") {
             Toggle(AgentAccessSetup.toggleTitle, isOn: Binding(
                 // A switch, not `== .read`: a third mode added later must fail to compile here.
@@ -857,8 +906,11 @@ struct SettingsView: View {
         config.recentMicrophoneDeviceIds = configManager.config.recentMicrophoneDeviceIds
         // Changed outside the form (the island's "Never ask for…", Settings' own Remove): never rolled back by this copy.
         config.meetingSensingIgnoredApps = configManager.config.meetingSensingIgnoredApps
+        // Written by the after-call offer (#209), never rolled back by this copy.
+        config.screenshotPermissionOffered = configManager.config.screenshotPermissionOffered
         let sourceChanged = configManager.config.systemAudioSource != config.systemAudioSource
         configManager.update { $0 = config }
+        ScreenshotController.shared?.settingsChanged()
         Task { await RecordingsFolderSyncCheck.refresh(appState: appState, configManager: configManager) }
         permissionManager.systemAudioSource = config.systemAudioSource
         if sourceChanged {

@@ -128,6 +128,8 @@ cp packaging/AudioCaptureHelper-Info.plist "$XPC_BUNDLE/Contents/Info.plist"
 
 # App icon
 cp packaging/AppIcon.icns "$RESOURCES/AppIcon.icns"
+# The Apple Events dictionary (#209, §3.7): OSAScriptingDefinition in Info.plist names it.
+cp packaging/Parley.sdef "$RESOURCES/Parley.sdef"
 
 # Mic echo cancellation's model (#342): LocalVQE v1.4-AEC's Core ML mask and its filter's weights. Checked
 # file by file against its MANIFEST.json at load; LocalVQEMicEchoCanceller.bundledAssetsDirectory finds it here.

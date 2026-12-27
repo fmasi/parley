@@ -34,7 +34,13 @@
     <true/>
 
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Parley needs Screen Recording permission to capture system audio from meetings.</string>
+    <string>Parley uses Screen Recording for the screenshots you take during a meeting, and, with the legacy audio source, to capture system audio.</string>
+
+    <!-- Apple Events (#209, §3.7): status-only commands for the screenshot shortcut's mouse plugin and scripts. -->
+    <key>NSAppleScriptEnabled</key>
+    <true/>
+    <key>OSAScriptingDefinition</key>
+    <string>Parley.sdef</string>
 
     <key>NSMicrophoneUsageDescription</key>
     <string>Parley needs microphone access to record your voice.</string>

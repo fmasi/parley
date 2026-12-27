@@ -20,7 +20,8 @@ public struct MeetingRecord: Equatable, Sendable {
     /// them changes what a record holds: the index re-reads every meeting it read under an older version, so a row never
     /// keeps a rule that no longer holds. `MeetingRecordTests` snapshots every derived field over its fixture matrix under
     /// this number and fails when they change without a bump.
-    public static let rulesVersion = 1
+    /// 2: the screenshots and marked moments (#209), placed on their lines.
+    public static let rulesVersion = 2
 
     /// One visible line.
     public struct Line: Equatable, Sendable {
@@ -123,6 +124,13 @@ public struct MeetingRecord: Equatable, Sendable {
     public let audio: RecordingAudioAvailability
     /// `metadata.disclosure` as stored, every key kept, as JSON with sorted keys; nil when absent or not an object.
     public let disclosure: String?
+    /// `metadata.screenshots.items`, each on the visible line it falls on (`ScreenshotPlacement`), in time order (#209).
+    public var screenshots: [MeetingScreenshot] = []
+    /// `metadata.marks`, each on its line.
+    public var marks: [MeetingMark] = []
+    /// `metadata.screenshots.refused`: the presses that took no image, each at its line (the Meetings window says why).
+    /// Not in the index.
+    public var screenshotRefusals: [MeetingScreenshotRefusal] = []
 
     /// The name, or "Unnamed recording" (the recording picker's words).
     public var title: String { name.isEmpty ? Self.unnamedTitle : name }
@@ -150,7 +158,10 @@ public struct MeetingRecord: Equatable, Sendable {
         }
 
         let language = (metadata?["language"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return MeetingRecord(
+        // Placed over the visible lines only: a hidden line is never a shot's line (#209, spec §6.4).
+        let placementLines = lines.map { ScreenshotPlacement.Line(ordinal: $0.ordinal, start: $0.start, end: $0.end, hidden: false) }
+        let shotRecord = ScreenshotMetadata.read(metadata)
+        var record = MeetingRecord(
             key: key, name: key.name,
             startedAt: startDate(metadata: metadata, key: key, calendar: calendar),
             durationSeconds: segments.compactMap { $0["end"] as? Double }.filter(\.isFinite).max() ?? 0,
@@ -162,6 +173,21 @@ public struct MeetingRecord: Equatable, Sendable {
             audio: RecordingAudioAvailability.of(metadata: metadata, fileExists: fileExists),
             disclosure: disclosure(metadata?["disclosure"])
         )
+        record.screenshots = shotRecord.items.map { item in
+            MeetingScreenshot(number: item.number, file: item.file, offsetSeconds: item.offsetSeconds,
+                              line: item.offsetSeconds.flatMap { ScreenshotPlacement.line(at: $0, in: placementLines) },
+                              app: item.app, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight, bytes: item.bytes,
+                              sha256: item.sha256, timeSource: item.timeSource)
+        }
+        record.marks = shotRecord.marks.map { mark in
+            MeetingMark(number: mark.number, offsetSeconds: mark.offsetSeconds,
+                        line: mark.offsetSeconds.flatMap { ScreenshotPlacement.line(at: $0, in: placementLines) })
+        }
+        record.screenshotRefusals = shotRecord.refused.map { refused in
+            MeetingScreenshotRefusal(offsetSeconds: refused.offsetSeconds, reason: refused.reason, count: refused.count,
+                                     line: refused.offsetSeconds.flatMap { ScreenshotPlacement.line(at: $0, in: placementLines) })
+        }
+        return record
     }
 
     /// The people among `lines`' speakers, in order of first line: no empty label, no `Unknown` (the summarizer's
@@ -192,5 +218,80 @@ public struct MeetingRecord: Equatable, Sendable {
               let data = try? JSONSerialization.data(withJSONObject: block, options: [.sortedKeys, .withoutEscapingSlashes])
         else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+/// One screenshot as the library holds it (#209): never the image, never text read from it.
+public struct MeetingScreenshot: Equatable, Sendable {
+    public let number: Int
+    /// The file's name in the meeting's day folder (`<session id>.shot-<NNN>.heic`).
+    public let file: String
+    /// Seconds from the meeting's start; nil when unplaced.
+    public let offsetSeconds: Double?
+    /// The visible line it falls on (the ordinal `get_transcript` prints as `#42`); nil before the first line.
+    public let line: Int?
+    /// The captured app's bundle id; nil for a whole display.
+    public let app: String?
+    public let pixelWidth: Int?
+    public let pixelHeight: Int?
+    public let bytes: Int?
+    public let sha256: String?
+    /// `clock`, `file_date` (approximate) or `unplaced`.
+    public let timeSource: String
+
+    public init(number: Int, file: String, offsetSeconds: Double?, line: Int?, app: String?, pixelWidth: Int?,
+                pixelHeight: Int?, bytes: Int?, sha256: String?, timeSource: String) {
+        self.number = number
+        self.file = file
+        self.offsetSeconds = offsetSeconds
+        self.line = line
+        self.app = app
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.bytes = bytes
+        self.sha256 = sha256
+        self.timeSource = timeSource
+    }
+
+    /// "Zoom" for `us.zoom.xos`, "other app" for an app no meeting family has, "whole display" for none. Only the
+    /// classification table's names ever leave (an agent reads it unfenced): the stored bundle id is text from the window
+    /// list, never shown as it is.
+    public var appDisplayName: String {
+        guard let app else { return "whole display" }
+        return MeetingApps.classify(bundleID: app)?.displayName ?? Self.otherApp
+    }
+
+    public static let otherApp = "other app"
+}
+
+/// One marked moment (§3.7): a time, nothing else.
+public struct MeetingMark: Equatable, Sendable {
+    public let number: Int
+    public let offsetSeconds: Double?
+    public let line: Int?
+
+    public init(number: Int, offsetSeconds: Double?, line: Int?) {
+        self.number = number
+        self.offsetSeconds = offsetSeconds
+        self.line = line
+    }
+}
+
+/// A press that took no image (#209), on its line: "Screenshot not taken: Screen Recording was off".
+public struct MeetingScreenshotRefusal: Equatable, Sendable {
+    public let offsetSeconds: Double?
+    public let reason: ScreenshotRefusalReason
+    public let line: Int?
+    public let count: Int
+
+    public init(offsetSeconds: Double?, reason: ScreenshotRefusalReason, count: Int = 1, line: Int?) {
+        self.offsetSeconds = offsetSeconds
+        self.reason = reason
+        self.count = max(1, count)
+        self.line = line
+    }
+
+    public var text: String {
+        count > 1 ? "\(count) screenshots not taken: \(reason.recordPhrase)" : "Screenshot not taken: \(reason.recordPhrase)"
     }
 }

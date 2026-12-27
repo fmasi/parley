@@ -249,6 +249,9 @@ public final class RecordingCoordinator {
     /// The plan the recording in progress started with. A restart within it keeps it: a Grant during the recording
     /// does not open a stream mid-call, the next recording has it. A relaunch decides again.
     public private(set) var recordingStreamPlan: CaptureStreamPlan?
+    /// How the next start was asked for (#209, `metadata.start_trigger`): set by whoever asks, taken by the screenshot
+    /// controller on the transition into the recording it started (`takeStartTrigger`). A resume takes nothing.
+    public var pendingStartTrigger: RecordingStartTrigger?
     /// Run on the same transition, before `onRecordingStarted`: lets go of every rename dialog's kept
     /// speaker analysis (#341 review), so a dialog left open from an earlier call (about 0.36 GB an
     /// hour of its audio) never sits under this recording's chunk processing. Its next Re-detect just
@@ -3940,7 +3943,8 @@ public final class RecordingCoordinator {
              CaptureQualityNotice.recognitionFailedChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.otherProblemChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: jsonPath),
-             CaptureQualityNotice.notOpened(inTranscriptAt: jsonPath))
+             CaptureQualityNotice.notOpened(inTranscriptAt: jsonPath),
+             CaptureQualityNotice.screenshotLine(inTranscriptAt: jsonPath))
         }
         let sides = read?.3 ?? nil
         let echoLines = read?.4 ?? 0
@@ -3974,7 +3978,8 @@ public final class RecordingCoordinator {
                 removedRecordings: removedRecordings, remoteUncertainSeconds: sides?.remoteUncertainSeconds,
                 remoteUncertainIsLowerBound: sides?.remoteUncertainIsLowerBound ?? false, echoNotRemovedChunks: echoNotRemoved,
                 recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems,
-                truncatedArchives: read?.8 ?? [], notOpened: read?.9 ?? []) + (note.map { "\n" + $0 } ?? "")
+                truncatedArchives: read?.8 ?? [], notOpened: read?.9 ?? [])
+                + ((read?.10 ?? nil).map { "\n" + $0 } ?? "") + (note.map { "\n" + $0 } ?? "")
         )
         // Whether the session is still ours to finish — looked at here, after the last await, never before it (#321). The
         // phase is never set `.idle` in here: the caller does that once its recovery file is gone too, so no Start gets in

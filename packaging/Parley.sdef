@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!-- Parley's Apple Events (#209, docs/specs/meeting-screenshots.md §3.7). One suite, status only: no command carries
+     meeting content. Names and codes are a contract other apps (the Logi plugin) are built against; change neither. -->
+<dictionary title="Parley Terminology">
+  <suite name="Parley Suite" code="PRLY" description="Control a Parley recording. Returns status only.">
+    <enumeration name="naming" code="PRnm">
+      <enumerator name="quick" code="PRnq" description="Start at once; named like a one-click start."/>
+      <enumerator name="ask" code="PRna" description="Open the naming panel first."/>
+    </enumeration>
+    <command name="take screenshot" code="PRLYshot">
+      <cocoa class="ParleyTakeScreenshotCommand"/>
+      <result type="text" description="taken N | refused REASON"/>
+    </command>
+    <command name="mark moment" code="PRLYmark">
+      <cocoa class="ParleyMarkMomentCommand"/>
+      <result type="text" description="marked N | refused REASON"/>
+    </command>
+    <command name="start recording" code="PRLYstrt">
+      <cocoa class="ParleyStartRecordingCommand"/>
+      <parameter name="naming" code="PRnm" type="naming" optional="yes"
+                 description="quick (default) or ask.">
+        <cocoa key="naming"/>
+      </parameter>
+      <result type="text" description="started | naming | already_recording | refused REASON"/>
+    </command>
+    <command name="stop recording" code="PRLYstop">
+      <cocoa class="ParleyStopRecordingCommand"/>
+      <result type="text" description="stopped | not_recording | refused REASON"/>
+    </command>
+    <command name="get status" code="PRLYstat">
+      <cocoa class="ParleyGetStatusCommand"/>
+      <result type="text" description="idle | starting | recording S SHOTS MARKS | stopping | transcribing | importing"/>
+    </command>
+  </suite>
+</dictionary>

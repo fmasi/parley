@@ -11,6 +11,8 @@ public struct AgentAccessEntry: Equatable, Sendable {
         case excerpt
         case summary
         case transcript
+        /// Images of a meeting's screenshots (#209): content, re-encoded as JPEG, never with a title, a path or metadata.
+        case screenshot
 
         /// Whether the read returned what was said. `fsync`ed before it is returned; the app stamps these into
         /// `metadata.disclosure` (`AgentAccessStamp`).
@@ -58,9 +60,11 @@ public struct AgentAccessEntry: Equatable, Sendable {
     public let lines: Int
     /// Search hits returned; a search that found nothing is a 0 here (the zero-result count, never the query).
     public let hits: Int
+    /// Screenshot images returned (#209): the count, never their numbers. Written only on a `screenshot` read.
+    public let images: Int
 
     public init(at: Date, client: Client, protocolVersion: String, tool: String, kind: Kind, meetings: [MeetingKey],
-                lines: Int, hits: Int) {
+                lines: Int, hits: Int, images: Int = 0) {
         self.at = at
         self.client = client
         self.protocolVersion = protocolVersion
@@ -69,6 +73,7 @@ public struct AgentAccessEntry: Equatable, Sendable {
         self.meetings = meetings
         self.lines = lines
         self.hits = hits
+        self.images = images
     }
 
     /// The log line's object: `at`, `client {name, version}`, `protocol`, `tool`, `kind`, `meetings`, `lines`, `hits`.
@@ -76,8 +81,10 @@ public struct AgentAccessEntry: Equatable, Sendable {
         var client: [String: Any] = [:]
         if let name = self.client.name { client["name"] = name }
         if let version = self.client.version { client["version"] = version }
-        return ["at": MCPDates.string(at), "client": client, "protocol": protocolVersion, "tool": tool, "kind": kind.rawValue,
-                "meetings": meetings.map(\.rawValue), "lines": lines, "hits": hits]
+        var object: [String: Any] = ["at": MCPDates.string(at), "client": client, "protocol": protocolVersion, "tool": tool,
+                                     "kind": kind.rawValue, "meetings": meetings.map(\.rawValue), "lines": lines, "hits": hits]
+        if kind == .screenshot { object["images"] = images }
+        return object
     }
 }
 

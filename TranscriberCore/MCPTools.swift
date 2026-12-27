@@ -1,6 +1,6 @@
 import Foundation
 
-/// The MCP server's six read-only tools (#152): their definitions as agents see them, strict argument checks, and what
+/// The MCP server's seven read-only tools (#152; the seventh, `get_screenshots`, #209): their definitions as agents see them, strict argument checks, and what
 /// each answers from a `MeetingLibraryReading`. No write tool: an LLM writing into a courtroom-grade record would need a
 /// human confirm step.
 ///
@@ -11,7 +11,8 @@ import Foundation
 public enum MCPTools {
 
     /// The tools, in the order they are listed.
-    static let names = ["search_meetings", "list_meetings", "get_meeting", "get_transcript", "get_summary", "list_people"]
+    static let names = ["search_meetings", "list_meetings", "get_meeting", "get_transcript", "get_summary", "list_people",
+                        "get_screenshots"]
 
     /// A text body, fence included, over this is cut at a line: the rest is a next page (`next_from_line`).
     static let maxBodyBytes = 200 * 1024
@@ -73,10 +74,10 @@ public enum MCPTools {
                   "offset": ["type": "integer", "minimum": 0, "default": 0],
                   "after": after, "before": before, "person": person]),
             tool("get_meeting", "Get a meeting",
-                 "One meeting's header: title, start, duration, people, language, how many lines are hidden (echo, noise, repeats), the recording's quality note and whether its audio is still on disk.",
+                 "One meeting's header: title, start, duration, people, language, how many lines are hidden (echo, noise, repeats), the recording's quality note, whether its audio is still on disk, its screenshots (number, time, line, app; no pixels) and its marked moments.",
                  ["id": id], required: ["id"]),
             tool("get_transcript", "Read a transcript",
-                 "A page of one meeting's transcript, one line each: [#line hh:mm:ss] Speaker (side): text. Lines hidden as echo, noise or repeats are counted, never shown. Cite a line by its number and time; line numbers hold for the transcript version in source_modified_at.",
+                 "A page of one meeting's transcript, one line each: [#line hh:mm:ss] Speaker (side): text. Lines hidden as echo, noise or repeats are counted, never shown. Where a screenshot was taken, a marker line follows: [#line hh:mm:ss] [screenshot N · App] (get_screenshots shows it). Cite a line by its number and time; line numbers hold for the transcript version in source_modified_at.",
                  ["id": id,
                   "from_line": ["type": "integer", "minimum": 0, "default": 0, "description": "The first line number to return."],
                   "max_lines": ["type": "integer", "minimum": 1, "maximum": 1000, "default": 300],
@@ -91,6 +92,12 @@ public enum MCPTools {
             tool("list_people", "List people",
                  "The people who spoke in meetings, most recent first, with how many meetings each was in. Names are per meeting: one person can appear under two spellings, and \"Remote Speaker 2\"-style labels are not names (named false).",
                  ["limit": ["type": "integer", "minimum": 1, "maximum": 200, "default": 50]]),
+            tool("get_screenshots", "Look at screenshots",
+                 "Screenshots the user took during one meeting (a shared slide, a document, the call window), as JPEG images, at most 4 per call, with each one's number, time, the transcript line it falls on and the app. next_from when there are more. A screenshot that is missing or changed since it was taken is listed with cut and no image.",
+                 ["id": id,
+                  "from": ["type": "integer", "minimum": 1, "default": 1, "description": "The first screenshot number to return."],
+                  "limit": ["type": "integer", "minimum": 1, "maximum": 4, "default": 2, "description": "Screenshots to return."]],
+                 required: ["id"]),
         ]
     }
 
@@ -103,6 +110,8 @@ public enum MCPTools {
         let recordingInProgressSince: @Sendable () -> Date?
         /// Dates a bare `yyyy-MM-dd` argument.
         let calendar: Calendar
+        /// Reads a screenshot's file (#209): `O_NOFOLLOW`, bounded, on a reader of its own.
+        var screenshotFiles: MCPScreenshotReads.Files = .disk
     }
 
     /// What a read returned, for the access log.
@@ -111,6 +120,7 @@ public enum MCPTools {
         let meetings: [MeetingKey]
         let lines: Int
         let hits: Int
+        var images: Int = 0
     }
 
     struct Outcome {
@@ -120,6 +130,8 @@ public enum MCPTools {
         var isError: Bool
         /// Set when the answer returns anything of the library's: it is logged before it is returned.
         var access: Access?
+        /// JPEG images, each an `image` content item after the text (#209).
+        var images: [Data] = []
 
         static func error(_ sentence: String, index: [String: Any]? = nil, extra: [String: Any] = [:]) -> Outcome {
             var payload = extra
@@ -157,7 +169,7 @@ public enum MCPTools {
             return .error(sentence(for: error))
         }
         do {
-            var outcome = try await request.run(library)
+            var outcome = try await request.run(library, files: context.screenshotFiles)
             outcome.payload["index"] = index
             // An answer with no meeting in it, from an index that is behind its folder, is not "nothing found".
             if (outcome.payload["meetings"] as? [Any])?.isEmpty == true, let note = index["note"] {
@@ -255,6 +267,7 @@ public enum MCPTools {
         case transcript(MeetingLinesRequest)
         case summary(MeetingKey, fromLine: Int)
         case people(limit: Int)
+        case screenshots(MeetingKey, from: Int, limit: Int)
 
         init(_ name: String, arguments a: Arguments) throws {
             switch name {
@@ -290,13 +303,32 @@ public enum MCPTools {
             case "list_people":
                 try a.only(["limit"])
                 self = .people(limit: try a.int("limit", 1...200) ?? 50)
+            case "get_screenshots":
+                try a.only(["id", "from", "limit"])
+                self = .screenshots(try a.meetingID(), from: try a.int("from", 1...Int(Int32.max)) ?? 1,
+                                    limit: try a.int("limit", 1...MCPScreenshotReads.maxImagesPerAnswer) ?? 2)
             default:
                 throw ArgumentError("There is no tool named that.")
             }
         }
 
-        func run(_ library: any AgentLibraryReading) async throws -> Outcome {
+        func run(_ library: any AgentLibraryReading, files: MCPScreenshotReads.Files = .disk) async throws -> Outcome {
             switch self {
+            case .screenshots(let key, let from, let limit):
+                let lookup = try await library.meeting(key)
+                guard case .found(let detail, let renamedFrom) = lookup else {
+                    return MCPTools.lookup(key, lookup) { _, _ in (nil, Access(kind: .metadata, meetings: [], lines: 0, hits: 0)) }
+                }
+                let root = try await library.libraryRoot()
+                let page = await MCPScreenshotReads.page(detail.screenshots, key: detail.listing.key, root: root, from: from,
+                                                         limit: limit, files: files)
+                var payload = MCPTools.screenshotPayload(page, key: detail.listing.key, total: detail.screenshots.count)
+                if let renamedFrom { payload["renamed_from"] = renamedFrom.rawValue }
+                let kind: AgentAccessEntry.Kind = page.images.isEmpty ? .metadata : .screenshot
+                return Outcome(payload: payload, body: nil, isError: false,
+                               access: Access(kind: kind, meetings: [detail.listing.key], lines: 0, hits: 0,
+                                              images: page.images.count),
+                               images: page.images.map(\.jpeg))
             case .search(let request):
                 return MCPTools.search(try await library.search(request))
             case .list(let request):
@@ -311,6 +343,11 @@ public enum MCPTools {
             case .meeting(let key):
                 return try await MCPTools.lookup(key, library.meeting(key)) { detail, payload in
                     MCPTools.header(detail, into: &payload)
+                    payload["screenshots"] = detail.screenshots.map(MCPTools.screenshotListing)
+                    payload["marks"] = detail.marks.map { mark -> [String: Any] in
+                        ["n": mark.number, "time": mark.offsetSeconds.map(ScreenshotTime.string) ?? NSNull(),
+                         "line": mark.line ?? NSNull()]
+                    }
                     payload["_untrusted"] = ["id", "title", "people"]
                     return (nil, Access(kind: .metadata, meetings: [detail.listing.key], lines: 0, hits: 0))
                 }
@@ -357,6 +394,28 @@ public enum MCPTools {
             outcome.access = Access(kind: .metadata, meetings: keys, lines: 0, hits: 0)
             return outcome
         }
+    }
+
+    /// A screenshot in `get_meeting`: metadata, no pixels, no file name, no digest.
+    static func screenshotListing(_ shot: MeetingScreenshot) -> [String: Any] {
+        ["n": shot.number, "time": shot.offsetSeconds.map(ScreenshotTime.string) ?? NSNull(), "line": shot.line ?? NSNull(),
+         "app": shot.appDisplayName]
+    }
+
+    /// `get_screenshots`' JSON: per screenshot its number, time, offset, line, app and the served size; `cut` for one with
+    /// no image. Never its file name, path or digest.
+    static func screenshotPayload(_ page: MCPScreenshotReads.Page, key: MeetingKey, total: Int) -> [String: Any] {
+        var payload: [String: Any] = ["id": key.rawValue, "total": total, "_untrusted": ["id"]]
+        payload["screenshots"] = page.rows.map { row -> [String: Any] in
+            var object = screenshotListing(row.shot)
+            object["offset_seconds"] = row.shot.offsetSeconds ?? NSNull()
+            if row.shot.timeSource != "clock" { object["time_approximate"] = true }
+            if let served = row.served { object["pixels"] = [served.width, served.height] }
+            if let cut = row.cut { object["cut"] = cut }
+            return object
+        }
+        if let next = page.nextFrom { payload["next_from"] = next }
+        return payload
     }
 
     static func row(_ listing: MeetingListing) -> [String: Any] {
@@ -446,6 +505,9 @@ public enum MCPTools {
     }
 
     private static func transcript(_ page: MeetingLinesPage, into payload: inout [String: Any]) -> (body: String?, access: Access) {
+        // Where a screenshot falls, a marker line after its line (#209): the agent knows when to ask get_screenshots.
+        var markers: [Int: [MeetingScreenshot]] = [:]
+        for shot in page.screenshots { if let line = shot.line { markers[line, default: []].append(shot) } }
         var body = ""
         var bytes = 0
         var returned = 0
@@ -453,6 +515,7 @@ public enum MCPTools {
         var next = page.nextFromLine
         for (position, line) in page.lines.enumerated() {
             var text = formatted(line) + "\n"
+            for shot in markers[line.ordinal] ?? [] { text += screenshotMarker(shot, line: line.ordinal) + "\n" }
             if bytes + text.utf8.count > maxTextBytes {
                 guard returned == 0 else {
                     next = line.ordinal
@@ -481,6 +544,11 @@ public enum MCPTools {
         if let next { payload["next_from_line"] = next }
         let access = Access(kind: returned > 0 ? .transcript : .metadata, meetings: [page.key], lines: returned, hits: 0)
         return (returned > 0 ? String(body.dropLast()) : nil, access)
+    }
+
+    /// `[#42 00:12:34] [screenshot 3 · Zoom]`.
+    static func screenshotMarker(_ shot: MeetingScreenshot, line: Int) -> String {
+        "[#\(line) \(ScreenshotTime.string(shot.offsetSeconds ?? 0))] [screenshot \(shot.number) · \(flattened(shot.appDisplayName))]"
     }
 
     /// `[#42 00:12:34] Ana (remote): text` — one line, whatever the text holds.

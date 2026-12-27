@@ -43,6 +43,8 @@ final class MeetingPromptPresenter {
     private var sensor: MeetingSensor!
     private var state = MeetingSenseState()
     private var mode: MeetingSenseMode = .off
+    /// The meeting apps holding the mic now, for the screenshot target's second rule (#209); nil while sensing is off.
+    var micHolders: Set<String>? { mode == .off ? nil : state.lastSnapshot }
     private var isActive = false
     /// The user chose Record while transcribing; fires when the phase becomes idle, only if the app is
     /// still capturing then.

@@ -326,9 +326,38 @@ import Foundation
             return "\(name): [\(lines)] [\(people)] hidden=\(record.hiddenLineCount) duration=\(record.durationSeconds)"
                 + " start=\(record.startedAt.map { "\($0.timeIntervalSince1970)" } ?? "nil") language=\(record.language ?? "nil")"
                 + " quality=\(record.qualityLine ?? "nil") audio=\(record.audio.storageForm) disclosure=\(record.disclosure ?? "nil")"
+                + (record.screenshots.isEmpty && record.marks.isEmpty ? "" :
+                    " shots=\(record.screenshots.map { "\($0.number)@\($0.line.map(String.init) ?? "-")" }) marks=\(record.marks.map { "\($0.number)@\($0.line.map(String.init) ?? "-")" })")
         }.joined(separator: "\n")
+        // 2 (#209) adds the screenshots and marks; the matrix holds none, so its lines read as under 1.
         let recorded: [Int: String] = [
-            1: """
+            1: Self.rulesOneSnapshot,
+            2: Self.rulesOneSnapshot,
+        ]
+        #expect(snapshot == recorded[MeetingRecord.rulesVersion],
+                "a rule of MeetingRecord.make changed: bump MeetingRecord.rulesVersion and record the new snapshot under it:\n\(snapshot)")
+    }
+
+    /// Screenshots and marks are placed on the visible line they fall in, a hidden line never (#209).
+    @Test func screenshotsAndMarksSitOnTheirVisibleLines() throws {
+        let json: [String: Any] = [
+            "segments": [
+                ["start": 0.0, "end": 4.0, "speaker": "Ana", "text": "hello"],
+                ["start": 4.0, "end": 8.0, "speaker": "Ana", "text": "echo", "echo": true],
+                ["start": 8.0, "end": 12.0, "speaker": "Bo", "text": "there"],
+            ],
+            "metadata": ["screenshots": ["version": 1, "items": [
+                ["n": 1, "file": "x.shot-001.heic", "offset_seconds": 5.0, "app": "us.zoom.xos", "time_source": "clock"],
+                ["n": 2, "file": "x.shot-002.heic", "time_source": "unplaced"],
+            ]], "marks": [["n": 1, "offset_seconds": 9.0]]],
+        ]
+        let record = try MeetingRecord.make(json: json, transcript: transcript, fileExists: { _ in true }, calendar: utc)
+        #expect(record.screenshots.map(\.line) == [0, nil], "the hidden line 1 is skipped; unplaced has no line")
+        #expect(record.screenshots.first?.appDisplayName == "Zoom")
+        #expect(record.marks.map(\.line) == [2])
+    }
+
+    static let rulesOneSnapshot = """
             single stream: [0:Alice,1:Bob,2:Alice] [Alice+@4.0,Bob+@2.0] hidden=0 duration=8.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
             flags: [0:Alice,5:Bob] [Alice+@2.0,Bob+@2.0] hidden=4 duration=12.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
             untimed: [0:Alice] [Alice+@2.0] hidden=3 duration=6.0 start=1767607200.0 language=nil quality=Capture quality not recorded audio=not_listed: disclosure=nil
@@ -345,9 +374,5 @@ import Foundation
             capture compromised: [0:Ana] [Ana+@2.0] hidden=0 duration=2.0 start=1767607200.0 language=nil quality=Remote audio partly captured; 2 capture anomalies recorded; audio may be affected audio=not_listed: disclosure=nil
             older transcript: [0:Ana,1:Bo] [Ana+@2.0,Bo+@2.0] hidden=0 duration=5.0 start=1767607200.0 language=de quality=Capture quality not recorded audio=missing_part: disclosure=nil
             audio removed: [0:Ana] [Ana+@2.0] hidden=0 duration=2.0 start=1767607200.0 language=nil quality=nil audio=removed_all: disclosure={"summary_generated":true,"transcript_transmitted":true,"transcript_transmitted_to":["remote (example.com)"]}
-            """,
-        ]
-        #expect(snapshot == recorded[MeetingRecord.rulesVersion],
-                "a rule of MeetingRecord.make changed: bump MeetingRecord.rulesVersion and record the new snapshot under it:\n\(snapshot)")
-    }
+            """
 }

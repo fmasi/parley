@@ -153,7 +153,7 @@ import Testing
         #expect(log.contains("fullSync: { fcntl($0, F_FULLFSYNC) }"))
     }
 
-    /// No write tool: the tool table holds only the six read-only names.
+    /// No write tool: the tool table holds only the seven read-only names.
     @Test func theToolTableHasNoWriteTool() throws {
         let tools = try Self.code("TranscriberCore/MCPTools.swift")
         for verb in ["\"set_", "\"update_", "\"delete_", "\"rename_", "\"write_", "\"create_", "\"add_", "\"remove_"] {
