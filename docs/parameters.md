@@ -334,8 +334,8 @@ The search index over the recordings folder (#152, docs/pipeline.md "The library
 
 | Parameter | Location | Value | Description |
 |-----------|----------|-------|-------------|
-| Schema version | `LibraryDatabase.schemaVersion` | `1` | `PRAGMA user_version` of `library-index.sqlite`. Another value rebuilds the tables inside the file (the writer); a reader refuses a newer one ("from a newer Parley") and an older one. Bump when a table changes. |
-| Rules version | `MeetingRecord.rulesVersion` | `1` | Stored per meeting. A row read under another value is read again on the next pass. Bump when anything `MeetingRecord.make` derives changes. |
+| Schema version | `LibraryDatabase.schemaVersion` | `2` (2: the `screenshots` and `marks` tables, #209) | `PRAGMA user_version` of `library-index.sqlite`. Another value rebuilds the tables inside the file (the writer); a reader refuses a newer one ("from a newer Parley") and an older one. Bump when a table changes. |
+| Rules version | `MeetingRecord.rulesVersion` | `2` (2: screenshots and marks placed on lines, #209) | Stored per meeting. A row read under another value is read again on the next pass. Bump when anything `MeetingRecord.make` derives changes. |
 | Lines per meeting | `LibraryDatabase.lineLimit` | `1,000,000` | A line's rowid is `meeting id × this + its ordinal`. A transcript with more lines is indexed up to it and listed as partly read. |
 | Busy timeout | `LibraryDatabase.busyTimeoutMilliseconds` | `2000` ms | How long a connection waits for another's write lock. |
 | Journal | `LibraryDatabase` | WAL, `synchronous=NORMAL` | A reader never blocks on the writer. The file is a cache: a power cut can lose the last writes, never the record. |
@@ -422,6 +422,29 @@ The file `~/Library/Application Support/Parley/token-ratios.json` caches measure
 2. After each real summary, the actual token count from the API response refines the ratio (first real measurement replaces seed; subsequent ones blend via EMA).
 3. On a context overflow error, `setRatio` force-updates the ratio from the exact token count returned in the error, bypassing EMA.
 4. Legacy entries written as plain `[String: Double]` (without `isSeed`) are migrated in-place and treated as seeds on first read.
+
+---
+
+## Screenshots (#209)
+
+Screenshots taken during a recording (docs/specs/meeting-screenshots.md). On by default; Screen Recording is optional
+for them (mandatory only for the legacy `sck` audio source) and never requested unless Parley is idle.
+
+| Parameter | Config key | Default | Description |
+|-----------|-----------|---------|-------------|
+| Feature | `screenshots` | `on` | `off` turns it off; anything else (absent, unknown, another type) reads as `on`. Off: no shortcut is registered, the menu row is hidden, every press answers `feature_off`. |
+| Shortcut | `screenshot_shortcut` | `ctrl+opt+cmd+s` | Modifiers then a letter or digit, `+`-separated, any order (`ctrl`/`control`, `opt`/`option`/`alt`, `shift`, `cmd`/`command`). Registered (Carbon `RegisterEventHotKey`) only while recording. A value that cannot be read, has no ⌘ or ⌃, is ⌘⇧3–6, or is a reserved ⌘ letter falls back to the default. |
+| Long edge | `screenshot_max_long_edge` | `2560` px | Stored image's long side; clamped 1280…5120. |
+| Quality | `screenshot_quality` | `0.55` | HEIC quality; clamped 0.3…0.9. |
+| Cap | `screenshot_max_per_recording` | `500` | Presses past it answer `at_cap` (recorded). At least 1. |
+| After-call offer | `screenshot_permission_offered` | `false` | Set once the one after-call "Allow Screen Recording?" offer was shown (it is never shown again). |
+| Debounce | `ScreenshotPolicy.debounceSeconds` | `1` s | A press within it of the last answers `too_soon` (not recorded). Marks share it, per kind. |
+| Refusal lines | `ScreenshotTaker.refusalWindowSeconds` | `60` s | Presses refused for one reason are journaled once a minute: the first, then one line with `count` for the rest of that minute (at the next one after it, or at the recording's end). The record and the notice count every press. |
+| Start/stop debounce | `ParleyScriptDecisions.startStopDebounceSeconds` | `3` s | An Apple Event start or stop within it of the last start or stop answers `too_soon`. |
+| Command bound | `ParleyScriptDecisions.commandTimeoutSeconds` | `10` s | An Apple Event still running then answers the `get status` word of that moment (`atDeadline`); the command runs on to its end. |
+| Agent image | `ScreenshotEncoder.agentMaxLongEdge`, `agentQuality` | `1568` px, `0.7` | `get_screenshots` re-encodes each image as JPEG at this size, without metadata. |
+| Agent answer caps | `MCPScreenshotReads.maxImagesPerAnswer`, `maxImageBytesPerAnswer`, `maxFileBytes` | 4, 1.5 MB, 32 MB | Per `get_screenshots` answer; an image over the byte cap is re-encoded once at 1024 px / 0.5, else cut `too_large`; a stored file over 32 MB is not read. |
+| File reads | `MCPScreenshotReads.readSeconds` | `10` s | Bound on reading one image (agent and Meetings window), each on a reader of its own. |
 
 ---
 

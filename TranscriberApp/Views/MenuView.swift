@@ -148,6 +148,33 @@ struct MenuView: View {
                 openMicPicker()
             }
 
+            // Screenshots and marked moments while it records (#209): the panel closes first, so the shot is of the call.
+            if appState.isRecording, let shots = ScreenshotController.shared {
+                if shots.featureOn {
+                    MenuActionRow(icon: "camera.viewfinder",
+                                  title: shots.indicator.menuTitle(shortcut: shots.shortcut.displayString, granted: shots.granted),
+                                  subtitle: shots.shortcutUnavailable ? "The shortcut is taken by another app" : nil) {
+                        dismissPanel()
+                        shots.press(trigger: .menu)
+                    }
+                    if let refused = shots.indicator.refusalLine {
+                        SettingsLink {
+                            MenuRowLabel(icon: "exclamationmark.circle", title: refused, subtitle: "Settings → Screenshots")
+                        } preAction: {
+                            dismissPanel()
+                        } postAction: {
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                MenuActionRow(icon: "bookmark", title: "Mark Moment",
+                              subtitle: shots.indicator.marks > 0 ? "\(shots.indicator.marks) marked" : nil) {
+                    dismissPanel()
+                    _ = shots.mark(trigger: .menu)
+                }
+            }
+
             Divider()
 
             VStack(alignment: .leading, spacing: 2) {
@@ -243,7 +270,11 @@ struct MenuView: View {
         .task { await permissionManager.refreshNotifications() }
         // Likewise rescan mics on every open — in the background, so `activeMicName` stays current
         // without `body` ever touching a device (#192).
-        .onAppear { AudioDeviceCatalog.shared.refresh() }
+        .onAppear {
+            AudioDeviceCatalog.shared.refresh()
+            // Opening the menu is looking at it: a refused screenshot's dot goes (#209, §3.5).
+            ScreenshotController.shared?.indicator.menuOpened()
+        }
     }
 
     // MARK: - Panel sections

@@ -32,10 +32,20 @@ public struct LibraryCoverage: Equatable, Sendable {
 /// The library as the MCP server reads it: `MeetingLibraryReading`, and its coverage in one read.
 public protocol AgentLibraryReading: MeetingLibraryReading {
     func coverage() async throws -> LibraryCoverage
+    /// The recordings folder the index was built from: where `get_screenshots` builds an image's path (#209). nil when
+    /// the index does not say.
+    func libraryRoot() async throws -> URL?
+}
+
+extension AgentLibraryReading {
+    public func libraryRoot() async throws -> URL? { nil }
 }
 
 extension LibraryReader: AgentLibraryReading {
     public func coverage() async throws -> LibraryCoverage { try await read { try $0.coverage() } }
+    public func libraryRoot() async throws -> URL? {
+        try await read { try $0.indexedRoot() }.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
 }
 
 extension LibraryDatabase {

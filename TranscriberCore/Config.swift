@@ -42,6 +42,18 @@ public enum AgentAccessMode: String, Codable, Equatable, Sendable {
     }
 }
 
+/// Meeting screenshots (#209): `on` (the default, Decided) registers the screenshot shortcut and shows the menu row
+/// during every recording; `off` does neither. Decode-tolerant the other way round from `agent_access`: anything but
+/// exactly `"off"` is `on`, and never stops config.json from loading.
+public enum ScreenshotsMode: String, Codable, Equatable, Sendable {
+    case on
+    case off
+
+    public init(from decoder: Decoder) throws {
+        self = (try? decoder.singleValueContainer().decode(String.self)) == "off" ? .off : .on
+    }
+}
+
 public struct SummaryConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var provider: SummaryProviderType
@@ -227,6 +239,15 @@ public struct Config: Codable, Equatable, Sendable {
     public var micEchoCancel: MicEchoCancelMode
     /// Agent access (#152): whether the MCP server may answer AI agents' reads. Default `.off`; no Settings UI yet.
     public var agentAccess: AgentAccessMode
+    /// Meeting screenshots (#209): on by default. The shortcut (`screenshot_shortcut`, `ctrl+opt+cmd+s`), the stored
+    /// image's long edge and HEIC quality (clamped by `ScreenshotEncoder`), the per-recording cap, and whether the one
+    /// after-call Screen Recording offer was shown (`ScreenshotPermissionFallback`). No Settings control for the sizes.
+    public var screenshots: ScreenshotsMode
+    public var screenshotShortcut: String
+    public var screenshotMaxLongEdge: Int?
+    public var screenshotQuality: Double?
+    public var screenshotMaxPerRecording: Int?
+    public var screenshotPermissionOffered: Bool
     /// Speaker memory (#68): `.on` keeps an encrypted voice print of each person the user names and
     /// recognises them later. Default `.off`: opt-in, asked once in the rename dialog.
     public var speakerMemory: SpeakerMemoryMode
@@ -253,6 +274,23 @@ public struct Config: Codable, Equatable, Sendable {
     /// path. Empty (default) = none kept; the warning in Setup, Settings and the menu then shows for a synced folder. A
     /// different folder is asked about again.
     public var acceptedSyncedRecordingsFolder: String
+
+    /// The screenshot shortcut config.json names, or ⌃⌥⌘S when it cannot be read or is not allowed.
+    public var resolvedScreenshotShortcut: ScreenshotShortcut { ScreenshotShortcut.resolved(configString: screenshotShortcut) }
+    /// `screenshot_max_long_edge`, clamped to 1280…5120; 2560 when absent.
+    public var resolvedScreenshotMaxLongEdge: Int {
+        min(max(screenshotMaxLongEdge ?? ScreenshotEncoder.defaultMaxLongEdge, ScreenshotEncoder.longEdgeRange.lowerBound),
+            ScreenshotEncoder.longEdgeRange.upperBound)
+    }
+    /// `screenshot_quality`, clamped to 0.3…0.9; 0.55 when absent or not finite.
+    public var resolvedScreenshotQuality: Double {
+        guard let q = screenshotQuality, q.isFinite else { return ScreenshotEncoder.defaultQuality }
+        return min(max(q, ScreenshotEncoder.qualityRange.lowerBound), ScreenshotEncoder.qualityRange.upperBound)
+    }
+    /// `screenshot_max_per_recording`: 500 when absent; at least 1.
+    public var resolvedScreenshotMaxPerRecording: Int {
+        max(1, screenshotMaxPerRecording ?? ScreenshotPolicy.defaultMaxPerRecording)
+    }
 
     /// Returns `chunkDurationMinutes` clamped to a minimum of 10.
     public var validatedChunkDuration: Int {
@@ -308,6 +346,7 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensingIgnoredApps: [],
         micEchoCancel: .off,
         agentAccess: .off,
+        screenshots: .on,
         speakerMemory: .off,
         speakerMemoryApply: .onSave,
         summary: nil,
@@ -354,6 +393,12 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensingIgnoredApps: [String] = [],
         micEchoCancel: MicEchoCancelMode = .off,
         agentAccess: AgentAccessMode = .off,
+        screenshots: ScreenshotsMode = .on,
+        screenshotShortcut: String = ScreenshotShortcut.default.configString,
+        screenshotMaxLongEdge: Int? = nil,
+        screenshotQuality: Double? = nil,
+        screenshotMaxPerRecording: Int? = nil,
+        screenshotPermissionOffered: Bool = false,
         speakerMemory: SpeakerMemoryMode = .off,
         speakerMemoryApply: SpeakerMemoryApply = .onSave,
         speakerMemoryAutoThreshold: Double? = nil,
@@ -403,6 +448,12 @@ public struct Config: Codable, Equatable, Sendable {
         self.meetingSensingIgnoredApps = meetingSensingIgnoredApps
         self.micEchoCancel = micEchoCancel
         self.agentAccess = agentAccess
+        self.screenshots = screenshots
+        self.screenshotShortcut = screenshotShortcut
+        self.screenshotMaxLongEdge = screenshotMaxLongEdge
+        self.screenshotQuality = screenshotQuality
+        self.screenshotMaxPerRecording = screenshotMaxPerRecording
+        self.screenshotPermissionOffered = screenshotPermissionOffered
         self.speakerMemory = speakerMemory
         self.speakerMemoryApply = speakerMemoryApply
         self.speakerMemoryAutoThreshold = speakerMemoryAutoThreshold
@@ -454,6 +505,12 @@ public struct Config: Codable, Equatable, Sendable {
         case meetingSensingIgnoredApps = "meeting_sensing_ignored_apps"
         case micEchoCancel = "mic_echo_cancel"
         case agentAccess = "agent_access"
+        case screenshots
+        case screenshotShortcut = "screenshot_shortcut"
+        case screenshotMaxLongEdge = "screenshot_max_long_edge"
+        case screenshotQuality = "screenshot_quality"
+        case screenshotMaxPerRecording = "screenshot_max_per_recording"
+        case screenshotPermissionOffered = "screenshot_permission_offered"
         case speakerMemory = "speaker_memory"
         case speakerMemoryApply = "speaker_memory_apply"
         case speakerMemoryAutoThreshold = "speaker_memory_auto_threshold"
@@ -510,6 +567,14 @@ public struct Config: Codable, Equatable, Sendable {
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
         // A value of the wrong type is off, never a config that fails to load (`AgentAccessMode.init(from:)`).
         agentAccess = try c.decodeIfPresent(AgentAccessMode.self, forKey: .agentAccess) ?? .off
+        // Screenshots (#209): every key read tolerantly — a wrong type is the default, never a config that fails to load.
+        screenshots = (try? c.decodeIfPresent(ScreenshotsMode.self, forKey: .screenshots)) ?? .on
+        screenshotShortcut = ((try? c.decodeIfPresent(String.self, forKey: .screenshotShortcut)) ?? nil)
+            ?? ScreenshotShortcut.default.configString
+        screenshotMaxLongEdge = (try? c.decodeIfPresent(Int.self, forKey: .screenshotMaxLongEdge)) ?? nil
+        screenshotQuality = (try? c.decodeIfPresent(Double.self, forKey: .screenshotQuality)) ?? nil
+        screenshotMaxPerRecording = (try? c.decodeIfPresent(Int.self, forKey: .screenshotMaxPerRecording)) ?? nil
+        screenshotPermissionOffered = ((try? c.decodeIfPresent(Bool.self, forKey: .screenshotPermissionOffered)) ?? nil) ?? false
         speakerMemory = try c.decodeIfPresent(SpeakerMemoryMode.self, forKey: .speakerMemory) ?? .off
         speakerMemoryApply = try c.decodeIfPresent(SpeakerMemoryApply.self, forKey: .speakerMemoryApply) ?? .onSave
         speakerMemoryAutoThreshold = try c.decodeIfPresent(Double.self, forKey: .speakerMemoryAutoThreshold)

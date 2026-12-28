@@ -216,6 +216,9 @@ public struct MeetingDetail: Equatable, Sendable {
     public let source: SourceStamp?
     /// When the index read it; nil for a record read straight from disk.
     public let indexedAt: Date?
+    /// The meeting's screenshots and marked moments (#209), each on its line.
+    public var screenshots: [MeetingScreenshot] = []
+    public var marks: [MeetingMark] = []
 
     public init(listing: MeetingListing, language: String?, hiddenLines: Int, quality: String?, audio: RecordingAudioAvailability,
                 disclosure: String?, source: SourceStamp?, indexedAt: Date?) {
@@ -233,6 +236,8 @@ public struct MeetingDetail: Equatable, Sendable {
         self.init(listing: MeetingListing(record, hasSummary: hasSummary), language: record.language,
                   hiddenLines: record.hiddenLineCount, quality: record.qualityLine, audio: record.audio,
                   disclosure: record.disclosure, source: source, indexedAt: indexedAt)
+        screenshots = record.screenshots
+        marks = record.marks
     }
 }
 
@@ -353,6 +358,8 @@ public struct MeetingLinesPage: Equatable, Sendable {
     public let hiddenLines: Int
     /// The transcript's stamp the lines were read from: their ordinals hold for that version.
     public let source: SourceStamp?
+    /// The meeting's screenshots (#209), for the marker lines `get_transcript` prints where a shot falls.
+    public var screenshots: [MeetingScreenshot] = []
 
     public init(key: MeetingKey, totalLines: Int, lines: [MeetingRecord.Line], nextFromLine: Int?, hiddenLines: Int,
                 source: SourceStamp?) {

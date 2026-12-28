@@ -117,6 +117,12 @@ public final class ChunkRotator {
         currentChunkStartTime = date
     }
 
+    /// A screenshot's or a mark's place (#209, §4): the chunk being recorded and the offset into it, on this rotator's own
+    /// clock (the one its chunk start times come from), so the place agrees with `TranscriptMerger`'s.
+    public func screenshotReading() -> ScreenshotClockReading {
+        ScreenshotClockReading.at(clock.now(), chunk: currentChunkIndex, chunkStart: currentChunkStartTime)
+    }
+
     /// When the chunk being recorded is due to rotate: its start plus one chunk.
     public var currentChunkDue: Date { currentChunkStartTime.addingTimeInterval(chunkDuration) }
 

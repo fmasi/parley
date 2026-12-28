@@ -384,6 +384,30 @@ struct TranscriptRediarizerProgressTests {
         #expect(kept?["files"] as? [String] == ["090000.m4a"])
     }
 
+    /// #209 review: a re-detect rewrites the transcript whole; the screenshots, marks and start trigger it holds stay.
+    @Test("a re-detect keeps the screenshots, the marks and the start trigger")
+    func keepsTheScreenshotBlocks() async throws {
+        let (transcript, cleanup) = try makeMicOnlyRecording()
+        defer { cleanup() }
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any])
+        var metadata = json["metadata"] as? [String: Any] ?? [:]
+        metadata["screenshots"] = ["version": 1, "items": [["n": 1, "file": "x.shot-001.heic", "rule": "pointer"]],
+                                   "refused": [["reason": "disk_low"]]]
+        metadata["marks"] = [["n": 1, "offset_seconds": 0.5]]
+        metadata["start_trigger"] = "apple_event"
+        json["metadata"] = metadata
+        try JSONSerialization.data(withJSONObject: json).write(to: transcript)
+        _ = try await TranscriptRediarizer.rediarize(transcript: transcript, source: "local", speakerCount: 1, diarizer: FakeDiarizer())
+        let after = try #require((try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any])?["metadata"]
+            as? [String: Any])
+        let record = ScreenshotMetadata.read(after)
+        #expect(record.items.map(\.rule) == [.pointer])
+        #expect(record.refused.map(\.reason) == [.diskLow])
+        #expect(record.marks.count == 1)
+        #expect(after["start_trigger"] as? String == "apple_event")
+        #expect((after[TranscriptRediarizer.rediarizedChannelsKey] as? [String]) == ["local"])
+    }
+
     /// #152 review: an agent's read (or a summary) can be stamped into the transcript while a re-detect of it is
     /// diarizing, for minutes. The re-detect read the file before that; its rewrite must keep what the disclosure says
     /// on disk now — a stamp once written is never removed.

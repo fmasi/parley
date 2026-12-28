@@ -2346,3 +2346,110 @@ this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side
       speaker row of yours, the echo voice its own row, "Found no voice on this channel but the other
       side's echo, not 1: …"; `speakers_found_local` is 0. FAIL: a "Local Speaker" row holding lines
       of the podcast.
+
+## Meeting screenshots (#209) — added 2026-12-26
+
+Spec: docs/specs/meeting-screenshots.md. Nothing here has run on hardware yet; the M0 spike items are
+the first rows. Put each measurement in the PR. Never in a real meeting without the others' consent
+(screenshots capture what other people share and show).
+
+### M0 checks (the spike, on a real Mac)
+
+- [ ] **SS-M0-1 Carbon hotkey rules.** On macOS 15, 26 and 27: ⌃⌥⌘S registers; ⌥S and ⌥⇧S are refused
+      by the system (Settings says so; nothing registers). PASS: the shortcut fires only while recording.
+- [ ] **SS-M0-2 SCScreenshotManager with the grant.** Screen Recording allowed: a press saves an image;
+      note any periodic macOS "allow continued access" prompt (when, how often) and whether the
+      purple screen-recording indicator appears.
+- [ ] **SS-M0-2b The periodic "bypass the private window picker" dialog (owed before default-on ships).**
+      macOS 15+ asks again, on its own schedule, whether an app may keep capturing the screen without the system
+      picker. Each press lists `SCShareableContent` and calls `SCScreenshotManager`, so the dialog can appear in the
+      middle of a call. On macOS 15, 26 and 27 each: grant Screen Recording, take a shot a day (and several in one
+      call) over at least a week, and note when the dialog first appears, how often after, whether it comes up at a
+      press, and whether a press while it shows saves an image or is refused. FAIL for default-on: the dialog appears
+      during a call at a press. Record the cadence per OS in the PR.
+- [ ] **SS-M0-3 SCContentSharingPicker without the grant.** Does the picker work without Screen
+      Recording, does `SCScreenshotManager` accept its filter, does the periodic prompt stay away?
+      (Feeds the owner's §3.4 decision; no code relies on it.)
+- [ ] **SS-M0-4 Sizes and time.** On the M1 Air (8 and 16 GB): capture + encode time and peak memory per
+      shot at 2560 / 0.55, and the file size, for a full-screen Zoom share and a Chrome Meet window.
+- [ ] **SS-M0-5 Readability.** A shared slide with 12 pt text, saved at 2560 / 0.55: is the text readable
+      when opened (and by Preview's Live Text)? If not, note the smallest long edge that is.
+- [ ] **SS-M0-6 `sharingType = .none`.** Zoom screen share of the whole display while the island shows:
+      is the island seen by the viewer (for the record only; nothing relies on it).
+- [ ] **SS-M0-7 A grant mid-run.** Allow Screen Recording while Parley runs (idle): does the next
+      recording's press work without a relaunch? If not, note it (Settings' Grant… must then say so).
+- [ ] **SS-M0-8 Options+ posts the key.** With the MX Master 4 button mapped (SS-MX below), a press fires
+      Parley's hotkey and the call app does not see ⌃⌥⌘S.
+
+### Capture
+
+- [ ] **SS-01 Zoom, pointer on the call.** Recording, Zoom with a shared screen, pointer on the Zoom
+      window, ⌃⌥⌘S. PASS: the menu-bar glyph changes for ~1 s, no sound, no window; the menu says
+      "Take Screenshot ⌃⌥⌘S · 1 taken"; `<id>.shot-001.heic` beside the recording shows the Zoom window
+      only, no cursor, no notification banners.
+- [ ] **SS-02 Pointer elsewhere.** Pointer on the desktop / menu bar / Parley's panel: the shot is the
+      meeting app's window (rule `meeting_app`); with no meeting app, the display under the pointer
+      without Parley's windows (rule `display`, "whole display" in the Meetings window).
+- [ ] **SS-03 Teams, Meet in Chrome, Meet in Safari, a full-screen Space.** One shot each; each is the
+      call window.
+- [ ] **SS-04 Two displays.** Retina + external 1×, the call on the external: the image is the window at
+      the external's scale, capped at 2560 on its long side.
+- [ ] **SS-05 No grant.** Screen Recording off. A press: no image, the dot badge on the icon until the
+      menu is opened, the menu row "1 not taken: Screen Recording is off", the recording untouched (audio
+      continuous, no alarm); after the call and the rename dialog, ONE offer "Allow Screen Recording for
+      screenshots?" (Allow / Not now), never again on later recordings.
+- [ ] **SS-06 Revoked mid-recording.** Revoke Screen Recording in System Settings during a recording
+      (do not Quit & Reopen): the next press is refused as SS-05; the recording keeps going.
+- [ ] **SS-07 No prompt during a recording.** In every phase but idle, no path shows a Screen Recording
+      prompt (Settings' Grant… is replaced by "You can allow it once Parley is not recording").
+- [ ] **SS-08 Shortcut taken by another app.** Map ⌃⌥⌘S in another app first: Settings and the menu
+      say the shortcut is taken; nothing else breaks.
+- [ ] **SS-09 A burst.** Ten presses in ten seconds during a call: ten images (one per second at most),
+      no `ioOverrun` in the session's record, audio clean.
+- [ ] **SS-10 Mark Moment.** The menu's Mark Moment twice: the transcript's `metadata.marks` has two,
+      and the Meetings window shows "Marked 00:MM:SS" at their lines.
+
+### The record
+
+- [ ] **SS-11 Completion notice.** After the call: "3 screenshots" and, when any failed, "1 screenshot
+      not taken (Screen Recording was off)".
+- [ ] **SS-12 The Meetings window.** Thumbnails at their lines, a click opens the image, Reveal in Finder
+      shows it; a deleted image says "Screenshot missing"; an image replaced by another file says
+      "changed since it was taken"; a refused press says why at its line.
+- [ ] **SS-13 Crash.** `kill -9` Parley after three shots, relaunch: the salvaged transcript lists three,
+      placed; the journal is gone once the transcript exists.
+- [ ] **SS-14 Rename.** Rename the recording while it records (pending name) and after: the images and
+      `metadata.screenshots.items[].file` follow; no `.shots.jsonl` left.
+- [ ] **SS-15 Storage limit.** A pass of the storage limit never deletes a `.heic`.
+
+### Agents (agent_access on)
+
+- [ ] **SS-16 `get_screenshots` in Claude Desktop.** Ask for a meeting's screenshots: the images arrive;
+      `agent-access.jsonl` has a `screenshot` line with `images` before the answer; the transcript's
+      `metadata.disclosure.screenshots_transmitted` is true; the Meetings window says "Read by an
+      agent: Claude Desktop (transcript, screenshots), …". With `agent_access` off: nothing, no image.
+
+### Logitech MX Master 4 (Options+, v1: the shortcut only)
+
+- [ ] **SS-MX-1 Map a button.** Options+ → the MX Master 4 → a button not used in calls (the haptic
+      panel's press or a thumb button, not back/forward) → Keyboard shortcut → ⌃⌥⌘S, under "All
+      applications". PASS: a press during a recording takes a shot, and the call app does not react.
+- [ ] **SS-MX-2 Actions Ring.** The same shortcut in an Actions Ring slot: a shot.
+- [ ] **SS-MX-3 Settings' steps.** Settings → Screenshots' four steps match the current Options+ wording;
+      note any difference.
+
+### Apple Events (the Logi plugin's contract, §3.7)
+
+- [ ] **SS-AE-1 osascript.** While recording: `osascript -e 'tell application "Parley" to take screenshot'`
+      answers `taken N`; `mark moment` → `marked N`; `get status` → `recording S SHOTS MARKS`; idle:
+      `take screenshot` → `refused not_recording`. The log line names the sender's bundle id
+      (`com.apple.Terminal` for osascript in Terminal; `unknown` never fails a command).
+- [ ] **SS-AE-2 Start and stop.** Idle: `start recording` → `started` (named from the calendar, or
+      "<App> call", or "Recording"), `metadata.start_trigger: "apple_event"`;
+      `start recording naming ask` → `naming` and the naming panel opens; within 3 s of a start or stop,
+      `refused too_soon`; `stop recording` → `stopped`.
+- [ ] **SS-AE-3 Automation prompt.** The first command from the Logi plugin raises macOS's Automation
+      prompt naming **"Logi Plugin Service"** (once); denying it leaves Parley unchanged and the plugin
+      gets `-1743`.
+- [ ] **SS-AE-4 Nothing of the meeting.** No command's answer holds a name, title, path, time of day or
+      text: only the fixed words and integers.

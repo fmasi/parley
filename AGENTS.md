@@ -108,7 +108,10 @@ a release (see `docs/release-checklist.md`).
   stdio only (`Parley mcp`), read-only: no network listener, no write tools, and no audio. Every
   read is logged before anything is returned (if the log line cannot be written, nothing is
   returned) and the app stamps it into the transcript's `metadata.disclosure`. Parley cannot see
-  where the client sends what it reads, so a content read counts as transmitted. Not a third path:
+  where the client sends what it reads, so a content read counts as transmitted. Screenshots leave
+  only through that logged read (`get_screenshots`), re-encoded as JPEG, never with a window title,
+  a file path or image metadata. Parley's Apple Events (scripting) carry commands and their status
+  only, never meeting content. Not a third path:
   the user moving their own meeting to another app on this Mac by an explicit click (Copy, Send to
   Notes/Obsidian/Bear, Reveal in Finder), never automatic and never in the background; the UI says
   that app may sync it. Nothing else may carry meeting content out. No telemetry, analytics or crash reporting.

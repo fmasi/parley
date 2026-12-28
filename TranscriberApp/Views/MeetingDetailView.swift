@@ -1,3 +1,5 @@
+import AppKit
+import Quartz
 import SwiftUI
 import TranscriberCore
 
@@ -224,6 +226,7 @@ private struct LoadedMeeting: View {
                             Text(turn.speaker).font(.subheadline.weight(.semibold))
                             ForEach(turn.lines, id: \.ordinal) { line in
                                 lineRow(line, focus: focus, playable: playable)
+                                lineAttachments(line.ordinal)
                             }
                         }
                         // The turn, not the line, is the scroll target: a LazyVStack can only scroll to its own
@@ -234,11 +237,38 @@ private struct LoadedMeeting: View {
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if !shown.unplacedScreenshots.isEmpty, let root = model.root {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(LibraryWindowText.unplacedScreenshots).font(.subheadline.weight(.semibold))
+                        ForEach(shown.unplacedScreenshots, id: \.number) { shot in
+                            ScreenshotThumbnailView(shot: shot, key: shown.key, root: root, onReveal: onReveal)
+                        }
+                    }
+                    .padding(.horizontal, 20).padding(.bottom, 20)
+                }
             }
             .onAppear {
                 if let line = focus?.line, let turn = shown.turns.first(where: { $0.lines.contains { $0.ordinal == line } }) {
                     proxy.scrollTo(turn.id, anchor: .top)
                 }
+            }
+        }
+    }
+
+    /// What sits at a line (#209): its screenshots as thumbnails, its marked moments, the presses that took nothing.
+    @ViewBuilder
+    private func lineAttachments(_ ordinal: Int) -> some View {
+        ForEach(shown.marksByLine[ordinal] ?? [], id: \.number) { mark in
+            Label(LibraryWindowText.marked(mark.offsetSeconds), systemImage: "bookmark.fill")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        ForEach(Array((shown.refusalsByLine[ordinal] ?? []).enumerated()), id: \.offset) { refusal in
+            Label(refusal.element.text, systemImage: "camera.badge.ellipsis")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        if let root = model.root {
+            ForEach(shown.screenshotsByLine[ordinal] ?? [], id: \.number) { shot in
+                ScreenshotThumbnailView(shot: shot, key: shown.key, root: root, onReveal: onReveal)
             }
         }
     }
@@ -259,5 +289,77 @@ private struct LoadedMeeting: View {
         .padding(.vertical, isFocus ? 4 : 0)
         .padding(.horizontal, isFocus ? 6 : 0)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isFocus ? Color.accentColor.opacity(0.12) : .clear))
+    }
+}
+
+/// One screenshot at its line (#209): a thumbnail read off the main thread (bounded), its caption, Quick Look on click
+/// (the system's viewer, on this Mac) and Reveal in Finder. A missing or changed file says so.
+private struct ScreenshotThumbnailView: View {
+    let shot: MeetingScreenshot
+    let key: MeetingKey
+    let root: URL
+    let onReveal: (URL) -> Void
+
+    @State private var loaded: ScreenshotThumbnails.Result?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                switch loaded {
+                case .image(let image)?:
+                    Image(decorative: image, scale: 2)
+                        .resizable().aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: 240, maxHeight: 160, alignment: .leading)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .onTapGesture { openFile() }
+                case .missing?:
+                    note(LibraryWindowText.screenshotMissing)
+                case .changed?:
+                    note(LibraryWindowText.screenshotChanged)
+                case .unreadable?:
+                    note(LibraryWindowText.screenshotUnreadable)
+                case nil:
+                    RoundedRectangle(cornerRadius: 6).fill(.quinary).frame(width: 240, height: 135)
+                }
+            }
+            HStack(spacing: 8) {
+                Text(LibraryWindowText.screenshotCaption(shot)).font(.caption).foregroundStyle(.secondary)
+                if let url = ScreenshotThumbnails.fileURL(shot, key: key, root: root) {
+                    Button(LibraryWindowText.revealInFinder) { onReveal(url) }
+                        .buttonStyle(.link).font(.caption)
+                }
+            }
+        }
+        .padding(.leading, 60)
+        .task(id: shot.number) { loaded = await ScreenshotThumbnails.load(shot, key: key, root: root) }
+    }
+
+    private func note(_ text: String) -> some View {
+        Label(text, systemImage: "photo.badge.exclamationmark").font(.footnote).foregroundStyle(.secondary)
+    }
+
+    private func openFile() {
+        if let url = ScreenshotThumbnails.fileURL(shot, key: key, root: root) { ScreenshotQuickLook.shared.show(url) }
+    }
+}
+
+/// Quick Look for a screenshot (#209): the system's preview panel, in Parley, on this Mac; nothing opens in another app.
+@MainActor
+final class ScreenshotQuickLook: NSObject, @preconcurrency QLPreviewPanelDataSource {
+    static let shared = ScreenshotQuickLook()
+    private var url: URL?
+
+    func show(_ url: URL) {
+        self.url = url
+        guard let panel = QLPreviewPanel.shared() else { return }
+        panel.dataSource = self
+        panel.reloadData()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { url == nil ? 0 : 1 }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        url.map { $0 as NSURL }
     }
 }

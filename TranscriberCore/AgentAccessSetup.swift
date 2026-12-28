@@ -11,7 +11,7 @@ public enum AgentAccessSetup {
     public static let confirmTitle = "Let agents read your meetings?"
     public static let confirmMessage = """
         An agent you connect (Claude Desktop, Claude Code or another MCP client) will be able to search and read every \
-        transcript and summary in your recordings folder. It can't change anything. Parley itself sends nothing and opens \
+        transcript and summary in your recordings folder, and the screenshots taken in your meetings. It can't change anything. Parley itself sends nothing and opens \
         no network port. But what the agent reads goes to its AI model, and with most agents that model runs in the cloud. \
         Parley writes every read to its access log and marks each transcript an agent read as transmitted.
         """

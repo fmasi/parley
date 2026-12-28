@@ -1,0 +1,34 @@
+taken 3
+marked 2
+started
+naming
+already_recording
+stopped
+not_recording
+idle
+starting
+recording 1923 3 1
+stopping
+transcribing
+importing
+refused not_recording
+refused starting
+refused stopping
+refused transcribing
+refused screen_recording_not_granted
+refused disk_low
+refused at_cap
+refused too_soon
+refused feature_off
+refused folder_not_answering
+refused capture_failed
+refused permission_missing
+refused naming_open
+refused not_idle
+at the bound, idle: idle
+at the bound, naming: idle
+at the bound, starting: starting
+at the bound, recording: recording 61 2 1
+at the bound, stopping: stopping
+at the bound, transcribing: transcribing
+at the bound, importing: importing

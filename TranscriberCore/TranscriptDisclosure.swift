@@ -68,6 +68,10 @@ public enum TranscriptDisclosure {
     /// reads, so a content read counts as transmitted, to that client.
     public static func transmittedLabel(agent client: String) -> String { "agent (\(client))" }
 
+    /// `screenshots_transmitted`: an agent was given images of this meeting's screenshots (#209).
+    public static let screenshotsTransmittedKey = "screenshots_transmitted"
+    static let screenshotKind = AgentAccessEntry.Kind.screenshot.rawValue
+
     /// Adds `addition` to the disclosure of the transcript at `transcript`, under its lock. Throws when the file cannot be
     /// read, is not JSON, or cannot be replaced: the caller then knows the record does not say it.
     @discardableResult
@@ -120,6 +124,8 @@ public enum TranscriptDisclosure {
             access["clients"] = clients
             access["kinds"] = kinds
             block["agent_access"] = access
+            // Screenshots left with an agent's read (#209): only ever goes from absent to true.
+            if kinds.contains(screenshotKind) { block[screenshotsTransmittedKey] = true }
             for client in clients where !hosts.contains(transmittedLabel(agent: client)) {
                 hosts.append(transmittedLabel(agent: client))
             }
@@ -173,6 +179,9 @@ public enum TranscriptDisclosure {
             block["agent_access"] = access
         }
 
+        if newer[screenshotsTransmittedKey] as? Bool == true || older[screenshotsTransmittedKey] as? Bool == true {
+            block[screenshotsTransmittedKey] = true
+        }
         let transmitted = newer["transcript_transmitted"] as? Bool == true || older["transcript_transmitted"] as? Bool == true
         block["transcript_transmitted"] = transmitted || !hosts.isEmpty
         block["transcript_transmitted_to"] = hosts

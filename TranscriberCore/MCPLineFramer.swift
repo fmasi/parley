@@ -5,7 +5,7 @@ import Foundation
 /// answers it with an invalid-request error) and its bytes are dropped up to the next newline, so a client cannot make
 /// the server hold an unbounded line in memory. Empty lines are skipped; a trailing CR is dropped.
 public struct MCPLineFramer {
-    /// The request cap: 1 MB. Every request the six tools take is far smaller.
+    /// The request cap: 1 MB. Every request the seven tools take is far smaller.
     public static let defaultMaxLineBytes = 1_048_576
 
     public enum Event: Equatable {
