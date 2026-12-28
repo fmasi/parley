@@ -366,10 +366,14 @@ struct MenuView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // "Turn On" raises the system prompt: never while Parley records, starts or transcribes (no surprise prompts).
+            let busy = PermissionActivity.of(isIdle: appState.isIdle, startInFlight: coordinator.isStartInFlight) != .idle
             Button(warning.actionTitle ?? "") {
                 handleNotificationWarningAction(warning)
             }
             .controlSize(.small)
+            .disabled(warning == .canRequest && busy)
+            .help(warning == .canRequest && busy ? "Available when Parley isn't recording or transcribing." : "")
         }
         .padding(10)
         .background(
@@ -384,7 +388,7 @@ struct MenuView: View {
             break
         case .canRequest:
             // Never denied — the system prompt can still be shown directly.
-            Task { await permissionManager.requestNotifications() }
+            Task { await grantPermission(PermissionKind.notifications, using: permissionManager, origin: .menuBanner) }
         case .openSettings:
             // Once denied, macOS won't re-prompt: the only path is System Settings.
             dismissPanel()

@@ -98,12 +98,13 @@ public enum CaptureQualityNotice {
                                       removedRecordings: Int = 0, remoteUncertainSeconds: Double? = nil,
                                       remoteUncertainIsLowerBound: Bool = false, echoNotRemovedChunks: Int = 0,
                                       recognitionFailedChunks: Int = 0, otherProblemChunks: Int = 0,
-                                      truncatedArchives: [String] = []) -> String {
+                                      truncatedArchives: [String] = [],
+                                      notOpened: [CaptureStreamPlan.Withheld] = []) -> String {
         var body = recordBody(fileName: fileName, anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
                               remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
                               remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
                               echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
-                              otherProblemChunks: otherProblemChunks)
+                              otherProblemChunks: otherProblemChunks, notOpened: notOpened)
         if let line = truncatedArchiveLine(truncatedArchives) { body += "\n" + line }
         guard let line = storageLimitLine(removedRecordings: removedRecordings) else { return body }
         return body + "\n" + line
@@ -138,12 +139,13 @@ public enum CaptureQualityNotice {
     private static func recordBody(fileName: String, anomalyCount: Int, problemChunkCount: Int, segmentCount: Int,
                                    remoteStatus: String?, localStatus: String?, echoLines: Int, remoteUncertainSeconds: Double?,
                                    remoteUncertainIsLowerBound: Bool, echoNotRemovedChunks: Int,
-                                   recognitionFailedChunks: Int, otherProblemChunks: Int) -> String {
+                                   recognitionFailedChunks: Int, otherProblemChunks: Int,
+                                   notOpened: [CaptureStreamPlan.Withheld]) -> String {
         let parts = recordParts(anomalyCount: anomalyCount, problemChunkCount: problemChunkCount, segmentCount: segmentCount,
                                 remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
                                 remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
                                 echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
-                                otherProblemChunks: otherProblemChunks)
+                                otherProblemChunks: otherProblemChunks, notOpened: notOpened)
         guard !parts.isEmpty else { return fileName }
         return "\(fileName) — " + parts.joined(separator: "; ")
     }
@@ -152,7 +154,8 @@ public enum CaptureQualityNotice {
     private static func recordParts(anomalyCount: Int, problemChunkCount: Int, segmentCount: Int,
                                     remoteStatus: String?, localStatus: String?, echoLines: Int, remoteUncertainSeconds: Double?,
                                     remoteUncertainIsLowerBound: Bool, echoNotRemovedChunks: Int,
-                                    recognitionFailedChunks: Int, otherProblemChunks: Int) -> [String] {
+                                    recognitionFailedChunks: Int, otherProblemChunks: Int,
+                                    notOpened: [CaptureStreamPlan.Withheld] = []) -> [String] {
         if [anomalyCount, problemChunkCount, segmentCount, recognitionFailedChunks, otherProblemChunks].contains(unreadable) {
             return [couldNotCheck]
         }
@@ -166,10 +169,12 @@ public enum CaptureQualityNotice {
         } else if recognitionFailedChunks > 0 {
             parts.append("\(recognitionPhrase(recognitionFailedChunks)); \(recognitionFailedChunks == 1 ? "its" : "their") audio is kept")
         }
-        for (name, status, silence) in [("remote audio", side(remoteStatus), uncertain(remoteUncertainSeconds)),
-                                        ("microphone", side(localStatus), nil)] {
+        for (track, name, status, silence) in [(CaptureTrack.system, "remote audio", side(remoteStatus), uncertain(remoteUncertainSeconds)),
+                                               (CaptureTrack.mic, "microphone", side(localStatus), nil)] {
+            // Why, when the side was left out at the start for want of its permission (no surprise prompts).
+            let why = notOpened.first { $0.track == track }.map { ": \($0.reason)" } ?? ""
             switch status {
-            case .neverDelivered?: parts.append("\(name) not captured")
+            case .neverDelivered?: parts.append("\(name) not captured\(why)")
             case .compromised?: parts.append("\(name) partly captured")
             default: break
             }
@@ -394,6 +399,8 @@ public enum CaptureQualityNotice {
         /// Whether the transcript has a capture record (`metadata.capture_provenance`). An older build's or the CLI's
         /// has none: nothing says how its audio was captured.
         public let captureRecorded: Bool
+        /// The sides a start left out for want of their permission (`capture_provenance.not_opened`).
+        public let notOpened: [CaptureStreamPlan.Withheld]
 
         public init(json root: [String: Any]) {
             let sides = CaptureQualityNotice.sideStatuses(json: root)
@@ -409,6 +416,7 @@ public enum CaptureQualityNotice {
             recognitionFailedChunks = CaptureQualityNotice.recognitionFailedChunkCount(json: root)
             otherProblemChunks = CaptureQualityNotice.otherProblemChunkCount(json: root)
             captureRecorded = (root["metadata"] as? [String: Any])?["capture_provenance"] is [String: Any]
+            notOpened = CaptureQualityNotice.notOpened(json: root)
         }
 
         /// `completionTitle` of these facts.
@@ -427,7 +435,7 @@ public enum CaptureQualityNotice {
                 remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines, removedRecordings: removedRecordings,
                 remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
                 echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
-                otherProblemChunks: otherProblemChunks)
+                otherProblemChunks: otherProblemChunks, notOpened: notOpened)
         }
 
         /// The body's words after the file name, as one line starting with a capital; nil for a clean record — the title a
@@ -440,11 +448,27 @@ public enum CaptureQualityNotice {
                 remoteStatus: remoteStatus, localStatus: localStatus, echoLines: echoLines,
                 remoteUncertainSeconds: remoteUncertainSeconds, remoteUncertainIsLowerBound: remoteUncertainIsLowerBound,
                 echoNotRemovedChunks: echoNotRemovedChunks, recognitionFailedChunks: recognitionFailedChunks,
-                otherProblemChunks: otherProblemChunks)
+                otherProblemChunks: otherProblemChunks, notOpened: notOpened)
             if !captureRecorded, parts != [CaptureQualityNotice.couldNotCheck] { parts.append(CaptureQualityNotice.notRecorded) }
             guard let first = parts.first?.first else { return nil }
             return first.uppercased() + String(parts.joined(separator: "; ").dropFirst())
         }
+    }
+
+    /// The sides a start left out for want of their permission, from `capture_provenance.not_opened`; empty when none
+    /// (or the transcript predates it). No file access.
+    public static func notOpened(json root: [String: Any]) -> [CaptureStreamPlan.Withheld] {
+        let provenance = (root["metadata"] as? [String: Any])?["capture_provenance"] as? [String: Any]
+        return (provenance?["not_opened"] as? [[String: Any]] ?? []).compactMap { entry in
+            guard let track = (entry["track"] as? String).flatMap(CaptureTrack.init(rawValue:)),
+                  let permission = entry["permission"] as? String, let status = entry["status"] as? String else { return nil }
+            return CaptureStreamPlan.Withheld(track: track, permission: permission, status: status)
+        }
+    }
+
+    /// `notOpened(json:)` of the transcript at `url`; empty when it cannot be read.
+    public static func notOpened(inTranscriptAt url: URL) -> [CaptureStreamPlan.Withheld] {
+        readRoot(url).map(notOpened(json:)) ?? []
     }
 
     /// The quality line's part for a transcript with no capture record.

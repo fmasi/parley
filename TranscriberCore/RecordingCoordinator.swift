@@ -242,6 +242,13 @@ public final class RecordingCoordinator {
     /// pauses here (#152 review). The phase turns `.recording` only once the helper has answered, and the system-audio
     /// tap excludes no process: a meeting still playing then would be in the new recording's head.
     public var onCaptureWillStart: (() -> Void)?
+    /// No surprise prompts: which streams a start opens, from the permissions at that moment (read, never requested;
+    /// `CaptureStreamPlan.decide`). A recording never waits for a permission: a side not granted is left out and
+    /// alarms. The app wires it to its `PermissionManager`; the default opens both (tests, nothing to ask).
+    public var decideCaptureStreams: @MainActor (SystemAudioSource) async -> CaptureStreamPlan = { _ in .openAll }
+    /// The plan the recording in progress started with. A restart within it keeps it: a Grant during the recording
+    /// does not open a stream mid-call, the next recording has it. A relaunch decides again.
+    public private(set) var recordingStreamPlan: CaptureStreamPlan?
     /// Run on the same transition, before `onRecordingStarted`: lets go of every rename dialog's kept
     /// speaker analysis (#341 review), so a dialog left open from an earlier call (about 0.36 GB an
     /// hour of its audio) never sits under this recording's chunk processing. Its next Re-detect just
@@ -634,12 +641,15 @@ public final class RecordingCoordinator {
             currentSessionKey = sentinel.sessionKey   // L review 266
             pendingSessionName = nil   // a name chosen for an earlier recording is never this one's (#358)
 
-            // Before the helper opens the mic, so no meter opens it meanwhile (#192).
-            setHelperMic(microphoneDeviceId)
+            let source = config.systemAudioSource
+            let streams = await decideStreams(source, for: "start")
+            // Before the helper opens the mic, so no meter opens it meanwhile (#192). A mic left out is not the
+            // recording's: nothing captures it.
+            if streams.openMicrophone { setHelperMic(microphoneDeviceId) } else { clearHelperMic() }
             helperStartIssued = true
             let baseName = naming.baseName, sessionId = naming.chunkBaseName
             // The EARLIER hand-picked mics go with the start (#315); the helper adds the mic it starts on itself.
-            let source = config.systemAudioSource, options = CaptureOptions(config: config)
+            let options = CaptureOptions(config: config, streams: streams)
             // Bounded by what is left of the start's deadline; a start that answers later changes nothing.
             try await bounded("start", seconds: Self.seconds(until: startBy)) {
                 try await self.startHelper(outputDirectory: outputDir, baseName: baseName, microphoneDeviceId: microphoneDeviceId,
@@ -648,7 +658,7 @@ public final class RecordingCoordinator {
             captureStarted = true
             // The helper is capturing on the mic the user picked: remember it for later recordings (#315). After the
             // start, not within its deadline, and not for a start the helper refused (as for a refused switch).
-            rememberMicrophoneChoice(microphoneDeviceId)
+            if streams.openMicrophone { rememberMicrophoneChoice(microphoneDeviceId) }
             recordClamshellPreflight(preflightRecord)
 
             useFolderReadsForTheTranscript()   // the pipeline's session.json writes: this reader, its bound (L review 234)
@@ -915,7 +925,11 @@ public final class RecordingCoordinator {
             return
         }
         stopInFlight = true
-        defer { stopInFlight = false }
+        defer {
+            stopInFlight = false
+            // The recording's plan ends with it (a stop that left it recording keeps it).
+            if !appState.isRecording { recordingStreamPlan = nil }
+        }
         stopStatusPoll()
         Logger.state.info("Recording stopped")
         // No rotation may race the helper's stop (council B-I3): the timer stops — first, before the recovery file's awaits
@@ -1880,8 +1894,9 @@ public final class RecordingCoordinator {
         var startIssued = false, captureStarted = false
         do {
             // The restart resumes on this mic: mark it before the helper opens it (#192). If the restart
-            // fails, the defer above releases it once the phase has gone idle.
-            setHelperMic(sentinel.micDeviceUID)
+            // fails, the defer above releases it once the phase has gone idle. Its plan is the recording's.
+            let restartPlan = await restartStreams(configManager.config.systemAudioSource)
+            if restartPlan.openMicrophone { setHelperMic(sentinel.micDeviceUID) } else { clearHelperMic() }
             // The restarted helper must report into the same closures (scan B P0.4(5)).
             wireCaptureCallbacks()
             // L9: `start()` returning proves nothing — the helper replies before its first frame, and
@@ -1896,7 +1911,7 @@ public final class RecordingCoordinator {
                 baseName: baseName,
                 microphoneDeviceId: sentinel.micDeviceUID,
                 systemAudioSource: configManager.config.systemAudioSource,
-                options: CaptureOptions(config: configManager.config),
+                options: CaptureOptions(config: configManager.config, streams: restartPlan),
                 sessionId: stripSegmentSuffix(sentinel.systemAudioPath)
             )
             captureStarted = true
@@ -2811,7 +2826,9 @@ public final class RecordingCoordinator {
         awaitingRecoveryFrames = true
         recoveryFramesAt = nil
         acceptFramesBeforeRecording = true
-        setHelperMic(sentinel.micDeviceUID)   // before the helper opens it (#192)
+        let resumePlan = await decideStreams(config.systemAudioSource, for: "resume")
+        // Before the helper opens it (#192); a mic left out is nobody's.
+        if resumePlan.openMicrophone { setHelperMic(sentinel.micDeviceUID) } else { clearHelperMic() }
         // The evidence is this session's before the start could reset it (L follow-up 43).
         await captureClient.adoptSession(sessionId: sessionId, directory: outputDir, drainHelper: true)
         var startIssued = false, captureStarted = false
@@ -2822,7 +2839,7 @@ public final class RecordingCoordinator {
                 baseName: plan.baseName,
                 microphoneDeviceId: sentinel.micDeviceUID,
                 systemAudioSource: config.systemAudioSource,
-                options: CaptureOptions(config: config),
+                options: CaptureOptions(config: config, streams: resumePlan),
                 sessionId: sessionId
             )
             captureStarted = true
@@ -3922,7 +3939,8 @@ public final class RecordingCoordinator {
              CaptureQualityNotice.echoNotRemovedChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.recognitionFailedChunkCount(inTranscriptAt: jsonPath),
              CaptureQualityNotice.otherProblemChunkCount(inTranscriptAt: jsonPath),
-             CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: jsonPath))
+             CaptureQualityNotice.truncatedArchiveDetails(inTranscriptAt: jsonPath),
+             CaptureQualityNotice.notOpened(inTranscriptAt: jsonPath))
         }
         let sides = read?.3 ?? nil
         let echoLines = read?.4 ?? 0
@@ -3956,7 +3974,7 @@ public final class RecordingCoordinator {
                 removedRecordings: removedRecordings, remoteUncertainSeconds: sides?.remoteUncertainSeconds,
                 remoteUncertainIsLowerBound: sides?.remoteUncertainIsLowerBound ?? false, echoNotRemovedChunks: echoNotRemoved,
                 recognitionFailedChunks: recognitionFailed, otherProblemChunks: otherProblems,
-                truncatedArchives: read?.8 ?? []) + (note.map { "\n" + $0 } ?? "")
+                truncatedArchives: read?.8 ?? [], notOpened: read?.9 ?? []) + (note.map { "\n" + $0 } ?? "")
         )
         // Whether the session is still ours to finish — looked at here, after the last await, never before it (#321). The
         // phase is never set `.idle` in here: the caller does that once its recovery file is gone too, so no Start gets in
@@ -4099,4 +4117,27 @@ struct NothingToRecognise: TranscriptionEngine {
 @MainActor
 private final class RepairAnswer {
     var arrived = false
+}
+
+// MARK: - Which streams a start opens (no surprise prompts)
+
+extension RecordingCoordinator {
+
+    /// A new start's plan (a user's start, a relaunch's resume): decided now and kept for the recording.
+    func decideStreams(_ source: SystemAudioSource, for site: String) async -> CaptureStreamPlan {
+        let plan = await decideCaptureStreams(source)
+        recordingStreamPlan = plan
+        if !plan.withheld.isEmpty {
+            Logger.permissions.notice(
+                "Capture \(site, privacy: .public): not opening \(plan.withheld.map { "\($0.track.rawValue) (\($0.permission) \($0.status))" }, privacy: .public) — its permission is not granted, and opening it would prompt"
+            )
+        }
+        return plan
+    }
+
+    /// A restart within the recording keeps the plan its start had; one with none (never set) decides.
+    func restartStreams(_ source: SystemAudioSource) async -> CaptureStreamPlan {
+        if let recordingStreamPlan { return recordingStreamPlan }
+        return await decideStreams(source, for: "restart")
+    }
 }

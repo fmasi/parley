@@ -59,6 +59,14 @@ final class LaunchGate {
         // Folder access is NOT checked here — the user hasn't confirmed their
         // recording directory until they click Continue in the setup window.
         // Folder TCC is verified in SetupView.verifyFolderAccess() on Continue.
+        // Every launch knows the whole state, optional rows included (no window for those: the menu and Settings read
+        // them).
+        let report = permissionManager.launchReport()
+        Logger.permissions.notice("""
+            Launch permission check — mandatory missing: \(report.missingMandatory.map(\.rawValue), privacy: .public), \
+            optional missing: \(report.missingOptional.map(\.rawValue), privacy: .public), \
+            skipped: \(report.skippedOptional.map(\.rawValue), privacy: .public)
+            """)
         switch CaptureReadiness.launchDecision(
             onboardingCompleted: onboarded,
             missing: permissionManager.missingRequired,
@@ -185,7 +193,14 @@ struct TranscriberApp: App {
             },
             notifyAlarm: { alarm in CaptureAlarmWindowController.shared.notify(alarm) }
         )
-        _launchGate = State(initialValue: LaunchGate(captureClient: client))
+        let gateForLaunch = LaunchGate(captureClient: client)
+        _launchGate = State(initialValue: gateForLaunch)
+        // No surprise prompts (`PermissionPromptPolicy`): every prompt asks what Parley is doing first.
+        let activityCoordinator = coordinator
+        gateForLaunch.permissionManager.activity = { @MainActor in
+            PermissionActivity.of(isIdle: state.isIdle, startInFlight: activityCoordinator.isStartInFlight)
+        }
+        PermissionSkips.load(into: gateForLaunch.permissionManager)
         Self.busyCoordinator = coordinator
         // An import waits while a Record is being named (the dialog would commit a start that stops it).
         coordinator.isNamingRecording = { SessionNameWindowController.shared.isShowing }
@@ -196,6 +211,14 @@ struct TranscriberApp: App {
         }
         // Before the helper is asked to capture: the Meetings window's playback stops and the library index pauses (#152).
         coordinator.onCaptureWillStart = { LibraryWindowController.shared.captureWillStart() }
+        // No surprise prompts: a start opens only the streams whose permission is granted, read fresh (the helper's
+        // own preflight for System Audio Recording), never requested; the side left out alarms and the repair window
+        // lists it after the start (`CaptureStreamPlan`). A recording never waits for a permission.
+        let streamPermissions = gateForLaunch.permissionManager
+        coordinator.decideCaptureStreams = { @MainActor source in
+            await streamPermissions.refresh(CaptureReadiness.required(for: source))
+            return CaptureStreamPlan.decide(source: source) { streamPermissions.status(of: $0) }
+        }
         systemEvents = SystemEventObserver(coordinator: coordinator, libraryMayHaveChanged: { volumeMounted in
             LibraryIndexService.built?.folderMayHaveChanged(volumeMounted: volumeMounted)
         })
@@ -283,8 +306,19 @@ struct TranscriberApp: App {
         // notification (`RecordingsFolderSync`). Never moves anything.
         let syncCheckConfig = ConfigManager.shared
         RecordingsFolderSyncCheck.attach(state)
-        Task { @MainActor in
-            await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: LaunchGate.isOnboarded)
+        // Not before onboarding: on a fresh install the Documents folder's prompt would come before Setup shows
+        // which folder it is for (Setup checks the folder itself, its Continue asks for access, and
+        // `SetupWindowController` runs this check once Setup is done).
+        // A Local Network check a busy Save owed (`LocalNetworkProbe`): at launch, while idle, after onboarding.
+        let probeSummary = ConfigManager.shared.config.summary
+        LocalNetworkProbe.atLaunch(
+            current: probeSummary?.enabled == true ? probeSummary?.endpoint : nil,
+            activity: PermissionActivity.of(isIdle: state.isIdle, startInFlight: false),
+            onboarded: LaunchGate.isOnboarded)
+        if PermissionPromptPolicy.mayTouchRecordingsFolderAtLaunch(onboarded: LaunchGate.isOnboarded) {
+            Task { @MainActor in
+                await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: true)
+            }
         }
 
         Task.detached(priority: .background) {

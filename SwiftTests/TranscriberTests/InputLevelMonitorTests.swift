@@ -713,3 +713,80 @@ struct InputLevelMonitorPromptnessTests {
         #expect(took.map { $0 < 1 } == true, "stop() blocked its caller — closing the picker would freeze the app")
     }
 }
+
+/// No surprise prompts (permission sweep): a level meter opens a mic only once access is granted. Opening one
+/// before (`AVCaptureDeviceInput`) raises the system prompt, from the naming panel or Settings — mid-flow.
+@MainActor
+struct InputLevelMonitorPermissionTests {
+
+    private nonisolated func eventually(within seconds: Double = 2, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return condition()
+    }
+
+    @Test("without microphone access no device is opened, and the meter says so")
+    func noAccessOpensNothing() {
+        let factory = RecordingFactory(["default": InstantSession()])
+        let q = DispatchQueue(label: "test.publish.permission")
+        let m = InputLevelMonitor(
+            makeSession: { id, gen, _ in factory.make(id, gen) },
+            publish: { q.async(execute: $0) },
+            pendingStarts: PendingStartRegistry(),
+            microphoneGranted: { false }
+        )
+        m.start(deviceId: nil)
+        #expect(eventually { q.sync { m.status == .noPermission } }, "the meter did not say it has no access")
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(factory.threads.isEmpty, "a device was opened without microphone access — the system prompt would show")
+    }
+
+    @Test("a meter left without access starts again once access is granted, and only then")
+    func retriesOnceAccessIsGranted() {
+        let factory = RecordingFactory(["mic-a": InstantSession()])
+        let q = DispatchQueue(label: "test.publish.permission.retry")
+        let granted = AccessFlag()
+        let m = InputLevelMonitor(
+            makeSession: { id, gen, _ in factory.make(id, gen) },
+            publish: { q.async(execute: $0) },
+            pendingStarts: PendingStartRegistry(),
+            microphoneGranted: { granted.value }
+        )
+        m.start(deviceId: "mic-a")
+        #expect(eventually { q.sync { m.status == .noPermission } })
+        q.sync {}
+        m.retryIfAccessGranted()          // still no access: nothing opened
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(factory.threads.isEmpty)
+        granted.value = true
+        q.sync {}
+        m.retryIfAccessGranted()
+        #expect(eventually { q.sync { m.isMonitoring } }, "the meter did not start again after the grant")
+    }
+
+    @Test("with access the meter goes live as before")
+    func accessGrantedGoesLive() {
+        let factory = RecordingFactory(["default": InstantSession()])
+        let q = DispatchQueue(label: "test.publish.permission.granted")
+        let m = InputLevelMonitor(
+            makeSession: { id, gen, _ in factory.make(id, gen) },
+            publish: { q.async(execute: $0) },
+            pendingStarts: PendingStartRegistry(),
+            microphoneGranted: { true }
+        )
+        m.start(deviceId: nil)
+        #expect(eventually { q.sync { m.isMonitoring } })
+    }
+}
+
+private final class AccessFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return flag }
+        set { lock.lock(); flag = newValue; lock.unlock() }
+    }
+}
