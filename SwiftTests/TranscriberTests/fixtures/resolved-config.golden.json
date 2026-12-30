@@ -61,6 +61,7 @@
     "embedding": {
       "batchSize": 32,
       "excludeOverlap": true,
+      "minActiveRatio": 0.2,
       "minSegmentDurationSeconds": 1.0,
       "skipStrategy": "none"
     },
