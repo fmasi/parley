@@ -81,8 +81,6 @@ struct VoicesSettingsSection: View {
             }
         }
         .task { await model.load(currentModel: await Self.currentModel()) }
-        // Turned on from the rename dialog's opt-in while Settings was open: the toggle follows, so a later Save keeps it.
-        .onChange(of: configManager.config.speakerMemory) { _, saved in mode = saved }
         .alert(SpeakerMemoryNotice.forgetEveryoneConfirmation.title, isPresented: $confirmingForgetEveryone) {
             Button(SpeakerMemoryNotice.forgetEveryoneConfirmation.action, role: .destructive) {
                 Task { await model.forgetEveryone() }
