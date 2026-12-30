@@ -18,6 +18,7 @@ public enum SettingsDraft {
         // Never edited in the form's copy: always as they are now.
         result.recentMicrophoneDeviceIds = live.recentMicrophoneDeviceIds    // recordings remember these (#315)
         result.meetingSensingIgnoredApps = live.meetingSensingIgnoredApps    // the island's "Never ask for…", Settings' Remove
+        result.screenshotPermissionOffered = live.screenshotPermissionOffered  // the after-call offer writes it (#209)
         return result
     }
 }

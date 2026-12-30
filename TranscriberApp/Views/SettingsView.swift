@@ -917,23 +917,12 @@ struct SettingsView: View {
             activity: PermissionActivity.of(isIdle: appState.isIdle,
                                             startInFlight: TranscriberApp.busyCoordinator?.isStartInFlight ?? false))
         config.lastMicrophoneDeviceId = settingsMicId
-<<<<<<< HEAD
-        // Remembered by recordings since Settings opened (#315): never rolled back by this older copy.
-        config.recentMicrophoneDeviceIds = configManager.config.recentMicrophoneDeviceIds
-        // Changed outside the form (the island's "Never ask for…", Settings' own Remove): never rolled back by this copy.
-        config.meetingSensingIgnoredApps = configManager.config.meetingSensingIgnoredApps
-        // Written by the after-call offer (#209), never rolled back by this copy.
-        config.screenshotPermissionOffered = configManager.config.screenshotPermissionOffered
-        let sourceChanged = configManager.config.systemAudioSource != config.systemAudioSource
-        configManager.update { $0 = config }
-        ScreenshotController.shared?.settingsChanged()
-=======
         // Changed outside the form since this copy was made: never rolled back by it.
         rebaseDraft()
         let sourceChanged = configManager.config.systemAudioSource != config.systemAudioSource
         configManager.update { $0 = config }
         openedConfig = config
->>>>>>> ccd8ff4f
+        ScreenshotController.shared?.settingsChanged()
         Task { await RecordingsFolderSyncCheck.refresh(appState: appState, configManager: configManager) }
         permissionManager.systemAudioSource = config.systemAudioSource
         if sourceChanged {

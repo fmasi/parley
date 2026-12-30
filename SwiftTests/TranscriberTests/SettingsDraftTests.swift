@@ -55,12 +55,13 @@ struct SettingsDraftTests {
         #expect(SettingsDraft.rebased(config(), opened: config(), live: live).acceptedSyncedRecordingsFolder == "/synced")
     }
 
-    @Test func recentMicrophonesAndIgnoredAppsAreAlwaysTheLiveOnes() {
-        let live = config { $0.recentMicrophoneDeviceIds = ["new"]; $0.meetingSensingIgnoredApps = ["zoom"] }
+    @Test func whatTheFormNeverEditsIsAlwaysTheLiveValue() {
+        let live = config { $0.recentMicrophoneDeviceIds = ["new"]; $0.meetingSensingIgnoredApps = ["zoom"]; $0.screenshotPermissionOffered = true }
         let draft = config { $0.recentMicrophoneDeviceIds = ["old"]; $0.meetingSensingIgnoredApps = ["teams"] }
         let saved = SettingsDraft.rebased(draft, opened: config(), live: live)
         #expect(saved.recentMicrophoneDeviceIds == ["new"])
         #expect(saved.meetingSensingIgnoredApps == ["zoom"])
+        #expect(saved.screenshotPermissionOffered, "the after-call offer was made since: never offered again")
     }
 
     @Test func aSettingOnlyTheFormChangesIsTheDrafts() {
