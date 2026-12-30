@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import os
 import TranscriberCore
+import UserNotifications
 
 /// Opens the RenameDialog as a standalone NSPanel.
 /// MenuBarExtra with `.menu` style cannot present sheets, so we use a panel instead.
@@ -151,7 +152,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 onDismiss?(jsonPath)
                 return
             }
-            guard let (speakers, channelNames, echo, audio) = parsed else {
+            guard let (speakers, channelNames, echo, audio, memory) = parsed else {
                 Logger.files.error("Rename: the transcript could not be read in time — its panel is skipped")
                 let alert = NSAlert()
                 alert.messageText = "Speaker names can be set later"
@@ -176,7 +177,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                 return
             }
             self.present(jsonPath: jsonPath, speakers: speakers, channelNames: channelNames, echo: echo, audio: audio,
-                         pastPick: pastPick, onDismiss: onDismiss)
+                         memory: memory, pastPick: pastPick, onDismiss: onDismiss)
         }
     }
 
@@ -192,12 +193,16 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// Build and show the panel. Main actor; assumes `speakers` is non-empty.
     private func present(
         jsonPath: URL, speakers: [SpeakerEntry], channelNames: [String: [String: String]],
-        echo: EchoNotice.Findings, audio: RecordingAudioAvailability, pastPick: Bool, onDismiss: ((URL) -> Void)?
+        echo: EchoNotice.Findings, audio: RecordingAudioAvailability, memory: SpeakerRecognizer.Recording, pastPick: Bool,
+        onDismiss: ((URL) -> Void)?
     ) {
 
         self.onDismissCallback = onDismiss
         self.presentedPath = jsonPath
         self.unsavedNames = []
+        // Speaker memory's back-fill never loads a second model stack beside this dialog's diarizer (#68).
+        SpeakerModelsInUse.renameDialog.begin()
+        modelsHeld = true
 
         let closePanel = { [weak self] in
             Logger.state.debug("Panel closed: RenameSpeakers")
@@ -214,8 +219,11 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
             initialChannelNames: channelNames,
             initialEcho: echo,
             audio: audio,
+            memory: memory,
             redetectBlockedReason: { [weak self] in self?.redetectBlockedReason?() },
-            onSave: { [weak self] mapping, sessionName, path in
+            onSave: { [weak self] mapping, sessionName, path, voices in
+                // Speaker memory's opt-in (#68, spec §2.1): asked once, the first time a real name is saved.
+                Self.askToRememberVoicesIfNeeded(savedNames: mapping.values)
                 // The session's files first (#357): a refusal leaves everything as it was, the panel open.
                 var path = path
                 if let sessionName, let self {
@@ -238,6 +246,8 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
                     return .notSaved(jsonPath: path)
                 }
                 Task.detached { Self.generateFormatFile(jsonPath: path) }
+                // The names are in the transcript: the voices are learned after the panel goes, off the main actor.
+                Self.learnVoices(voices, transcript: path)
                 closePanel()
                 return .saved
             },
@@ -287,6 +297,7 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     /// No path, no callback: the two are set together in `present` and cleared together here, so a panel that has
     /// already been dismissed has neither.
     private func dismissed() {
+        releaseModelsInUse()
         let path = presentedPath, callback = onDismissCallback
         onDismissCallback = nil
         presentedPath = nil
@@ -340,6 +351,82 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
         alert.informativeText = message
         alert.alertStyle = .warning
         alert.runModal()
+    }
+
+    // MARK: - Speaker memory (#68)
+
+    /// Whether this panel holds `SpeakerModelsInUse.renameDialog` (released once, when it goes).
+    private var modelsHeld = false
+
+    private func releaseModelsInUse() {
+        guard modelsHeld else { return }
+        modelsHeld = false
+        SpeakerModelsInUse.renameDialog.end()
+    }
+
+    /// The opt-in sheet, once ever (spec §2.1): "Remember Voices" turns the setting on (the Save that follows learns this
+    /// recording's names from its audio); "Not Now" is never asked again. Not Now is the default button: the Return that
+    /// pressed Save never opts in by accident.
+    private static func askToRememberVoicesIfNeeded(savedNames: some Sequence<String>) {
+        let defaults = UserDefaults.standard
+        guard SpeakerMemoryConsent.shouldAsk(mode: ConfigManager.shared.config.speakerMemory, savedNames: savedNames, store: defaults)
+        else { return }
+        SpeakerMemoryConsent.markAsked(store: defaults)
+        let alert = NSAlert()
+        alert.messageText = SpeakerMemoryNotice.consentTitle
+        alert.informativeText = SpeakerMemoryNotice.consentMessage()
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: SpeakerMemoryNotice.consentDecline)
+        alert.addButton(withTitle: SpeakerMemoryNotice.consentAccept)
+        guard alert.runModal() == .alertSecondButtonReturn else {
+            Logger.config.info("Speaker memory: the opt-in was declined")
+            return
+        }
+        ConfigManager.shared.update { $0.speakerMemory = .on }
+        Logger.config.info("Speaker memory: turned on from the opt-in")
+    }
+
+    /// A Save's learning (`SpeakerEnrolment.learn`), detached: the store is an actor over an encrypted file and the
+    /// Keychain, and a named row without a pipeline print is read from the archive on the dialog's own diarizer, never
+    /// beside a recording (the library index's gate). Off: nothing. A failure is one notification (spec §5).
+    private static func learnVoices(_ voices: RenameVoicesSave?, transcript: URL) {
+        let config = ConfigManager.shared.config
+        guard let voices, config.speakerMemory == .on, !voices.plan.isEmpty else { return }
+        let store = VoiceprintStore.atDefaultLocation(for: config)
+        // The CLI's rename-gui cannot see the app's recording: no archive read there.
+        let gate: any SpeakerBackfillGating = LibraryIndexService.built?.gate ?? LibraryIndexGate(idle: false)
+        let embedder = voices.embedder
+        // The dialog's diarizer stays in use until the learning ends, and a hand-over (an exit) waits for
+        // it. A Quit does not: the names are written, the store change is atomic, and a later Save redoes it.
+        SpeakerModelsInUse.renameDialog.begin()
+        PostRecordingWork.begin()
+        Task.detached(priority: .utility) {
+            let outcome = await SpeakerEnrolment.learn(
+                transcript: transcript, plan: voices.plan, policy: voices.policy, mode: config.speakerMemory,
+                store: store, embedder: embedder, gate: gate)
+            await embedder.releaseModels(.voicesLearned)
+            await MainActor.run {
+                SpeakerModelsInUse.renameDialog.end()
+                PostRecordingWork.end()
+            }
+            switch outcome {
+            case .storeFailed, .transcriptUnreadable:
+                await Self.notify(title: SpeakerMemoryNotice.learningFailedTitle, body: SpeakerMemoryNotice.learningFailedBody)
+            case .saved(_, _, let notRead) where notRead > 0:
+                await Self.notify(title: SpeakerMemoryNotice.notReadTitle, body: SpeakerMemoryNotice.notReadBody(notRead))
+            case .off, .nothingToLearn, .saved: break
+            }
+        }
+    }
+
+    private nonisolated static func notify(title: String, body: String) async {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.interruptionLevel = .active
+        try? await UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "speaker-memory-save", content: content, trigger: nil))
     }
 
     // MARK: - NSWindowDelegate
@@ -431,14 +518,23 @@ final class RenameWindowController: NSObject, NSWindowDelegate {
     }
 
     /// What the panel opens with: `parseSpeakersAndChannelNames`, and whether the recording's audio is still on disk for
-    /// Play and Re-detect (#29), from the same single read. Off the main thread: it looks for every audio file.
+    /// Play and Re-detect (#29), from the same single read. Off the main thread: it looks for every audio file. With what
+    /// speaker memory needs of it (#68): its reference, stale channels and `speaker_names` — read, never acted on, when
+    /// speaker memory is off.
     nonisolated static func parseForPanel(from jsonPath: URL) -> (
         speakers: [SpeakerEntry], channelNames: [String: [String: String]], echo: EchoNotice.Findings,
-        audio: RecordingAudioAvailability
+        audio: RecordingAudioAvailability, memory: SpeakerRecognizer.Recording
     ) {
-        guard let json = readTranscript(jsonPath) else { return ([], [:], .none, RecordingAudioAvailability(status: .notListed, redetectable: [])) }
+        guard let json = readTranscript(jsonPath) else {
+            return ([], [:], .none, RecordingAudioAvailability(status: .notListed, redetectable: []), .none)
+        }
         return (parseSpeakers(json: json), loadChannelNames(json: json), EchoNotice.Findings(json: json),
-                RecordingAudioAvailability.of(json: json))
+                RecordingAudioAvailability.of(json: json), SpeakerRecognizer.Recording(json: json))
+    }
+
+    /// What speaker memory needs of the transcript after a re-detect rewrote it (#68). Off the main thread.
+    nonisolated static func readMemoryRecording(_ jsonPath: URL) -> SpeakerRecognizer.Recording {
+        readTranscript(jsonPath).map(SpeakerRecognizer.Recording.init(json:)) ?? .none
     }
 
     private nonisolated static func readTranscript(_ jsonPath: URL) -> [String: Any]? {

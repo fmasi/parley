@@ -127,9 +127,8 @@ a release (see `docs/release-checklist.md`).
   default). The speaker-memory files are
   `SpeakerMemoryTypes.swift`, `SpeakerMemoryPolicy.swift`, `SpeakerMatcher.swift`,
   `VoiceprintStore.swift`, `SpeakerPrintExtractor.swift`, `SpeakerChunkPrints.swift`,
-  `SpeakerMemoryBackfill.swift` and, when they land,
-  `SpeakerRecognizer.swift`, `SpeakerEnrolment.swift` and `SpeakerMemoryNotice.swift`; none of them
-  has network code. Their logs follow the rule above: names `.private`, only counts and status
+  `SpeakerMemoryBackfill.swift`, `SpeakerRecognizer.swift`, `SpeakerEnrolment.swift`,
+  `SpeakerMemoryNotice.swift` and `VoicesSettings.swift`; none of them has network code. Their logs follow the rule above: names `.private`, only counts and status
   (a tier is a status) `.public`, with one addition: a score may be `.public` only with no name and
   no person id beside it. With `speaker_memory` off nothing is recognised or learned; the store is
   opened only by Settings → Voices and by the launch sweep that deletes unnamed prints past their

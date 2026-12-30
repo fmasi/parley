@@ -22,6 +22,8 @@ struct SettingsView: View {
     /// transcription.
     let appState: AppState
     @State private var config: Config
+    /// The config `config` was last brought up to date with: what tells the user's edits from a stale copy (`SettingsDraft`).
+    @State private var openedConfig: Config
     /// What `RecordingsFolderSync` found for the folder as chosen now (saved or not): nil when not synced.
     @State private var syncFinding: RecordingsFolderSync.Finding?
     @State private var saveStatus: String?
@@ -71,6 +73,7 @@ struct SettingsView: View {
         self.permissionManager = permissionManager
         self.appState = appState
         self._config = State(initialValue: configManager.config)
+        self._openedConfig = State(initialValue: configManager.config)
         let s = configManager.config.summary
         self._summaryEnabled = State(initialValue: s?.enabled ?? false)
         self._summaryProvider = State(initialValue: s?.provider ?? .openai)
@@ -112,7 +115,9 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             tabPage(height: 560) { audioSections }
                 .tabItem { Label("Audio", systemImage: "waveform") }
-            tabPage(height: 440) { transcriptionSections }
+            // 440 before Voices (#68): its toggle, two captions, a few people and the back-fill need roughly 280pt more.
+            // ESTIMATED by counting rows, not measured on screen; the form scrolls past it.
+            tabPage(height: 720) { transcriptionSections }
                 .tabItem { Label("Transcription", systemImage: "text.quote") }
             tabPage(height: summaryTabHeight) { summarySections }
                 .tabItem { Label("Summary", systemImage: "doc.text") }
@@ -135,7 +140,12 @@ struct SettingsView: View {
         // under a TabView those only fire on first visit, so the archive
         // figure would read a false "0 MiB" and the mic list would be empty
         // until the user happened onto the Audio tab.
-        .onAppear { AudioDeviceCatalog.shared.refresh() }   // background scan, never on main (#192)
+        .onAppear {
+            AudioDeviceCatalog.shared.refresh()   // background scan, never on main (#192)
+            rebaseDraft()   // the scene's @State survives a close: this copy may be days old
+        }
+        // Changed outside the form while Settings is open, whichever tab shows: the form follows.
+        .onChange(of: configManager.config) { _, _ in rebaseDraft() }
         .task {
             // #48: load the summary API key here, not in `init`, so a slow Keychain read never
             // blocks view construction. `.task` alone isn't enough on its own — it inherits this
@@ -466,6 +476,9 @@ struct SettingsView: View {
                 redownloadRow
             }
         }
+
+        // Speaker memory (#68): off by default; the toggle is applied by Save, Forget acts at once.
+        VoicesSettingsSection(mode: $config.speakerMemory, configManager: configManager, appState: appState)
     }
 
     @ViewBuilder
@@ -799,6 +812,13 @@ struct SettingsView: View {
         }
     }
 
+    /// Brings the form's copy up to date with the live config, keeping the user's edits.
+    private func rebaseDraft() {
+        let live = configManager.config
+        config = SettingsDraft.rebased(config, opened: openedConfig, live: live)
+        openedConfig = live
+    }
+
     /// The remainder of Save once the chosen engine has been preflighted successfully: persists
     /// the Keychain-only API key (review fix 1, item 2 — the last persistent side effect that used
     /// to run before the preflight gate), commits `config` to disk, and everything that follows.
@@ -808,12 +828,11 @@ struct SettingsView: View {
             SummaryAPIKeyStore.save(apiKeyToPersist)
         }
         config.lastMicrophoneDeviceId = settingsMicId
-        // Remembered by recordings since Settings opened (#315): never rolled back by this older copy.
-        config.recentMicrophoneDeviceIds = configManager.config.recentMicrophoneDeviceIds
-        // Changed outside the form (the island's "Never ask for…", Settings' own Remove): never rolled back by this copy.
-        config.meetingSensingIgnoredApps = configManager.config.meetingSensingIgnoredApps
+        // Changed outside the form since this copy was made: never rolled back by it.
+        rebaseDraft()
         let sourceChanged = configManager.config.systemAudioSource != config.systemAudioSource
         configManager.update { $0 = config }
+        openedConfig = config
         Task { await RecordingsFolderSyncCheck.refresh(appState: appState, configManager: configManager) }
         permissionManager.systemAudioSource = config.systemAudioSource
         if sourceChanged {
