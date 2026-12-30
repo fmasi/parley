@@ -124,6 +124,10 @@ struct MenuView: View {
                 meetingBanner(detected)
             }
 
+            if let notice = appState.processingNotice {
+                processingNoticeRow(notice)
+            }
+
             if permissionManager.notificationWarning.shouldWarn {
                 notificationWarningRow
             }
@@ -146,6 +150,33 @@ struct MenuView: View {
             MenuActionRow(icon: "mic", title: activeMicName, subtitle: "Microphone") {
                 dismissPanel()
                 openMicPicker()
+            }
+
+            // Screenshots and marked moments while it records (#209): the panel closes first, so the shot is of the call.
+            if appState.isRecording, let shots = ScreenshotController.shared {
+                if shots.featureOn {
+                    MenuActionRow(icon: "camera.viewfinder",
+                                  title: shots.indicator.menuTitle(shortcut: shots.shortcut.displayString, granted: shots.granted),
+                                  subtitle: shots.shortcutUnavailable ? "The shortcut is taken by another app" : nil) {
+                        dismissPanel()
+                        shots.press(trigger: .menu)
+                    }
+                    if let refused = shots.indicator.refusalLine {
+                        SettingsLink {
+                            MenuRowLabel(icon: "exclamationmark.circle", title: refused, subtitle: "Settings → Screenshots")
+                        } preAction: {
+                            dismissPanel()
+                        } postAction: {
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                MenuActionRow(icon: "bookmark", title: "Mark Moment",
+                              subtitle: shots.indicator.marks > 0 ? "\(shots.indicator.marks) marked" : nil) {
+                    dismissPanel()
+                    _ = shots.mark(trigger: .menu)
+                }
             }
 
             Divider()
@@ -243,7 +274,11 @@ struct MenuView: View {
         .task { await permissionManager.refreshNotifications() }
         // Likewise rescan mics on every open — in the background, so `activeMicName` stays current
         // without `body` ever touching a device (#192).
-        .onAppear { AudioDeviceCatalog.shared.refresh() }
+        .onAppear {
+            AudioDeviceCatalog.shared.refresh()
+            // Opening the menu is looking at it: a refused screenshot's dot goes (#209, §3.5).
+            ScreenshotController.shared?.indicator.menuOpened()
+        }
     }
 
     // MARK: - Panel sections
@@ -366,10 +401,14 @@ struct MenuView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // "Turn On" raises the system prompt: never while Parley records, starts or transcribes (no surprise prompts).
+            let busy = PermissionActivity.of(isIdle: appState.isIdle, startInFlight: coordinator.isStartInFlight) != .idle
             Button(warning.actionTitle ?? "") {
                 handleNotificationWarningAction(warning)
             }
             .controlSize(.small)
+            .disabled(warning == .canRequest && busy)
+            .help(warning == .canRequest && busy ? "Available when Parley isn't recording or transcribing." : "")
         }
         .padding(10)
         .background(
@@ -384,12 +423,27 @@ struct MenuView: View {
             break
         case .canRequest:
             // Never denied — the system prompt can still be shown directly.
-            Task { await permissionManager.requestNotifications() }
+            Task { await grantPermission(PermissionKind.notifications, using: permissionManager, origin: .menuBanner) }
         case .openSettings:
             // Once denied, macOS won't re-prompt: the only path is System Settings.
             dismissPanel()
             PrivacyPane.notifications.open()
         }
+    }
+
+    /// Work Parley holds back while the Mac is hot or in Low Power Mode (`ProcessingNotice`): quiet, not dismissible, gone
+    /// once the work starts. Nothing is lost while it shows: the work waits its turn.
+    private func processingNoticeRow(_ notice: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "thermometer.medium").foregroundStyle(.secondary).font(.footnote)
+            Text(notice)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quinary))
     }
 
     /// Backup surface for a standing meeting-sensing offer (#118): the island may have been collapsed,

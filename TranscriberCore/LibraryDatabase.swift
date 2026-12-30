@@ -49,7 +49,8 @@ public final class LibraryDatabase {
     /// Bump whenever the tables change, or anything stored that `MeetingRecord.rulesVersion` does not cover: the
     /// tokenizer, the rowid scheme, `MeetingRecord.Person.fold` (stored beside each label), `storageForm`. A writer
     /// rebuilds an index of another version in place; a reader refuses it.
-    public static let schemaVersion = 1
+    /// 2: the `screenshots` and `marks` tables (#209).
+    public static let schemaVersion = 2
     public static let fileName = "library-index.sqlite"
     /// Lines per meeting the rowid scheme has room for. A transcript with more is indexed up to it and listed as partly read.
     public static let lineLimit = 1_000_000
@@ -96,6 +97,7 @@ public final class LibraryDatabase {
         static func optional(_ text: String?) -> Value { text.map(Value.text) ?? .null }
         static func optional(_ number: Int64?) -> Value { number.map(Value.integer) ?? .null }
         static func optional(_ date: Date?) -> Value { date.map { .real($0.timeIntervalSince1970) } ?? .null }
+        static func optional(_ number: Double?) -> Value { number.map(Value.real) ?? .null }
     }
 
     /// One result row. Valid only inside the closure it is handed to.
@@ -109,6 +111,7 @@ public final class LibraryDatabase {
         func optionalText(_ column: Int32) -> String? { isNull(column) ? nil : text(column) }
         func optionalInt(_ column: Int32) -> Int64? { isNull(column) ? nil : int(column) }
         func optionalDate(_ column: Int32) -> Date? { isNull(column) ? nil : Date(timeIntervalSince1970: double(column)) }
+        func optionalDouble(_ column: Int32) -> Double? { isNull(column) ? nil : double(column) }
     }
 
     public let url: URL
@@ -284,6 +287,13 @@ public final class LibraryDatabase {
                 PRIMARY KEY(meeting_id, position)) WITHOUT ROWID;
             CREATE INDEX meeting_people_by_name ON meeting_people(folded, meeting_id);
             CREATE TABLE folders(day TEXT PRIMARY KEY, on_disk INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE screenshots(
+                meeting_id INTEGER NOT NULL, n INTEGER NOT NULL, offset_s REAL, line INTEGER, file TEXT NOT NULL,
+                sha256 TEXT, width INTEGER, height INTEGER, bytes INTEGER, app TEXT, time_source TEXT NOT NULL,
+                PRIMARY KEY(meeting_id, n)) WITHOUT ROWID;
+            CREATE TABLE marks(
+                meeting_id INTEGER NOT NULL, n INTEGER NOT NULL, offset_s REAL, line INTEGER,
+                PRIMARY KEY(meeting_id, n)) WITHOUT ROWID;
             CREATE TABLE failures(
                 key TEXT PRIMARY KEY, day TEXT NOT NULL, reason TEXT NOT NULL, json_size INTEGER, json_mtime_ns INTEGER,
                 seen_at REAL) WITHOUT ROWID;
@@ -491,6 +501,22 @@ public final class LibraryDatabase {
                         [.integer(id), .integer(Int64(position)), .text(person.label), .text(MeetingRecord.Person.fold(person.label)),
                          .integer(person.isNamed ? 1 : 0), .text(person.source), .real(person.seconds)])
             }
+            // The screenshots' rows (#209): never the image, never text read from it. A number twice (a damaged record)
+            // keeps the first.
+            for shot in record.screenshots {
+                try run("""
+                    INSERT OR IGNORE INTO screenshots(meeting_id, n, offset_s, line, file, sha256, width, height, bytes, app, time_source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                        [.integer(id), .integer(Int64(shot.number)), .optional(shot.offsetSeconds), .optional(shot.line.map(Int64.init)),
+                         .text(shot.file), .optional(shot.sha256), .optional(shot.pixelWidth.map(Int64.init)),
+                         .optional(shot.pixelHeight.map(Int64.init)), .optional(shot.bytes.map(Int64.init)), .optional(shot.app),
+                         .text(shot.timeSource)])
+            }
+            for mark in record.marks {
+                try run("INSERT OR IGNORE INTO marks(meeting_id, n, offset_s, line) VALUES (?, ?, ?, ?)",
+                        [.integer(id), .integer(Int64(mark.number)), .optional(mark.offsetSeconds), .optional(mark.line.map(Int64.init))])
+            }
             if searchAvailable {
                 for line in lines {
                     // One rowid per line number: FTS5 refuses a second line under a number, and the transaction undoes
@@ -526,6 +552,8 @@ public final class LibraryDatabase {
 
     private func removeParts(of id: Int64) throws {
         try run("DELETE FROM meeting_people WHERE meeting_id = ?", [.integer(id)])
+        try run("DELETE FROM screenshots WHERE meeting_id = ?", [.integer(id)])
+        try run("DELETE FROM marks WHERE meeting_id = ?", [.integer(id)])
         guard searchAvailable else { return }
         let range = Self.rowids(of: id)
         try run("DELETE FROM line_fts WHERE rowid >= ? AND rowid < ?", [.integer(range.lowerBound), .integer(range.upperBound)])
@@ -622,6 +650,9 @@ public final class LibraryDatabase {
         case checkedAt = "checked_at"
         /// The volume the recordings folder was on when it last listed as the library (`LibraryFolder.volumeIdentity`).
         case rootVolume = "root_volume"
+        /// Since when a full check of the folder has waited for the Mac to cool (`LibraryIndexCoordinator`), seconds
+        /// since 1970; gone once a full pass ran. Changes made outside Parley meanwhile may be missing from the index.
+        case fullCheckDeferredSince = "full_check_deferred_since"
     }
 
     /// Whether the index holds anything a listing could take away: a meeting, a recording it could not read, or a day

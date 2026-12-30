@@ -10,6 +10,7 @@
     "diarization_compute_units": "all",
     "engine": "<os-resolved: speechAnalyzer on macOS 26+, else fluidAudio>",
     "launch_on_startup": true,
+    "live_transcript": "off",
     "meeting_sensing": "prompt",
     "meeting_sensing_ignored_apps": [],
     "merge_chunked_audio": true,
@@ -18,6 +19,9 @@
     "models_prompt_seen": 0,
     "output_format": "txt",
     "recording_directory": "~/Documents/Recordings",
+    "screenshot_permission_offered": false,
+    "screenshot_shortcut": "ctrl+opt+cmd+s",
+    "screenshots": "on",
     "silence_detection_enabled": true,
     "silence_timeout_minutes": 5,
     "speaker_memory": "off",
@@ -61,6 +65,7 @@
     "embedding": {
       "batchSize": 32,
       "excludeOverlap": true,
+      "minActiveRatio": 0.2,
       "minSegmentDurationSeconds": 1.0,
       "skipStrategy": "none"
     },

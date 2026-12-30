@@ -14,6 +14,15 @@ enum RenameSaveOutcome {
     case notSaved(jsonPath: URL)
 }
 
+/// What a Save hands on for speaker memory (#68): the plan of what the user named and did, the thresholds the check
+/// scored against, and the dialog's own diarizer (a named row with no pipeline print is read from the archive on it,
+/// never on a second instance). Built whatever `speaker_memory` says; acted on only when it is on.
+struct RenameVoicesSave: Sendable {
+    let plan: SpeakerMemoryCards.Plan
+    let policy: SpeakerMemoryPolicy?
+    let embedder: FluidAudioDiarizer
+}
+
 struct SpeakerEntry: Identifiable {
     let id: String  // "Local Speaker 1", "Remote Speaker 1", etc.
     var displayName: String
@@ -84,9 +93,37 @@ struct RenameDialog: View {
     /// `RenameWindowController` (one read, off the main thread) and again after a re-detect, which
     /// rewrites it. The copy and the people count are `EchoNotice`'s; nothing is worked out here.
     @State private var echo: EchoNotice.Findings
+    /// Voices a re-detect refused for likeness alone, per channel, offered to keep apart or leave merged
+    /// (`RedetectCandidates`, #407 follow-up). Loaded with the rows, and again after a re-detect or an answer.
+    @State private var candidateOffers: [String: [RedetectCandidates.Offer]]
+    /// The offer whose answer is being written: the other answers, Save and Re-detect wait for it.
+    @State private var answeringCandidate: String?
     /// Whether the recording's audio is still on disk (#29): an old recording's may have been removed by the storage
     /// limit. Re-detect needs all of it; Play shows only where a sample's file is there. Renaming never needs it.
     let audio: RecordingAudioAvailability
+    /// Who the calendar invite of the recording's meeting lists (#408), asked once the panel is up: nil until it
+    /// answers, and when there is no invite, no access or nothing to ask (an import, the CLI). Memory only.
+    @State private var roster: MeetingRoster?
+    /// The calendar has not answered yet: an unnamed card keeps the suggestion row's space, so the names land in place
+    /// instead of moving the cards under the pointer.
+    @State private var rosterPending = false
+    let loadRoster: (@MainActor () async -> MeetingRoster?)?
+
+    // MARK: Speaker memory (#68)
+
+    /// What speaker memory needs of the transcript (its reference, stale channels, `speaker_names`), read with the rows.
+    @State private var memory: SpeakerRecognizer.Recording
+    /// The check's proposals and what the user did with them (`SpeakerMemoryCards`, Core): the cards only show it.
+    @State private var voiceCards = SpeakerMemoryCards()
+    /// "Checking the voices Parley knows…" while the check runs (bounded, in the background: the dialog is usable).
+    @State private var checkingVoices = false
+    /// The channel whose rows are being checked again after its re-detect. Save waits for every check
+    /// (`checkingVoices`, bounded at 30 s): a Save before it answers would carry no print for its rows.
+    @State private var recheckingTrack: String?
+    /// Bumped by every check started: a check that answers after a newer one began is dropped.
+    @State private var voiceGeneration = 0
+    /// Whether speaker memory was on when the dialog opened: off, nothing of it is shown or opened.
+    private let rememberVoices = ConfigManager.shared.config.speakerMemory == .on
 
     /// The transcript this dialog edits. State, not a constant: a Save that renamed the session but could not write
     /// the speaker names leaves the dialog open on the transcript's new path (#357).
@@ -100,7 +137,7 @@ struct RenameDialog: View {
     let allowsSessionRename: Bool
     /// The speaker names, and the session name when it is a recording's (nil otherwise), for the transcript at the
     /// given path. The controller renames the session's files (`SessionRenamer`) before writing the names.
-    let onSave: @MainActor ([String: String], String?, URL) async -> RenameSaveOutcome
+    let onSave: @MainActor ([String: String], String?, URL, RenameVoicesSave?) async -> RenameSaveOutcome
     /// The dialog was cancelled; true when a re-detect rewrote the transcript meanwhile (its text files are then stale).
     let onCancel: (_ transcriptRewritten: Bool) -> Void
     /// A re-detect rewrote the transcript since the dialog opened.
@@ -108,6 +145,8 @@ struct RenameDialog: View {
     /// The names a close would lose, each time they change (#359): the window asks before a close
     /// throws them away.
     let onUnsavedNamesChange: ([String]) -> Void
+    /// An answer to a refused voice is being written: the window's close button waits for it.
+    let onAnsweringChange: (Bool) -> Void
     /// Why Re-detect can't run now (`RedetectAvailability`): nil when it can. Read in `body`, so a recording starting
     /// while the dialog is open disables the button and stops a Re-detect already running.
     let redetectBlockedReason: @MainActor () -> String?
@@ -119,11 +158,15 @@ struct RenameDialog: View {
         speakers: [SpeakerEntry],
         initialChannelNames: [String: [String: String]] = [:],
         initialEcho: EchoNotice.Findings = .none,
+        initialCandidates: [String: [RedetectCandidates.Offer]] = [:],
         audio: RecordingAudioAvailability = .available,
+        loadRoster: (@MainActor () async -> MeetingRoster?)? = nil,
+        memory: SpeakerRecognizer.Recording = .none,
         redetectBlockedReason: @escaping @MainActor () -> String? = { nil },
-        onSave: @escaping @MainActor ([String: String], String?, URL) async -> RenameSaveOutcome,
+        onSave: @escaping @MainActor ([String: String], String?, URL, RenameVoicesSave?) async -> RenameSaveOutcome,
         onCancel: @escaping (_ transcriptRewritten: Bool) -> Void = { _ in },
-        onUnsavedNamesChange: @escaping ([String]) -> Void = { _ in }
+        onUnsavedNamesChange: @escaping ([String]) -> Void = { _ in },
+        onAnsweringChange: @escaping (Bool) -> Void = { _ in }
     ) {
         self._jsonPath = State(initialValue: jsonPath)
         self.allowsSessionRename = allowsSessionRename
@@ -132,10 +175,14 @@ struct RenameDialog: View {
         self._speakers = State(initialValue: speakers)
         self._cachedChannelNames = State(initialValue: initialChannelNames)
         self._echo = State(initialValue: initialEcho)
+        self._candidateOffers = State(initialValue: initialCandidates)
         self.audio = audio
+        self.loadRoster = loadRoster
+        self._memory = State(initialValue: memory)
         self.onSave = onSave
         self.onCancel = onCancel
         self.onUnsavedNamesChange = onUnsavedNamesChange
+        self.onAnsweringChange = onAnsweringChange
         self.redetectBlockedReason = redetectBlockedReason
     }
 
@@ -180,6 +227,11 @@ struct RenameDialog: View {
         echo.people(on: channel, rows: speakers.filter { self.channel(of: $0) == channel }.map(\.id))
     }
 
+    /// Whether a re-detect stated a count on the channel, in this dialog or before (#408): the invite then aims nothing.
+    private func countStated(on channel: String) -> Bool {
+        rediarizeOutcomes[channel] != nil || echo.statedPeople[channel] != nil
+    }
+
     /// Manual override for the diarizer's speaker count (#67).
     ///
     /// It lives here, after the recording, rather than only in the pre-recording dialog: before a
@@ -207,7 +259,9 @@ struct RenameDialog: View {
                 ForEach(channels, id: \.self) { channel in
                     // Resolved once per row: `detectedCount` filters `speakers`, and SwiftUI
                     // re-evaluates this body on every stepper tick.
-                    let count = speakerCounts[channel] ?? detectedCount(for: channel)
+                    let detected = detectedCount(for: channel)
+                    let stated = countStated(on: channel)
+                    let count = speakerCounts[channel] ?? detected
                     HStack(spacing: 8) {
                         Text(channel == "local" ? "This side" : "Other side")
                             .font(.caption)
@@ -234,7 +288,7 @@ struct RenameDialog: View {
                                 .font(.caption)
                                 // Not without the recording's audio (#29): the notice above says why.
                                 .disabled(rediarizing != nil || staleRowsChannel != nil || !audio.allowsRedetect(on: channel)
-                                          || redetectBlockedReason() != nil)
+                                          || redetectBlockedReason() != nil || answeringCandidate != nil)
                                 .help(redetectBlockedReason() ?? audio.redetectHelp(on: channel) ?? "")
                         }
                     }
@@ -245,6 +299,22 @@ struct RenameDialog: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // The invite's count, offered (#408): the stepper changes only on this click, never when the
+                    // calendar answers, so Re-detect always runs with the number on screen.
+                    if let invited = RosterHints.inviteCount(track: channel, detected: detected, roster: roster, stated: stated),
+                       count != invited {
+                        HStack(spacing: 6) {
+                            Text(RosterHints.countNote(invited))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button(RosterHints.countButton(invited)) { speakerCounts[channel] = invited }
+                                .font(.caption)
+                                .controlSize(.small)
+                                .disabled(rediarizing != nil)
+                        }
                     }
                     if let outcome = rediarizeOutcomes[channel] {
                         Text(EchoNotice.redetectOutcome(outcome))
@@ -288,6 +358,9 @@ struct RenameDialog: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    // Under the shortfall: the voices the re-detect could not tell apart for sure, for the
+                    // person who was there to answer (#407 follow-up).
+                    candidateOffersView(on: channel)
                 }
 
                 if let rediarizeError {
@@ -423,7 +496,8 @@ struct RenameDialog: View {
         rediarizeStartedAt = Date()
         stopPlayback()
         let path = jsonPath
-        rediarizeTask = Task {
+        // User-initiated on a cool Mac; utility while it is hot or in Low Power Mode (`ProcessingPolicy`).
+        rediarizeTask = Task(priority: ProcessingThrottle.shared.plan(for: .redetect).taskPriority) {
             do {
                 let outcome = try await TranscriptRediarizer.rediarize(
                     transcript: path,
@@ -477,10 +551,18 @@ struct RenameDialog: View {
                 // iCloud-mounted path instead of two.
                 // What the echo check recorded comes from the same read: the re-detect has just
                 // rewritten this channel's verdicts and labels (#244).
-                let (refreshed, namesNow, echoNow) = await Task.detached(priority: .userInitiated) {
+                let (refreshed, namesNow, echoNow, offersNow) = await Task.detached(priority: .userInitiated) {
                     RenameWindowController.parseSpeakersAndChannelNames(from: path, minSegments: 1)
                 }.value
                 await MainActor.run {
+                    // What the re-detect offers now replaces what was offered on the channel (#407 follow-up); an
+                    // unreadable transcript offers nothing.
+                    candidateOffers = offersNow
+                    // Speaker memory (#68): the channel's proposals and prints quote the old labels, which
+                    // the re-detect may have given to other voices. Gone now, before any row changes; a
+                    // check still running is stale.
+                    voiceCards.forgetTrack(channel, rows: memoryRows)
+                    voiceGeneration += 1
                     if refreshed.isEmpty {
                         // The transcript HAS been rewritten at this point. Silently keeping the old
                         // rows would show a stale speaker list under a dialog that looked like it
@@ -531,6 +613,9 @@ struct RenameDialog: View {
                     // produced. Leaving it pinned showed "3 speakers" after a run that yielded 2,
                     // which reads as a result rather than as the request it was.
                     speakerCounts[channel] = nil
+                    // Speaker memory (#68): the channel's prints were made again by the re-detect; its rows are checked
+                    // again once they are on screen. Carry-over above wins: only fields still holding a label are filled.
+                    if !refreshed.isEmpty { recheckVoices(after: channel) }
                     // Finished even if a recording started past the last checkpoint: no "stopped" line over a rewritten
                     // transcript (the notice is only set by the cancel's own catch). An error set above stays.
                     stoppedForRecording = false
@@ -574,6 +659,153 @@ struct RenameDialog: View {
         }
     }
 
+    /// What a row is called on screen: the name typed in its field, else its label.
+    private func shownName(of label: String) -> String {
+        let typed = speakers.first { $0.id == label }?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return typed.isEmpty ? label : typed
+    }
+
+    /// A voice the re-detect refused for likeness alone (#407 follow-up): how long, where its lines are now,
+    /// samples to hear it by, and the two answers. "Looks like", never "is": the voices were too alike to be sure.
+    @ViewBuilder
+    private func candidateOffersView(on channel: String) -> some View {
+        ForEach(candidateOffers[channel] ?? []) { offer in
+            let name = shownName(of: offer.mostlyIn)
+            let samples = offer.samples
+            let index = sampleIndices[offer.id, default: 0]
+            let sample = samples.indices.contains(index) ? samples[index] : nil
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(RedetectCandidates.title(seconds: offer.candidate.seconds, mostlyIn: name))
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let sample, let audioFile = sample.audioFile {
+                        Button {
+                            playSample(audioFile, from: sample.start, to: sample.end, isLocal: sample.isLocal)
+                        } label: {
+                            Image(systemName: "play.circle.fill")
+                                .symbolRenderingMode(.hierarchical)
+                                .font(.title3)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                        .help("Play Sample")
+                    }
+                    if samples.count > 1 {
+                        Button {
+                            sampleIndices[offer.id] = (index + 1) % samples.count
+                        } label: {
+                            Image(systemName: "forward.circle.fill")
+                                .symbolRenderingMode(.hierarchical)
+                                .font(.title3)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                        .help("Next Sample")
+                    }
+                }
+                Text(RedetectCandidates.explanation(mostlyIn: name))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let sample {
+                    Text("“\(sample.text)”")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button(RedetectCandidates.keepTitle) { answer(offer, keep: true) }
+                    Button(RedetectCandidates.declineTitle) { answer(offer, keep: false) }
+                    if answeringCandidate == offer.id { ProgressView().controlSize(.small) }
+                }
+                .font(.caption)
+                .controlSize(.small)
+                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || answeringCandidate != nil
+                          || checkingVoices)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quinary))
+        }
+    }
+
+    /// Keep a refused voice as a separate speaker, or leave it merged (#407 follow-up). Written at once, like a
+    /// re-detect, off the main thread under the transcript's lock (`RedetectCandidates`). A keep reloads the rows:
+    /// the new speaker gets a row and a name field; every other row keeps what was typed in its field, since only
+    /// the moved lines changed hands.
+    private func answer(_ offer: RedetectCandidates.Offer, keep: Bool) {
+        stopPlayback()
+        rediarizeError = nil
+        answeringCandidate = offer.id
+        let path = jsonPath, channel = offer.track, id = offer.candidate.id, lines = offer.candidate.lines
+        Task {
+            let written: Result<RedetectCandidates.KeepResult?, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    guard keep else {
+                        try RedetectCandidates.decline(id, lines: lines, track: channel, transcript: path)
+                        return .success(nil)
+                    }
+                    return .success(try RedetectCandidates.keep(id, lines: lines, track: channel, transcript: path))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            var keptVoice = false
+            switch written {
+            case .failure(let error):
+                Logger.transcription.error("Re-detect candidate: the answer could not be written: \(error.localizedDescription, privacy: .private)")
+                rediarizeError = "Parley couldn’t write that answer to the transcript. See Console for details."
+                answeringCandidate = nil
+                return
+            case .success(nil):
+                candidateOffers[channel]?.removeAll { $0.id == offer.id }
+                answeringCandidate = nil
+                return
+            case .success(.some(let result)):
+                if result == .stale { rediarizeError = RedetectCandidates.staleNotice }
+                if case .wouldEmpty(let label) = result {
+                    rediarizeError = RedetectCandidates.wouldEmptyNotice(name: shownName(of: label))
+                }
+                if case .kept = result {
+                    // The transcript's lines changed: a Cancel brings its text files along.
+                    transcriptRewritten = true
+                    rediarizeOutcomes[channel] = rediarizeOutcomes[channel]?.keepingOneMoreVoice()
+                    // Speaker memory (#68): the channel's prints were pooled with the kept voice's lines still in them,
+                    // and the transcript now marks them stale. Gone before any row changes, or a Save would file
+                    // another person's speech under a name.
+                    voiceCards.forgetTrack(channel, rows: memoryRows)
+                    voiceGeneration += 1
+                    keptVoice = true
+                }
+            }
+            let (refreshed, namesNow, echoNow, offersNow) = await Task.detached(priority: .userInitiated) {
+                RenameWindowController.parseSpeakersAndChannelNames(from: path, minSegments: 1)
+            }.value
+            answeringCandidate = nil
+            guard !refreshed.isEmpty else {
+                rediarizeError = "The speaker list could not be reloaded."
+                staleRowsChannel = channel
+                return
+            }
+            let typed = Dictionary(speakers.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+            speakers = refreshed.map { row in
+                var row = row
+                row.displayName = typed[row.id] ?? row.id
+                return row
+            }
+            cachedChannelNames = namesNow
+            echo = echoNow
+            candidateOffers = offersNow
+            sampleIndices = [:]
+            // Reads the stale mark again: a Save then hands on no print for the channel.
+            if keptVoice { recheckVoices(after: channel) }
+        }
+    }
+
     /// The names a Cancel or a close would lose (#359): what the fields hold on each channel a
     /// re-detect rewrote. Watched, so the window's close button asks too.
     private var unsavedNames: [String] {
@@ -594,7 +826,7 @@ struct RenameDialog: View {
         let path = jsonPath
         rediarizeError = nil
         Task {
-            let (refreshed, namesNow, echoNow) = await Task.detached(priority: .userInitiated) {
+            let (refreshed, namesNow, echoNow, offersNow) = await Task.detached(priority: .userInitiated) {
                 RenameWindowController.parseSpeakersAndChannelNames(from: path, minSegments: 1)
             }.value
             await MainActor.run {
@@ -602,6 +834,7 @@ struct RenameDialog: View {
                     rediarizeError = "The speaker list could not be reloaded."
                     return
                 }
+                candidateOffers = offersNow
                 let fields = SpeakerNameCarryOver.fields(
                     rows: refreshed.map { ($0.id, self.channel(of: $0)) },
                     previous: Dictionary(speakers.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }),
@@ -615,6 +848,8 @@ struct RenameDialog: View {
                 echo = echoNow
                 sampleIndices = [:]
                 staleRowsChannel = nil
+                // The rows are back: the channel's voices are checked against them (#68).
+                recheckVoices(after: channel)
             }
         }
     }
@@ -631,6 +866,13 @@ struct RenameDialog: View {
                 // An old recording whose audio is gone (#29): why Play or Re-detect is missing, said once.
                 if let notice = audio.notice {
                     Label(notice, systemImage: "waveform.slash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                }
+                if let line = voicesLine {
+                    Label(line, systemImage: checkingVoices ? "waveform.badge.magnifyingglass" : "person.wave.2")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -656,7 +898,9 @@ struct RenameDialog: View {
                 }
                     .keyboardShortcut(.cancelAction)
                     // Not while a Save renames the session's files (#357): the panel closes when it is done.
-                    .disabled(saving)
+                    // Not while an answer to a refused voice is written (#407 follow-up): its reload would land
+                    // on a dismissed dialog, and a Cancel would rewrite the text files under it.
+                    .disabled(saving || answeringCandidate != nil)
                 Button("Save") {
                     var mapping: [String: String] = [:]
                     for speaker in speakers {
@@ -672,8 +916,13 @@ struct RenameDialog: View {
                     let name = allowsSessionRename && SessionRenamer.sessionName(ofTranscript: jsonPath) != nil
                         ? sessionName : nil
                     let path = jsonPath
+                    let voices = RenameVoicesSave(
+                        plan: voiceCards.plan(mapping: mapping, rows: memoryRows,
+                                              isEchoVoice: { echo.voice(forRow: $0) != nil },
+                                              isUnattributed: { memory.isUnattributed($0) }, staleTracks: memory.staleTracks),
+                        policy: voiceCards.check?.policy, embedder: diarizer)
                     Task {
-                        if case .notSaved(let now) = await onSave(mapping, name, path) {
+                        if case .notSaved(let now) = await onSave(mapping, name, path, voices) {
                             if now != path {
                                 // The session was renamed, the names not written: the samples' audio has new names.
                                 speakers = speakers.map { Self.relocatingSamples(of: $0, from: path, to: now) }
@@ -687,12 +936,16 @@ struct RenameDialog: View {
                 // Saving mid-re-detect is a lost-work race: onSave writes the speaker names, the
                 // dialog closes, and a re-diarization already past its last cancellation check then
                 // rewrites the whole transcript — wiping the names that were just applied.
-                .disabled(rediarizing != nil || saving || staleRowsChannel != nil)
+                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || answeringCandidate != nil
+                          || checkingVoices)
             }
         }
         .padding(20)
         .frame(width: 400)
         .modifier(GlassBackgroundModifier(cornerRadius: 12))
+        .onChange(of: answeringCandidate) { _, answering in
+            onAnsweringChange(answering != nil)
+        }
         .onChange(of: unsavedNames) { _, names in
             onUnsavedNamesChange(names)
         }
@@ -707,6 +960,14 @@ struct RenameDialog: View {
             Logger.transcription.info("Re-detect: a recording started, cancelling")
             stoppedForRecording = true
             rediarizeTask?.cancel()
+        }
+        .task { await checkVoices() }
+        .task {
+            // The calendar can take seconds on an Exchange account: the panel is up meanwhile (#408).
+            guard let loadRoster else { return }
+            rosterPending = true
+            roster = await loadRoster()
+            rosterPending = false
         }
         .task {
             // Off the main actor: a long meeting's transcript is several hundred KB.
@@ -864,10 +1125,39 @@ struct RenameDialog: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            TextField("Name", text: speaker.displayName)
+            // Speaker memory (#68): an echo voice is never remembered; a voice Parley knows is offered, never named
+            // by itself while there is no calibration (`SpeakerMemoryCards`).
+            let row = memoryRow(speaker.wrappedValue)
+            let isEcho = echo.voice(forRow: speakerId) != nil
+            let card = row.map { voiceCards.card(row: $0, field: speaker.wrappedValue.displayName, isEchoVoice: isEcho) } ?? .none
+            if case .echoNotRemembered = card {
+                Text(SpeakerMemoryNotice.echoNotRemembered)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Typed by the user only (a fill or a carry-over sets the value directly): what `SpeakerMemoryCards` calls
+            // an edited field, never overwritten by a late result.
+            TextField("Name", text: Binding(
+                get: { speaker.wrappedValue.displayName },
+                set: { typed in
+                    speaker.wrappedValue.displayName = typed
+                    voiceCards.edited(speakerId, field: typed)
+                }))
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { stopPlayback() }
                 .onChange(of: speaker.wrappedValue.displayName) { _, _ in stopPlayback() }
+
+            voiceRows(card: card, speaker: speaker)
+
+            if let row, voiceCards.offersMe(row: row, isEchoVoice: isEcho, isUnattributed: memory.isUnattributed(row)) {
+                Toggle(SpeakerMemoryNotice.thisIsMe, isOn: Binding(
+                    get: { voiceCards.meRow == speakerId },
+                    set: { voiceCards.setMe(speakerId, $0) }))
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+            }
 
             if let suggested = plan?.suggestions[speakerId], !suggested.isEmpty {
                 HStack(spacing: 6) {
@@ -883,6 +1173,8 @@ struct RenameDialog: View {
                 }
             }
 
+            rosterSuggestions(speaker)
+
             if let sample {
                 Text("“\(sample.text)”")
                     .font(.footnote)
@@ -896,6 +1188,176 @@ struct RenameDialog: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(.quinary)
         )
+    }
+
+    /// The invite's names for a card (#408): buttons when they fit, a menu above `RosterHints.maxButtons`; a click fills
+    /// the field, nothing fills it on its own.
+    @ViewBuilder
+    private func rosterSuggestions(_ speaker: Binding<SpeakerEntry>) -> some View {
+        let entry = speaker.wrappedValue
+        let names = channel(of: entry).map { track in
+            RosterHints.suggestions(forRow: entry.id, field: entry.displayName, track: track, roster: roster,
+                                    fields: speakers.map(\.displayName), isEchoRow: echo.voice(forRow: entry.id) != nil)
+        } ?? []
+        if names.isEmpty, rosterPending, channel(of: entry) != nil, echo.voice(forRow: entry.id) == nil,
+           SpeakerNameCarryOver.isPipelineLabel(entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines))
+            || entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Space held while the calendar answers.
+            Button("On the invite:") {}
+                .font(.caption)
+                .controlSize(.small)
+                .hidden()
+        } else if !names.isEmpty {
+            HStack(spacing: 6) {
+                Text("On the invite:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if names.count <= RosterHints.maxButtons {
+                    ForEach(names, id: \.self) { name in
+                        Button(name) { speaker.wrappedValue.displayName = name }
+                            .font(.caption)
+                            .controlSize(.small)
+                            .help("Use this name from the calendar invite")
+                    }
+                } else {
+                    Menu("Choose a name") {
+                        ForEach(names, id: \.self) { name in
+                            Button(name) { speaker.wrappedValue.displayName = name }
+                        }
+                    }
+                    .font(.caption)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Names from the calendar invite")
+                }
+            }
+        }
+    }
+
+    // MARK: - Speaker memory (#68)
+
+    /// The card's speaker-memory lines under its name field: "Recognised by voice" with "Not <name>", the hold note, or
+    /// "Sounds like:" with its names. No percentage anywhere: confidence is the tier.
+    @ViewBuilder
+    private func voiceRows(card: SpeakerMemoryCards.Card, speaker: Binding<SpeakerEntry>) -> some View {
+        let speakerId = speaker.wrappedValue.id
+        switch card {
+        case .recognised(let name):
+            HStack(spacing: 6) {
+                Label(SpeakerMemoryNotice.recognised, systemImage: "person.wave.2")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button(SpeakerMemoryNotice.notButton(name)) {
+                    speaker.wrappedValue.displayName = voiceCards.decline(speakerId)
+                }
+                .font(.caption)
+                .controlSize(.small)
+            }
+        case .declined(let name):
+            Text(SpeakerMemoryNotice.heldNote(name))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .suggestions(let names):
+            HStack(spacing: 6) {
+                Text(SpeakerMemoryNotice.soundsLike)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(names, id: \.self) { name in
+                    Button(name) {
+                        speaker.wrappedValue.displayName = name
+                        voiceCards.edited(speakerId, field: name)
+                    }
+                    .font(.caption)
+                    .controlSize(.small)
+                    .help("Use this name")
+                }
+            }
+        case .echoNotRemembered, .none:
+            EmptyView()
+        }
+    }
+
+    /// The line under the title: the check running, or why it did not run. Off: none.
+    private var voicesLine: String? {
+        guard rememberVoices else { return nil }
+        if checkingVoices { return SpeakerMemoryNotice.checking }
+        switch voiceCards.check?.status {
+        case .tookTooLong?: return SpeakerMemoryNotice.tookTooLong
+        case .unreadable?: return SpeakerMemoryNotice.couldNotOpen
+        default: break
+        }
+        // Nothing to check from the store, and nothing a Save could read from the archive either.
+        if audio.notice != nil, (voiceCards.check?.prints ?? [:]).isEmpty { return SpeakerMemoryNotice.audioGone }
+        return nil
+    }
+
+    private func memoryRow(_ speaker: SpeakerEntry) -> SpeakerRecognizer.Row? {
+        channel(of: speaker).map { SpeakerRecognizer.Row(id: speaker.id, track: $0) }
+    }
+
+    private var memoryRows: [SpeakerRecognizer.Row] { speakers.compactMap(memoryRow) }
+
+    private var fieldsByRow: [String: String] {
+        Dictionary(speakers.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The check, when the dialog opens: detached (the store is an actor over a sealed file and the Keychain), bounded
+    /// in Core. Its fills land only in fields still holding a label that nobody typed in.
+    private func checkVoices() async {
+        guard rememberVoices else { return }
+        voiceGeneration += 1
+        let generation = voiceGeneration
+        checkingVoices = true
+        let (recording, rows) = (memory, memoryRows)
+        let config = ConfigManager.shared.config
+        let check = await Task.detached(priority: .userInitiated) {
+            await SpeakerRecognizer.check(recording: recording, rows: rows, mode: config.speakerMemory,
+                                          store: VoiceprintStore.atDefaultLocation(for: config),
+                                          policy: SpeakerMemoryPolicy.resolve(config))
+        }.value
+        guard generation == voiceGeneration else { return }
+        checkingVoices = false
+        fill(voiceCards.apply(check, rows: memoryRows, fields: fieldsByRow))
+    }
+
+    /// After a re-detect of `channel`: its rows are checked again (the re-detect filed their fresh prints); the other
+    /// channel keeps what it had.
+    private func recheckVoices(after channel: String) {
+        guard rememberVoices else { return }
+        let path = jsonPath
+        voiceGeneration += 1
+        let generation = voiceGeneration
+        recheckingTrack = channel
+        checkingVoices = true
+        Task {
+            let config = ConfigManager.shared.config
+            let recording = await Task.detached(priority: .userInitiated) { RenameWindowController.readMemoryRecording(path) }.value
+            guard generation == voiceGeneration else { return }
+            memory = recording
+            let rows = memoryRows
+            let check = await Task.detached(priority: .userInitiated) {
+                await SpeakerRecognizer.check(recording: recording, rows: rows, mode: config.speakerMemory,
+                                              store: VoiceprintStore.atDefaultLocation(for: config),
+                                              policy: SpeakerMemoryPolicy.resolve(config))
+            }.value
+            // A newer re-detect began meanwhile: its own check answers for the rows on screen.
+            guard generation == voiceGeneration else { return }
+            checkingVoices = false
+            recheckingTrack = nil
+            fill(voiceCards.applyRedetect(check, track: channel, rows: memoryRows, fields: fieldsByRow))
+        }
+    }
+
+    private func fill(_ fills: [String: String]) {
+        guard !fills.isEmpty else { return }
+        speakers = speakers.map { row in
+            guard let name = fills[row.id] else { return row }
+            var row = row
+            row.displayName = name
+            return row
+        }
     }
 
     @State private var stopTimer: Timer?

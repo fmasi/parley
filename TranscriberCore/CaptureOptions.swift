@@ -20,26 +20,32 @@ public struct CaptureOptions: Codable, Equatable, Sendable {
     /// rather than on the built-in mic, which delivers silence then (#315). Optional on the wire: a payload
     /// without it is still understood, with no choices.
     public var userMicrophoneChoices: [String]
+    /// Which streams this start opens (no surprise prompts): a stream whose permission is not granted is left out,
+    /// so macOS cannot prompt, and raises its alarm (`CaptureStreamPlan`). Required on the wire: a payload without
+    /// it is not understood (`decodeStrict`), never read as "open both".
+    public var streams: CaptureStreamPlan
 
     public init(tapAutoStart: Bool = true, remoteExactZeroSoftAlarmSeconds: Int? = nil, debugDropTapFrames: Bool = false,
-                debugSkipWavSync: Bool = false, userMicrophoneChoices: [String] = []) {
+                debugSkipWavSync: Bool = false, userMicrophoneChoices: [String] = [], streams: CaptureStreamPlan = .openAll) {
         self.tapAutoStart = tapAutoStart
         self.remoteExactZeroSoftAlarmSeconds = remoteExactZeroSoftAlarmSeconds
         self.debugDropTapFrames = debugDropTapFrames
         self.debugSkipWavSync = debugSkipWavSync
         self.userMicrophoneChoices = userMicrophoneChoices
+        self.streams = streams
     }
 
-    public init(config: Config) {
+    public init(config: Config, streams: CaptureStreamPlan = .openAll) {
         self.init(tapAutoStart: config.tapAutoStart ?? true,
                   remoteExactZeroSoftAlarmSeconds: config.remoteExactZeroSoftAlarmSeconds,
                   debugDropTapFrames: config.debugDropTapFrames ?? false,
                   debugSkipWavSync: config.debugSkipWavSync ?? false,
-                  userMicrophoneChoices: config.recentMicrophoneDeviceIds ?? [])
+                  userMicrophoneChoices: config.recentMicrophoneDeviceIds ?? [],
+                  streams: streams)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case tapAutoStart, remoteExactZeroSoftAlarmSeconds, debugDropTapFrames, debugSkipWavSync, userMicrophoneChoices
+        case tapAutoStart, remoteExactZeroSoftAlarmSeconds, debugDropTapFrames, debugSkipWavSync, userMicrophoneChoices, streams
     }
 
     public init(from decoder: Decoder) throws {
@@ -49,6 +55,7 @@ public struct CaptureOptions: Codable, Equatable, Sendable {
         debugDropTapFrames = try c.decode(Bool.self, forKey: .debugDropTapFrames)
         debugSkipWavSync = try c.decode(Bool.self, forKey: .debugSkipWavSync)
         userMicrophoneChoices = try c.decodeIfPresent([String].self, forKey: .userMicrophoneChoices) ?? []
+        streams = try c.decode(CaptureStreamPlan.self, forKey: .streams)
     }
 
     public func encoded() -> Data { (try? JSONEncoder().encode(self)) ?? Data() }

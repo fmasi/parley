@@ -101,12 +101,9 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
         )
         await permissionManager.refresh(CaptureReadiness.required(for: source))
 
-        // The one gap a system prompt fixes by itself: a System Audio Recording permission that was
-        // never asked for. Raise the real prompt first, but never let an unanswered prompt keep the
-        // window away.
-        if source == .coreAudioTap, permissionManager.systemAudioRecording == .notDetermined {
-            await Self.withDeadline(seconds: 10) { await permissionManager.requestSystemAudioRecording() }
-        }
+        // No prompt is raised from here (no surprise prompts): this runs at launch, at a recording's start and on a
+        // helper's report, any of which can be mid-call. A permission never asked for is listed like the others and
+        // its Grant button raises the prompt, on a click (`PermissionPromptPolicy`, origin `.automatic` is never).
 
         let missing = CaptureReadiness.missing(for: source) { permissionManager.status(of: $0) }
         Logger.permissions.info("Permission check (\(trigger.rawValue, privacy: .public)): missing \(missing.map(\.rawValue), privacy: .public)")
@@ -148,6 +145,8 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
             appState: appState,
             permissions: merged,
             assumeRecording: trigger == .recordStart || trigger == .captureEvidence,
+            // The sides this recording's start left out (no surprise prompts): a Grant now is for the next recording.
+            leftOutThisRecording: { Set((TranscriberApp.busyCoordinator?.recordingStreamPlan?.withheld ?? []).compactMap(\.capturePermission)) },
             onResolved: { [weak self] in
                 guard let self else { return }
                 self.closePanel()
@@ -229,22 +228,6 @@ final class PermissionRepairWindowController: NSObject, NSWindowDelegate {
         Task {
             do { try await UNUserNotificationCenter.current().add(request) }
             catch { Logger.permissions.warning("Permission repair notification not delivered: \(error, privacy: .private)") }
-        }
-    }
-
-    /// Run `work`, but stop waiting after `seconds` (the work itself keeps running).
-    private static func withDeadline(seconds: Double, _ work: @escaping @MainActor () async -> Void) async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let once = ResumeOnce(cont)
-            let deadline = Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                once.resume(())
-            }
-            Task { @MainActor in
-                await work()
-                deadline.cancel()
-                once.resume(())
-            }
         }
     }
 }

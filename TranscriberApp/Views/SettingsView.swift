@@ -22,6 +22,8 @@ struct SettingsView: View {
     /// transcription.
     let appState: AppState
     @State private var config: Config
+    /// The config `config` was last brought up to date with: what tells the user's edits from a stale copy (`SettingsDraft`).
+    @State private var openedConfig: Config
     /// What `RecordingsFolderSync` found for the folder as chosen now (saved or not): nil when not synced.
     @State private var syncFinding: RecordingsFolderSync.Finding?
     @State private var saveStatus: String?
@@ -41,6 +43,8 @@ struct SettingsView: View {
     @State private var summaryEnabled: Bool = false
     @State private var summaryProvider: SummaryProviderType = .openai
     @State private var summaryEndpoint: String = ""
+    /// A Save while busy left the Local Network check for the next launch (`LocalNetworkProbe`).
+    @State private var localNetworkProbeDeferred = false
     @State private var summaryApiKey: String = ""
     // #48: true once the async Keychain load in the body-level `.task` has actually returned.
     // `summaryApiKey` starts `""` and is only meaningfully "empty" once this is true — before
@@ -71,6 +75,7 @@ struct SettingsView: View {
         self.permissionManager = permissionManager
         self.appState = appState
         self._config = State(initialValue: configManager.config)
+        self._openedConfig = State(initialValue: configManager.config)
         let s = configManager.config.summary
         self._summaryEnabled = State(initialValue: s?.enabled ?? false)
         self._summaryProvider = State(initialValue: s?.provider ?? .openai)
@@ -112,12 +117,16 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             tabPage(height: 560) { audioSections }
                 .tabItem { Label("Audio", systemImage: "waveform") }
-            tabPage(height: 440) { transcriptionSections }
+            // 440 before Voices (#68): its toggle, two captions, a few people and the back-fill need roughly 280pt more.
+            // ESTIMATED by counting rows, not measured on screen; the form scrolls past it.
+            tabPage(height: 720) { transcriptionSections }
                 .tabItem { Label("Transcription", systemImage: "text.quote") }
             tabPage(height: summaryTabHeight) { summarySections }
                 .tabItem { Label("Summary", systemImage: "doc.text") }
             tabPage(height: 400) { permissionsSections }
                 .tabItem { Label("Permissions", systemImage: "lock.shield") }
+            tabPage(height: 560) { screenshotSections }
+                .tabItem { Label(ScreenshotSettingsText.tabTitle, systemImage: "camera.viewfinder") }
             tabPage(height: config.agentAccess == .read ? 680 : 380) { agentsSections }
                 .tabItem { Label("Agents", systemImage: "sparkles") }
                 .alert(AgentAccessSetup.confirmTitle, isPresented: $confirmingAgentAccess) {
@@ -135,7 +144,12 @@ struct SettingsView: View {
         // under a TabView those only fire on first visit, so the archive
         // figure would read a false "0 MiB" and the mic list would be empty
         // until the user happened onto the Audio tab.
-        .onAppear { AudioDeviceCatalog.shared.refresh() }   // background scan, never on main (#192)
+        .onAppear {
+            AudioDeviceCatalog.shared.refresh()   // background scan, never on main (#192)
+            rebaseDraft()   // the scene's @State survives a close: this copy may be days old
+        }
+        // Changed outside the form while Settings is open, whichever tab shows: the form follows.
+        .onChange(of: configManager.config) { _, _ in rebaseDraft() }
         .task {
             // #48: load the summary API key here, not in `init`, so a slow Keychain read never
             // blocks view construction. `.task` alone isn't enough on its own — it inherits this
@@ -466,6 +480,9 @@ struct SettingsView: View {
                 redownloadRow
             }
         }
+
+        // Speaker memory (#68): off by default; the toggle is applied by Save, Forget acts at once.
+        VoicesSettingsSection(mode: $config.speakerMemory, configManager: configManager, appState: appState)
     }
 
     @ViewBuilder
@@ -517,6 +534,16 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
+                if localNetworkProbeDeferred {
+                    Text("Parley is recording or transcribing, so it did not reach this address now: it does at its next launch (macOS may ask then to let Parley use your local network), or Save again once it is idle.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if LocalNetworkEndpoint.needsPermission(trimmedSummaryEndpoint) {
+                    // macOS 15+ asks before an app reaches the local network: asked on Save, not after a meeting.
+                    Text("This address is on your local network. On Save, macOS asks once to let Parley reach it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 SecureField("API Key", text: $summaryApiKey)
                 Text("Leave the key empty for local providers.")
                     .font(.caption)
@@ -539,6 +566,15 @@ struct SettingsView: View {
 
     // MARK: - Permissions
 
+    /// What Parley is doing, for the Grant buttons: a start in flight counts as busy (`PermissionPromptPolicy`).
+    private var permissionActivity: PermissionActivity {
+        PermissionActivity.of(isIdle: appState.isIdle, startInFlight: TranscriberApp.busyCoordinator?.isStartInFlight ?? false)
+    }
+
+    private func grantAllowed(_ kind: PermissionKind) -> Bool {
+        permissionManager.mayRequest(kind, origin: .settings, activity: permissionActivity)
+    }
+
     @ViewBuilder
     private var permissionsSections: some View {
         Section("Required to Record") {
@@ -547,7 +583,8 @@ struct SettingsView: View {
                 detail: "Record your voice during meetings",
                 status: permissionManager.microphone,
                 pane: .microphone,
-                onGrant: { Task { await permissionManager.requestMicrophone() } }
+                grantEnabled: grantAllowed(.microphone),
+                onGrant: { Task { await grantPermission(PermissionKind.microphone, using: permissionManager, origin: .settings) } }
             )
             // The system-audio permission that matters depends on the capture method (#220).
             let systemAudio: CapturePermission = permissionManager.systemAudioSource == .coreAudioTap
@@ -557,7 +594,8 @@ struct SettingsView: View {
                 detail: systemAudio.detail,
                 status: permissionManager.status(of: systemAudio),
                 pane: systemAudio.pane,
-                onGrant: { Task { await grantPermission(systemAudio, using: permissionManager) } }
+                grantEnabled: grantAllowed(systemAudio.kind),
+                onGrant: { Task { await grantPermission(systemAudio, using: permissionManager, origin: .settings) } }
             )
         }
         Section("Optional") {
@@ -566,15 +604,23 @@ struct SettingsView: View {
                 detail: "Suggest recording name from current meeting",
                 status: permissionManager.calendar,
                 pane: .calendar,
-                onGrant: { Task { await permissionManager.requestCalendar() } }
+                grantEnabled: grantAllowed(.calendar),
+                onGrant: { Task { await grantPermission(PermissionKind.calendar, using: permissionManager, origin: .settings) } }
             )
             PermissionSettingsRow(
                 name: "Notifications",
                 detail: "Alert you when transcription finishes",
                 status: permissionManager.notifications,
                 pane: .notifications,
-                onGrant: { Task { await permissionManager.requestNotifications() } }
+                grantEnabled: grantAllowed(.notifications),
+                onGrant: { Task { await grantPermission(PermissionKind.notifications, using: permissionManager, origin: .settings) } }
             )
+            if permissionActivity != .idle {
+                // No surprise prompts: a system prompt can sit over a shared screen mid-call.
+                Text("Grant is available when Parley isn't recording or transcribing.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if permissionManager.notificationWarning.shouldWarn {
                 // #150: notifications off means every "Recording Failed" / "Summary
                 // Failed" alert silently vanishes — say so where the row lives.
@@ -596,6 +642,53 @@ struct SettingsView: View {
     /// sees it on its next request.
     @ViewBuilder
     private var agentsSections: some View {
+        agentsSectionsBody
+    }
+
+    /// Settings → Screenshots (#209): the toggle, the shortcut, the permission (Grant… only while idle), the mouse steps.
+    @ViewBuilder
+    private var screenshotSections: some View {
+        Section(ScreenshotSettingsText.tabTitle) {
+            Toggle(ScreenshotSettingsText.toggle, isOn: Binding(
+                get: { config.screenshots == .on },
+                set: { config.screenshots = $0 ? .on : .off }))
+            Text(ScreenshotSettingsText.privacy).font(.caption).foregroundStyle(.secondary)
+            Text(ScreenshotSettingsText.stays).font(.caption).foregroundStyle(.secondary)
+        }
+        Section(ScreenshotSettingsText.shortcutLabel) {
+            TextField(ScreenshotSettingsText.shortcutLabel, text: $config.screenshotShortcut)
+            if let problem = ScreenshotSettingsText.problem(config.screenshotShortcut) {
+                Text(problem).font(.caption).foregroundStyle(.orange)
+            } else {
+                Text("\(config.resolvedScreenshotShortcut.displayString) · \(ScreenshotSettingsText.shortcutCaption)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if ScreenshotController.shared?.shortcutUnavailable == true {
+                Text(ScreenshotSettingsText.shortcutTaken).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        Section("Screen Recording") {
+            if permissionManager.screenRecordingForScreenshots.isGranted {
+                Text(ScreenshotSettingsText.granted).font(.caption)
+            } else {
+                Text(ScreenshotSettingsText.notGranted).font(.caption)
+                if ScreenshotController.shared?.mayRequestGrant == true {
+                    Button(ScreenshotSettingsText.grantButton) { ScreenshotController.shared?.requestGrant() }
+                } else {
+                    Text(ScreenshotSettingsText.grantOnlyWhenIdle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        Section(ScreenshotSettingsText.mouseTitle) {
+            ForEach(Array(ScreenshotSettingsText.mouseSteps(shortcut: config.resolvedScreenshotShortcut.displayString)
+                .enumerated()), id: \.offset) { step in
+                Text("\(step.offset + 1). \(step.element)").font(.caption)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var agentsSectionsBody: some View {
         Section("AI Agents") {
             Toggle(AgentAccessSetup.toggleTitle, isOn: Binding(
                 // A switch, not `== .read`: a third mode added later must fail to compile here.
@@ -799,6 +892,13 @@ struct SettingsView: View {
         }
     }
 
+    /// Brings the form's copy up to date with the live config, keeping the user's edits.
+    private func rebaseDraft() {
+        let live = configManager.config
+        config = SettingsDraft.rebased(config, opened: openedConfig, live: live)
+        openedConfig = live
+    }
+
     /// The remainder of Save once the chosen engine has been preflighted successfully: persists
     /// the Keychain-only API key (review fix 1, item 2 — the last persistent side effect that used
     /// to run before the preflight gate), commits `config` to disk, and everything that follows.
@@ -807,13 +907,22 @@ struct SettingsView: View {
             // #48: the key never goes into `config`/config.json — Keychain only.
             SummaryAPIKeyStore.save(apiKeyToPersist)
         }
+        // No surprise prompts: an endpoint on the local network raises macOS's Local Network prompt at the first
+        // connection. Reach it now, from the Save the user just clicked, so it is not asked after a meeting.
+        // Every endpoint but loopback: whether a NAME is on the local network is known only once it resolves.
+        let savedEndpoint = config.summary?.enabled == true ? config.summary?.endpoint : nil
+        let endpointChanged = savedEndpoint != configManager.config.summary?.endpoint || configManager.config.summary?.enabled != true
+        localNetworkProbeDeferred = LocalNetworkProbe.afterSave(
+            endpoint: savedEndpoint, changed: endpointChanged,
+            activity: PermissionActivity.of(isIdle: appState.isIdle,
+                                            startInFlight: TranscriberApp.busyCoordinator?.isStartInFlight ?? false))
         config.lastMicrophoneDeviceId = settingsMicId
-        // Remembered by recordings since Settings opened (#315): never rolled back by this older copy.
-        config.recentMicrophoneDeviceIds = configManager.config.recentMicrophoneDeviceIds
-        // Changed outside the form (the island's "Never ask for…", Settings' own Remove): never rolled back by this copy.
-        config.meetingSensingIgnoredApps = configManager.config.meetingSensingIgnoredApps
+        // Changed outside the form since this copy was made: never rolled back by it.
+        rebaseDraft()
         let sourceChanged = configManager.config.systemAudioSource != config.systemAudioSource
         configManager.update { $0 = config }
+        openedConfig = config
+        ScreenshotController.shared?.settingsChanged()
         Task { await RecordingsFolderSyncCheck.refresh(appState: appState, configManager: configManager) }
         permissionManager.systemAudioSource = config.systemAudioSource
         if sourceChanged {
@@ -972,6 +1081,8 @@ private struct PermissionSettingsRow: View {
     let detail: String
     let status: PermissionStatus
     let pane: PrivacyPane
+    /// False while Parley records or transcribes: no prompt is raised then (`PermissionPromptPolicy`).
+    var grantEnabled = true
     let onGrant: () -> Void
 
     var body: some View {
@@ -996,6 +1107,7 @@ private struct PermissionSettingsRow: View {
         case .notDetermined:
             Button("Grant") { onGrant() }
                 .controlSize(.small)
+                .disabled(!grantEnabled)
         case .denied:
             // A fresh request can't re-prompt once denied — send the user to
             // the only place it can actually be changed.

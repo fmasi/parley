@@ -33,12 +33,12 @@ import Testing
         #expect(CaptureOptions(config: c) == CaptureOptions(debugSkipWavSync: true), "and it changes nothing else")
     }
     @Test func skipWavSyncDecodesWhenPresent() throws {
-        let on = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":true}"#.utf8)
+        let on = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":true,"streams":{"openMicrophone":true,"openSystemAudio":true,"withheld":[]}}"#.utf8)
         #expect(try #require(CaptureOptions.decodeStrict(on)).debugSkipWavSync == true)
         #expect(CaptureOptions.decode(on) == CaptureOptions(debugSkipWavSync: true))
     }
     @Test func skipWavSyncDecodesFalse() throws {
-        let off = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":false}"#.utf8)
+        let off = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":false,"streams":{"openMicrophone":true,"openSystemAudio":true,"withheld":[]}}"#.utf8)
         #expect(try #require(CaptureOptions.decodeStrict(off)).debugSkipWavSync == false)
         #expect(CaptureOptions.decode(off) == CaptureOptions())
     }
@@ -46,7 +46,7 @@ import Testing
     /// option it is "not understood" (the helper says so and keeps its defaults): the fsync is never
     /// skipped by a payload that did not ask for it.
     @Test func skipWavSyncAbsentIsNotUnderstoodAndNeverSkips() {
-        let absent = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false}"#.utf8)
+        let absent = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"streams":{"openMicrophone":true,"openSystemAudio":true,"withheld":[]}}"#.utf8)
         #expect(CaptureOptions.decodeStrict(absent) == nil)
         #expect(CaptureOptions.decode(absent).debugSkipWavSync == false)
         #expect(CaptureOptions.decode(nil).debugSkipWavSync == false)
@@ -67,7 +67,7 @@ import Testing
     @Test func userMicrophoneChoicesRoundTripAndAreOptionalOnTheWire() throws {
         let o = CaptureOptions(userMicrophoneChoices: ["usb-cam"])
         #expect(CaptureOptions.decodeStrict(o.encoded()) == o)
-        let without = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":false}"#.utf8)
+        let without = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":false,"streams":{"openMicrophone":true,"openSystemAudio":true,"withheld":[]}}"#.utf8)
         #expect(try #require(CaptureOptions.decodeStrict(without)).userMicrophoneChoices == [])
     }
     @Test func roundTripsAndFailsSoft() {
@@ -84,5 +84,20 @@ import Testing
         #expect(CaptureOptions.decodeStrict(Data("nope".utf8)) == nil)
         #expect(CaptureOptions.decodeStrict(Data()) == nil)
         #expect(CaptureOptions.decodeStrict(Data(#"{"tapAutoStart":false}"#.utf8)) == nil, "a partial payload is not understood either")
+    }
+
+    /// No surprise prompts: which streams the start opens goes with the start. It is required on the wire: a payload
+    /// without it is not understood, never read as "open both" (which is what would prompt).
+    @Test func theStreamPlanRoundTripsAndIsRequired() throws {
+        let plan = CaptureStreamPlan.decide(source: .coreAudioTap) { $0 == .microphone ? .authorized : .notDetermined }
+        let o = CaptureOptions(streams: plan)
+        let decoded = try #require(CaptureOptions.decodeStrict(o.encoded()))
+        #expect(decoded.streams == plan)
+        #expect(decoded.streams.openSystemAudio == false)
+        let without = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":false}"#.utf8)
+        #expect(CaptureOptions.decodeStrict(without) == nil)
+        let halfPlan = Data(#"{"tapAutoStart":true,"debugDropTapFrames":false,"debugSkipWavSync":false,"streams":{"openMicrophone":false}}"#.utf8)
+        #expect(CaptureOptions.decodeStrict(halfPlan) == nil, "a half-read plan is not understood either")
+        #expect(CaptureOptions(config: .default, streams: plan).streams == plan)
     }
 }

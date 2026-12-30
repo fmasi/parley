@@ -108,7 +108,10 @@ a release (see `docs/release-checklist.md`).
   stdio only (`Parley mcp`), read-only: no network listener, no write tools, and no audio. Every
   read is logged before anything is returned (if the log line cannot be written, nothing is
   returned) and the app stamps it into the transcript's `metadata.disclosure`. Parley cannot see
-  where the client sends what it reads, so a content read counts as transmitted. Not a third path:
+  where the client sends what it reads, so a content read counts as transmitted. Screenshots leave
+  only through that logged read (`get_screenshots`), re-encoded as JPEG, never with a window title,
+  a file path or image metadata. Parley's Apple Events (scripting) carry commands and their status
+  only, never meeting content. Not a third path:
   the user moving their own meeting to another app on this Mac by an explicit click (Copy, Send to
   Notes/Obsidian/Bear, Reveal in Finder), never automatic and never in the background; the UI says
   that app may sync it. Nothing else may carry meeting content out. No telemetry, analytics or crash reporting.
@@ -127,9 +130,8 @@ a release (see `docs/release-checklist.md`).
   default). The speaker-memory files are
   `SpeakerMemoryTypes.swift`, `SpeakerMemoryPolicy.swift`, `SpeakerMatcher.swift`,
   `VoiceprintStore.swift`, `SpeakerPrintExtractor.swift`, `SpeakerChunkPrints.swift`,
-  `SpeakerMemoryBackfill.swift` and, when they land,
-  `SpeakerRecognizer.swift`, `SpeakerEnrolment.swift` and `SpeakerMemoryNotice.swift`; none of them
-  has network code. Their logs follow the rule above: names `.private`, only counts and status
+  `SpeakerMemoryBackfill.swift`, `SpeakerRecognizer.swift`, `SpeakerEnrolment.swift`,
+  `SpeakerMemoryNotice.swift` and `VoicesSettings.swift`; none of them has network code. Their logs follow the rule above: names `.private`, only counts and status
   (a tier is a status) `.public`, with one addition: a score may be `.public` only with no name and
   no person id beside it. With `speaker_memory` off nothing is recognised or learned; the store is
   opened only by Settings → Voices and by the launch sweep that deletes unnamed prints past their

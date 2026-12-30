@@ -21,6 +21,8 @@ final class FakeMeetingLibrary: AgentLibraryReading, @unchecked Sendable {
     var failureList: [LibraryFailure] = []
     var skippedList: [LibrarySkippedFile] = []
     var coverageError: Error?
+    /// The recordings folder `get_screenshots` builds image paths from (#209).
+    var root: URL?
 
     private var _calls: [String] = []
     private var _lastList: MeetingListRequest?
@@ -68,8 +70,11 @@ final class FakeMeetingLibrary: AgentLibraryReading, @unchecked Sendable {
             }
             let page = Array(wanted.prefix(request.maxLines))
             let next = wanted.count > page.count ? wanted[page.count].ordinal : nil
-            return MeetingLinesPage(key: key, totalLines: all.count, lines: page, nextFromLine: next,
-                                    hiddenLines: details[key]!.hiddenLines, source: details[key]!.source)
+            var result = MeetingLinesPage(key: key, totalLines: all.count, lines: page, nextFromLine: next,
+                                          hiddenLines: details[key]!.hiddenLines, source: details[key]!.source)
+            result.screenshots = details[key]!.screenshots
+            result.marks = details[key]!.marks
+            return result
         }
     }
 
@@ -86,6 +91,8 @@ final class FakeMeetingLibrary: AgentLibraryReading, @unchecked Sendable {
     func people(limit: Int) async throws -> [PersonListing] { note("people"); return Array(peopleList.prefix(limit)) }
 
     func failures() async throws -> [LibraryFailure] { note("failures"); return failureList }
+
+    func libraryRoot() async throws -> URL? { note("root"); return root }
 
     /// One snapshot: the status, and what it counts as unread by cause.
     func coverage() async throws -> LibraryCoverage {
@@ -110,11 +117,14 @@ final class MemoryAccessLog: AgentAccessLogging, @unchecked Sendable {
     private let lock = NSLock()
     private var _entries: [AgentAccessEntry] = []
     var fails = false
+    /// Called at every append, before it lands (a test's ordering probe).
+    var onAppend: (() -> Void)?
     var entries: [AgentAccessEntry] { lock.withLock { _entries } }
 
     struct WriteFailed: Error {}
 
     func append(_ entry: AgentAccessEntry) throws {
+        onAppend?()
         if fails { throw WriteFailed() }
         lock.withLock { _entries.append(entry) }
     }
@@ -185,13 +195,14 @@ struct MCPHarness {
     }
 
     init(library: FakeMeetingLibrary = MCPFixtures.library(), access: AgentAccessMode = .read,
-         openError: (any Error & Sendable)? = nil, recordingSince: Date? = nil, fenceID: String = "f00d") {
+         openError: (any Error & Sendable)? = nil, recordingSince: Date? = nil, fenceID: String = "f00d",
+         screenshotFiles: MCPScreenshotReads.Files = .init { MCPScreenshotReads.readNoFollow($0) }) {
         self.library = library
         gate = FixedGate(access)
         log = MemoryAccessLog()
         let opens = Counter()
         self.opens = opens
-        server = MCPServer(MCPServer.Environment(
+        var environment = MCPServer.Environment(
             library: {
                 opens.increment()
                 if let openError { throw openError }
@@ -202,7 +213,9 @@ struct MCPHarness {
             recordingInProgressSince: { recordingSince },
             fenceID: { fenceID },
             serverVersion: "9.9.9",
-            calendar: MCPFixtures.utc))
+            calendar: MCPFixtures.utc)
+        environment.screenshotFiles = screenshotFiles
+        server = MCPServer(environment)
     }
 
     /// Sends one line and parses the reply; nil when the server answered nothing.

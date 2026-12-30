@@ -38,7 +38,7 @@ final class RecordingLauncher {
     ///
     /// `suggestedName` is a title the caller already holds — meeting sensing warms the lookup when the
     /// offer appears, so "Name it first…" reuses that answer instead of querying EventKit again.
-    func promptAndStart(suggestedName: String? = nil) async {
+    func promptAndStart(suggestedName: String? = nil, trigger: RecordingStartTrigger = .menu) async {
         let lookaheadMinutes = configManager.config.calendarLookaheadMinutes
         let calendarService = calendarService
         SessionNameWindowController.shared.show(
@@ -55,8 +55,10 @@ final class RecordingLauncher {
             // In flight from THIS turn, before the Task: a crash-protection hand-over must never see the
             // gap between the dialog closing and the start (L round 7). `startRecording` takes it over.
             coordinator.announceStart()
+            coordinator.pendingStartTrigger = trigger   // how it began, for the record (#209)
             Task {
-                await coordinator.startRecording(sessionName: sessionName, microphoneDeviceId: micDeviceId)
+                let started = await coordinator.startRecording(sessionName: sessionName, microphoneDeviceId: micDeviceId)
+                if !started { coordinator.pendingStartTrigger = nil }
                 // After the recording is up (never gating it): a missing permission is fixed at the start
                 // of the meeting, not after it (#220).
                 await PermissionRepairWindowController.shared.verify(trigger: .recordStart)
@@ -68,13 +70,15 @@ final class RecordingLauncher {
     /// presenter already found one, else "<App> call" — shown on the island and in the menu, and editable while it
     /// records (#358); mic = last used (the helper falls back to the
     /// default device if it is gone — `MicCaptureSession.buildAndStart`). Returns whether the coordinator started (false = not idle / start in flight).
-    func quickStart(app: MeetingApp, calendarTitle: String?) async -> Bool {
+    func quickStart(app: MeetingApp, calendarTitle: String?, trigger: RecordingStartTrigger = .island) async -> Bool {
         let name = calendarTitle ?? "\(app.displayName) call"
+        coordinator.pendingStartTrigger = trigger
         // Logged after the outcome so a refusal can never leave a "Quick start" line with no counter-entry.
         // The app name is `.private`, like every other bundle ID this feature logs: "which meeting app
         // this user is on" is exactly what an airgapped product must not write into the unified log in
         // the clear (gotcha #56). `started` stays public — it is what triage needs.
         let started = await coordinator.startRecording(sessionName: name, microphoneDeviceId: selectedMicId)
+        if !started { coordinator.pendingStartTrigger = nil }
         // After the recording is up (never gating it), as on the naming-panel path: a missing permission is
         // fixed at the start of the meeting, not after it (#220). Matters most here — sensing is active
         // even while a permission is still missing.
@@ -83,6 +87,19 @@ final class RecordingLauncher {
             Quick start from meeting sensing — \(app.displayName, privacy: .private), \
             started: \(started, privacy: .public)
             """)
+        return started
+    }
+
+    /// `start recording` (Apple Event, #209 §3.7) with `naming: quick`: the one-click start without an offer — the name
+    /// from the calendar, else "<App> call" for a meeting app sensing saw, else "Recording". Renamable while it records.
+    func quickStartFromScript(detected: MeetingApp?) async -> Bool {
+        let title = await calendarService.currentEventTitle(lookaheadMinutes: configManager.config.calendarLookaheadMinutes,
+                                                             purpose: .afterQuickStart)
+        if let detected { return await quickStart(app: detected, calendarTitle: title, trigger: .appleEvent) }
+        coordinator.pendingStartTrigger = .appleEvent
+        let started = await coordinator.startRecording(sessionName: title ?? "Recording", microphoneDeviceId: selectedMicId)
+        if !started { coordinator.pendingStartTrigger = nil }
+        if started { await PermissionRepairWindowController.shared.verify(trigger: .recordStart) }
         return started
     }
 }

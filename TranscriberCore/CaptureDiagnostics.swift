@@ -156,6 +156,10 @@ public enum CaptureEventKind: String, Codable, Sendable {
     /// The permission was granted mid-recording and the tap was rebuilt, so remote audio is being
     /// captured again (#220). The stretch before it stays lost. Severity `.info`.
     case systemAudioPermissionRestored
+    /// No surprise prompts: a stream was NOT opened at the start because its permission was not granted (never
+    /// asked, or denied), since opening it is what makes macOS prompt (`CaptureStreamPlan`). Detail `track`,
+    /// `permission`, `status`. That side records nothing for this helper session. Severity `.anomaly`.
+    case streamNotOpened
 
     /// One capture callback took more than `IOCycleStats.overrunThresholdNanos` (11.35 ms) from the start
     /// of its IO cycle to its end (#247). For the tap that includes the wait for the helper's shared
@@ -167,6 +171,19 @@ public enum CaptureEventKind: String, Codable, Sendable {
     /// `qualityCompromising` or `contentCompromising`: it measures the callback, not the recording.
     /// Frames a late callback costs show up as padding, which `excessivePadding` judges.
     case ioOverrun
+
+    /// The tap's aggregate device was refused, or changed under the capture, because its input could not be shown
+    /// to be the tap's alone (`TapInputLayout`): detail `reason` (`anchor_has_inputs`, `anchor_inputs_unreadable`,
+    /// `extra_input_streams`, `buffer_count`), `anchor_inputs`, `aggregate_inputs` / `buffers`. Nothing is recorded
+    /// as the other side while it holds, so the remote track is lost for as long: an anomaly, never a guess.
+    case tapStreamLayout
+
+    /// The tap's IO stopped for a second or more that the watchdog's idle readings and no sleep explain
+    /// (`TapIOPauses`): something was playing, and the other side was not captured for that long (a HAL stall,
+    /// gotcha 73). Detail: `seconds` (the pause), `idle_ticks`, `pauses` (the session's count so far). Shorter pauses,
+    /// and the explained ones, are counted in the coverage (`io_pause_count`, `io_pause_seconds`), not raised.
+    /// Severity `.anomaly`.
+    case tapIOPause
 }
 
 extension CaptureEventKind {
@@ -198,7 +215,15 @@ extension CaptureEventKind {
         .finalizeFrameCountMismatch,
         // A permission-denied tap records nothing but exact zeros for as long as the denial lasts.
         .systemAudioPermissionDenied,
+        // A side left out at the start for want of its permission records nothing at all.
+        .streamNotOpened,
         .neverDelivered, .tapRecoveryGivenUp, .recoveryStuck, .captureGap, .rotationFailed,
+        // The tap's aggregate was refused or changed under the capture: the other side was not recorded meanwhile.
+        // Not content-compromising: nothing that is not the tap's is ever written, so what is there is right.
+        .tapStreamLayout,
+        // The tap's IO stopped while something played: the other side was not captured for that long (padded with
+        // silence and counted). Not content-compromising: what was captured is right.
+        .tapIOPause,
     ]
 
     /// The kinds that mean a side's CONTENT is wrong (§7.1) — what turns a track's status into
@@ -206,6 +231,7 @@ extension CaptureEventKind {
     /// stay evidence: they are already counted in the coverage deficit if they cost audio.
     public static let contentCompromising: Set<CaptureEventKind> = [
         .rateDrift, .exactZeroMic, .systemAudioPermissionDenied, .converterFailure, .writeFailure, .sustainedFormatDrop,
+        .streamNotOpened,
     ]
 }
 
@@ -320,6 +346,9 @@ public struct CaptureProvenance: Codable, Equatable, Sendable {
     /// start is not among them. In the transcript of every recording, a clean one included (it keeps no
     /// `.diag.jsonl`). nil when no start in the record carried it.
     public let build: String?
+    /// The sides a start left out for want of their permission (`streamNotOpened`), one per track, with the
+    /// permission and its state: why that side was not captured. nil when every start opened both.
+    public let notOpened: [CaptureStreamPlan.Withheld]?
 
     static let reconstructedNote = "Capture facts come from the recovery run that rebuilt this transcript, not from the recording itself; they may be incomplete."
 
@@ -357,6 +386,7 @@ public struct CaptureProvenance: Codable, Equatable, Sendable {
         case firstFramesAfterStartSeconds = "first_frames_after_start_seconds"
         case reconstructed
         case build
+        case notOpened = "not_opened"
     }
 
     public init(
@@ -384,7 +414,8 @@ public struct CaptureProvenance: Codable, Equatable, Sendable {
         captureStarts: Int? = nil,
         helperSessions: Int? = nil,
         firstFramesAfterStartSeconds: Double? = nil,
-        build: String? = nil
+        build: String? = nil,
+        notOpened: [CaptureStreamPlan.Withheld]? = nil
     ) {
         self.engine = engine
         self.systemFormat = systemFormat
@@ -411,6 +442,7 @@ public struct CaptureProvenance: Codable, Equatable, Sendable {
         self.helperSessions = helperSessions
         self.firstFramesAfterStartSeconds = firstFramesAfterStartSeconds
         self.build = build
+        self.notOpened = notOpened
     }
 
     /// Decode tolerantly: fields added after a release must NOT make an older `session.json`
@@ -450,6 +482,7 @@ public struct CaptureProvenance: Codable, Equatable, Sendable {
         firstFramesAfterStartSeconds = try c.decodeIfPresent(Double.self, forKey: .firstFramesAfterStartSeconds)
         reconstructed = try c.decodeIfPresent(Bool.self, forKey: .reconstructed) ?? false
         build = try c.decodeIfPresent(String.self, forKey: .build)
+        notOpened = try? c.decodeIfPresent([CaptureStreamPlan.Withheld].self, forKey: .notOpened)
     }
 
     /// Build the snake_case dictionary embedded in transcript metadata under `capture_provenance`.
@@ -473,6 +506,9 @@ public struct CaptureProvenance: Codable, Equatable, Sendable {
         if let micFormat { d["mic_format"] = micFormat }
         if let micDevice { d["mic_device"] = micDevice }
         if let build { d["build"] = build }
+        if let notOpened, !notOpened.isEmpty {
+            d["not_opened"] = notOpened.map { ["track": $0.track.rawValue, "permission": $0.permission, "status": $0.status] }
+        }
         if let systemDeliveredSeconds { d["system_delivered_seconds"] = systemDeliveredSeconds }
         if let systemExactZeroSeconds { d["system_exact_zero_seconds"] = systemExactZeroSeconds }
         // Fail closed (fix round 1 item 3): a missing or unparseable status string must never read
@@ -609,6 +645,8 @@ public struct CaptureDiagnostics: Sendable {
     /// Every `captureStart`'s `build` (#295), out of ring like the tallies: an evicted start still says which build
     /// made the recording.
     private var builds: Set<String> = []
+    /// Every `streamNotOpened`, one per track (the first), out of ring like the tallies.
+    private var notOpenedStreams: [CaptureStreamPlan.Withheld] = []
 
     public mutating func record(_ event: CaptureEvent) {
         store(event)
@@ -659,6 +697,12 @@ public struct CaptureDiagnostics: Sendable {
             lastPermissionRestore = max(lastPermissionRestore ?? e.timestamp, e.timestamp)
         }
         if e.kind == .captureStart, let build = e.detail["build"] { builds.insert(build) }
+        if e.kind == .streamNotOpened, let track = e.detail["track"].flatMap(CaptureTrack.init(rawValue:)),
+           !notOpenedStreams.contains(where: { $0.track == track }) {
+            notOpenedStreams.append(CaptureStreamPlan.Withheld(
+                track: track, permission: e.detail["permission"] ?? "unknown", status: e.detail["status"] ?? "unknown"))
+            notOpenedStreams.sort { $0.track == .mic && $1.track != .mic }
+        }
         if e.kind == .captureStop {
             if let helper = e.detail["helper_session"] { stoppedHelperSessions.insert(helper) }
             // A stand-in is the helper's last status pull, which can trail what it captured: a lower bound (#295).
@@ -777,6 +821,7 @@ public struct CaptureDiagnostics: Sendable {
         coverageIsLowerBound = false
         stoppedHelperSessions.removeAll()
         builds.removeAll()
+        notOpenedStreams.removeAll()
         lastConfirmedDenial = nil
         lastPermissionRestore = nil
         qualityAnomalyTally = 0
@@ -925,8 +970,10 @@ public struct CaptureDiagnostics: Sendable {
         micFormat: String?,
         micDevice: String?
     ) -> CaptureProvenance {
-        let remote = coverage(prefix: "remote")
-        let local = coverage(prefix: "local")
+        // A side a start left out with no counters at all (no stop reached the record) is still not captured: an empty
+        // coverage stands for it, so its `never_delivered` is written, never left out.
+        let remote = coverage(prefix: "remote") ?? (notOpenedStreams.contains { $0.track == .system } ? TrackAccounting() : nil)
+        let local = coverage(prefix: "local") ?? (notOpenedStreams.contains { $0.track == .mic } ? TrackAccounting() : nil)
         let drifts = remoteRateDrift()
         return CaptureProvenance(
             engine: engine,
@@ -948,10 +995,14 @@ public struct CaptureDiagnostics: Sendable {
                 ?? tapTrackSeconds("system_exact_zero_seconds"),
             localCoverage: local,
             remoteCoverage: remote,
-            localStatus: local.map { $0.status(isTap: false, contentAnomalies: contentAnomalyCount(track: "mic")).rawValue },
+            localStatus: local.map {
+                notCaptured(.mic, $0) ? TrackAccounting.Status.neverDelivered.rawValue
+                    : $0.status(isTap: false, contentAnomalies: contentAnomalyCount(track: "mic")).rawValue
+            },
             remoteStatus: remote.map {
-                $0.status(isTap: true, contentAnomalies: contentAnomalyCount(track: "system"),
-                          healedDrifts: RateDriftWindow.healedWithinBound(drifts)).rawValue
+                notCaptured(.system, $0) ? TrackAccounting.Status.neverDelivered.rawValue
+                    : $0.status(isTap: true, contentAnomalies: contentAnomalyCount(track: "system"),
+                                healedDrifts: RateDriftWindow.healedWithinBound(drifts)).rawValue
             },
             eventsDropped: droppedCount,
             systemPermissionDeniedConfirmed: systemPermissionDeniedConfirmed,
@@ -961,8 +1012,16 @@ public struct CaptureDiagnostics: Sendable {
             captureStarts: captureStarts.count,
             helperSessions: coverageOrder.count,
             firstFramesAfterStartSeconds: firstFramesAfterStartSeconds,
-            build: builds.isEmpty ? nil : builds.sorted().joined(separator: ",")
+            build: builds.isEmpty ? nil : builds.sorted().joined(separator: ","),
+            notOpened: notOpenedStreams.isEmpty ? nil : notOpenedStreams
         )
+    }
+
+    /// A side a start left out that captured nothing in any helper session is not captured, whatever its counters
+    /// say (nothing was expected of a side never opened). One that a later start opened is judged as usual: its
+    /// `streamNotOpened` counts as a content anomaly, so it reads partly captured.
+    private func notCaptured(_ track: CaptureTrack, _ coverage: TrackAccounting) -> Bool {
+        notOpenedStreams.contains { $0.track == track } && coverage.deliveredSeconds < 1
     }
 
     /// Summed across every helper session's `captureStop` (a crash-recovered recording has several).

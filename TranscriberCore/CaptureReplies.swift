@@ -23,4 +23,7 @@ public enum CaptureReplies {
     /// rotation was abandoned — the current chunk keeps recording, nothing swaps late (round 5 item 1).
     /// Not a dead capture.
     public static let rotationTimedOut = "Rotation timed out"
+    /// `updateMicrophone`'s reply while the recording's mic was left out at its start for want of its permission
+    /// (`CaptureStreamPlan`): opening one now would prompt mid-call. Not a dead capture.
+    public static let microphoneNotGranted = "Microphone access is not granted, so this recording has no microphone"
 }

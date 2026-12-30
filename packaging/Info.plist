@@ -34,7 +34,13 @@
     <true/>
 
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Parley needs Screen Recording permission to capture system audio from meetings.</string>
+    <string>Parley uses Screen Recording for the screenshots you take during a meeting, and, with the legacy audio source, to capture system audio.</string>
+
+    <!-- Apple Events (#209, §3.7): status-only commands for the screenshot shortcut's mouse plugin and scripts. -->
+    <key>NSAppleScriptEnabled</key>
+    <true/>
+    <key>OSAScriptingDefinition</key>
+    <string>Parley.sdef</string>
 
     <key>NSMicrophoneUsageDescription</key>
     <string>Parley needs microphone access to record your voice.</string>
@@ -47,7 +53,17 @@
     <string>Parley needs System Audio Recording permission to capture meeting and call audio (including Continuity calls).</string>
 
     <key>NSCalendarsUsageDescription</key>
-    <string>Parley uses your calendar to suggest a name for the recording based on your current meeting.</string>
+    <string>Parley uses your calendar to suggest a name for the recording, and the names on its invite when you name the speakers.</string>
+
+    <!-- macOS 14+: requestFullAccessToEvents (the only calendar request Parley makes) reads THIS key, not the one
+         above (kept for older readers). Without it the request is believed to be refused with no prompt: unverified until the fresh-user device test (gotcha 129). -->
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Parley uses your calendar to suggest a name for the recording, and the names on its invite when you name the speakers.</string>
+
+    <!-- macOS 15+ Local Network privacy: asked only when a summary endpoint is on the local network (not loopback),
+         from Settings' Save (permission sweep). -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Parley sends a transcript to the summary server you set up on your local network, when you have chosen one.</string>
 
     <key>SUFeedURL</key>
     <string>https://github.com/fmasi/parley/releases/latest/download/appcast.xml</string>

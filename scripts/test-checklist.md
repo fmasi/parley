@@ -153,27 +153,30 @@ The alarm rows are: "The other side may not be recorded", "Your microphone isn�
 
 ## Permission (#220 / PR #222 — still current)
 
-- [ ] **P-01 Parley can be prompted, and is listed.**
+- [ ] **P-01 Parley can be prompted on a click, and is listed (changed by the permission sweep).**
   - Do: `tccutil reset AudioCapture eu.fmasi.parley`, then quit and reopen Parley.
-  - PASS: at launch, the system prompt "“Parley.app” would like to record your system audio" appears. Allow. No repair window follows. System Settings → Privacy & Security → Screen & System Audio Recording → **System Audio Recording Only** lists Parley, switched on.
+  - PASS: at launch NO system prompt appears by itself. The **Permission Needed** window lists System Audio Recording with **Grant**. Click Grant: the system prompt "“Parley.app” would like to record your system audio" appears. Allow: the window closes by itself. System Settings → Privacy & Security → Screen & System Audio Recording → **System Audio Recording Only** lists Parley, switched on.
 
-- [ ] **P-02 A fast Allow at Record loses only the first seconds.**
-  - Do: output on the **built-in speakers** (AirPods' route switch forces a rebuild that hides the bug). `tccutil reset AudioCapture eu.fmasi.parley`, play audio, Record, and click **Allow within ~5 s**.
-  - PASS: after Stop, the right channel has audio from a few seconds in (`rch`, and listen), and `remote_coverage.exact_zero_seconds` is small, not the whole recording. No "being recorded again" banner appears, because nothing was ever reported.
+- [ ] **P-02 Never asked at Record: starts at once without the other side, no prompt (changed by the permission sweep: never a held start).**
+  - Do: output on the **built-in speakers**. `tccutil reset AudioCapture eu.fmasi.parley`, relaunch, click **Later** on the launch window, play audio, press Record (menu and, separately, the island's one-click start).
+  - PASS: no system prompt appears at the press or at any point after it. The recording starts at once (timer running; the naming panel first on the menu path). The alarm "The other side of the call is not being recorded: System Audio Recording was never granted" is up and stays until Stop; the Permission Needed window opens (no prompt) saying this recording started without that side. `log show … category == "permissions"` has "Capture start: not opening [\"system (systemAudioRecording notDetermined)\"]".
+  - PASS after Stop: the completion notice reads "Transcription Complete — the other side was not captured", its body "remote audio not captured: System Audio Recording was never granted". `meta` shows `capture_provenance.not_opened` = system / systemAudioRecording / notDetermined and `remote_coverage.status` `never_delivered`. The `.m4a` is mic-only.
+  - Do: Grant from the window during a second such recording (the prompt appears on the click), Allow.
+  - PASS: that recording stays without the other side (nothing opens mid-call); the NEXT recording has it.
 
 - [ ] **P-03 Denied at launch: repair, not lockout.**
   - Do: switch Parley **off** under System Audio Recording Only, then quit and reopen it.
   - PASS: the menu is usable (no "Setup required"). A floating **Permission Needed** window lists System Audio Recording with **Open Settings**, which lands on the right pane. Switching Parley on closes the window by itself within ~2 s.
 
-- [ ] **P-04 Recording with the permission off: starts, alarms, persists.**
+- [ ] **P-04 Recording with the permission off: starts, alarms, persists (changed by the permission sweep).**
   - Do: with the permission off, press Record. Then click **Later**, and cause an unrelated banner (switch the mic).
-  - PASS: the recording STARTS (timer running, mic captured). The repair window opens saying "Parley isn’t recording everything", with a notification and the red row "The other side may not be recorded". The row can't be dismissed and survives the unrelated banner. The window reopens by itself after ~3 min.
+  - PASS: the recording STARTS (timer running, mic captured) and no tap is created (no prompt can come). The repair window opens saying "Parley isn’t recording everything … this recording started without that side", with the alarm "The other side of the call is not being recorded: System Audio Recording is turned off". The alarm can't be dismissed and survives the unrelated banner. The window reopens by itself after ~3 min.
   - Do: Stop, then start another recording with the permission still off.
-  - PASS: the window opens again.
+  - PASS: the window opens again; `meta` `not_opened` says `denied`.
 
-- [ ] **P-05 Fixed after Later, in the same recording.**
+- [ ] **P-05 Fixed after Later: the next recording (changed by the permission sweep).**
   - Do: in P-04's second recording, with the window dismissed, switch Parley on in System Settings.
-  - PASS: within ~5 s the helper rebuilds the tap by itself. Once remote audio plays, the row clears and a quiet banner says it is being recorded again. After Stop, `rch` has audio after the fix.
+  - PASS: the window closes by itself, the alarm stays up and this recording stays without the other side (a side not opened at the start is not opened mid-call). Stop, Record again: the other side is recorded from its start, no alarm. (A permission REVOKED during a recording whose tap was open still heals in that recording: P-06.)
 
 - [ ] **P-06 Revoked mid-call.**
   - Do: Record with remote audio playing. After ~20 s, switch Parley off under System Audio Recording Only. Then also switch the output device (this forces a rebuild).
@@ -187,9 +190,56 @@ The alarm rows are: "The other side may not be recorded", "Your microphone isn�
   - Do: set Capture Method to Screen Recording (legacy, until #221) and Save.
   - PASS: Setup and Settings show the **Screen Recording** row, and a recording works with no System Audio prompt.
   - Do: `tccutil reset AudioCapture eu.fmasi.parley`, switch back to Core Audio Tap, and Save.
-  - PASS: the system prompt appears immediately, not at the next meeting.
+  - PASS: the Permission Needed window opens immediately (not at the next meeting) with Grant; the system prompt appears only on the click.
 
-## P1 — tap healing
+## No surprise prompts (permission sweep, docs/permissions.md) — added 2026-12-26
+
+Run on a **new macOS user account** (System Settings → Users & Groups → Add User), so nothing is granted and
+no `tccutil` reset is needed. Install the release build there. Never reset TCC on the owner's own account
+for these.
+
+- [ ] **NP-01 Fresh user: every prompt at onboarding, none after.**
+  - Do: first launch. Grant Microphone and System Audio Recording from Setup; Skip Calendar; Grant Notifications. Continue (the Documents folder prompt appears here, on Continue, with Setup on screen).
+  - PASS: before Setup no prompt appears (no Documents prompt at launch). Continue enables only after both mandatory rows are green, never waiting on an optional one. After Continue: record a 2-minute call, open the naming panel, Settings → Audio (level meter), Rename Speakers…, Re-detect, Meetings window, a summary (if configured): **no system prompt at any point**.
+  - Do: relaunch. PASS: no window, no prompt; `log show --predicate 'subsystem == "eu.fmasi.parley" && category == "permissions"' --last 2m` has one "Launch permission check" line naming `calendar` as skipped.
+- [ ] **NP-02 Denied, then relaunch.**
+  - Do: on the same account, switch Microphone off in System Settings, relaunch.
+  - PASS: the repair window lists Microphone with Open Settings at launch; no prompt. Press Record anyway: the recording starts at once with the other side only, the alarm "Your microphone is not being recorded: Microphone is turned off" stays up, and the menu's mic switch says this recording has no microphone. Settings → Audio's level meter says "No access" and no prompt appears. After Stop the notice says "microphone not captured: Microphone is turned off".
+- [ ] **NP-03 Microphone never asked, mid-session.**
+  - Do: `tccutil reset Microphone eu.fmasi.parley` on the TEST account only, relaunch, click Later. Open Settings → Audio, then press Record (and, separately, the island's one-click start during a call).
+  - PASS: the level meter says "No access" (no prompt). The recording starts at once without the mic, no prompt at the press; the Permission Needed window lists Microphone with Grant. Grant → the macOS prompt → Allow: the meter goes live, this recording stays without the mic, the next one has it.
+- [ ] **NP-04 Grants wait for idle.**
+  - Do: with Calendar never asked, start a recording and open Settings → Permissions.
+  - PASS: Calendar's Grant is disabled with "Grant is available when Parley isn't recording or transcribing."; the menu's notifications "Turn On" raises nothing while recording. After Stop and transcription, Grant works.
+- [ ] **NP-05 Local network summary endpoint.**
+  - Do: set the summary endpoint to another Mac's LM Studio (`http://192.168.x.y:1234`) and Save.
+  - PASS: the caption under the field says macOS will ask on Save; the Local Network prompt appears on Save (Allow). The next recording's summary runs with no prompt. With `http://127.0.0.1:1234` no caption and no prompt.
+- [ ] **NP-06 Calendar prompt shows Parley's reason.**
+  - Do: on the test account, Setup → Calendar → Grant.
+  - PASS: the macOS prompt appears with Parley's sentence. This is the device check of gotcha 129's unverified claim that without `NSCalendarsFullAccessUsageDescription` the request was refused with no prompt (record which build was tested); after Allow, a meeting in progress names the naming panel's field.
+- [ ] **NP-07 A TCC reset after onboarding: nothing to record, nothing prompted.**
+  - Do: on the test account, `tccutil reset All eu.fmasi.parley` (that account only), relaunch, click Later, press Record.
+  - PASS: no system prompt. The start fails with "Parley has no permission to record: grant Microphone and the other side’s permission in the permission window"; the Permission Needed window lists both with Grant. No WAV or session file is left in the day folder.
+- [ ] **NP-08 ScreenCaptureKit without Screen Recording.**
+  - Do: Capture Method → Screen Recording (legacy) and Save, with Screen Recording not granted to Parley; press Record.
+  - PASS: no prompt; the recording has the mic only; the alarm and the notice name Screen Recording ("was never granted": its preflight cannot tell denied from never asked).
+
+- [ ] **NP-09 Grant in Setup, then record at once (the stale preflight).**
+  - Do: on a fresh test user, launch, Setup → Grant System Audio Recording and Microphone, Continue, and press Record within a minute (the same helper process: do not quit Parley).
+  - PASS: both sides are captured; the log has no "not opened"; the notice is clean.
+- [ ] **NP-10 Deny, re-grant in System Settings, record.**
+  - Do: switch System Audio Recording off for Parley in System Settings, relaunch, then switch it back on there (not via Parley's Grant) and press Record without relaunching.
+  - PASS: either both sides are captured, or the remote side is left out with the alarm and "remote audio not captured: System Audio Recording …" in the notice — never a prompt, never a silent remote track. Record which one happened and the build.
+- [ ] **NP-11 A side left out survives the recording's events.**
+  - Do: with Microphone off, start a recording, then in turn: close and open the lid (sleep and wake), wait past a chunk rotation (`chunk_duration_minutes` set to 1), try the menu's mic switch, and `kill -9` the helper (`pkill -9 audio-capture-helper-xpc`).
+  - PASS: no prompt at any point; the mic alarm stays up throughout; the mic switch says this recording has no microphone; after the helper restart the log's start still says "mic NOT opened"; no "reopening mic" / heal line for the mic; the system side keeps recording and the transcript has it. Repeat with System Audio Recording off: no tap is created after the wake or the restart, and no tap-guard line appears.
+- [ ] **NP-12 A busy Save of a LAN endpoint.**
+  - Do: during a recording, set the summary endpoint to `http://192.168.x.y:1234` and Save; Stop.
+  - PASS: the caption says the check waits for the next launch; no Local Network prompt at Stop, in the rename dialog or at the summary run. Quit and relaunch: the prompt (if any) appears at launch while idle.
+
+Helper changes to watch in these runs (`log stream --predicate 'subsystem == "eu.fmasi.parley" && category == "audio"'`): "Capture started — mic NOT opened" or "system source NOT opened", "Capture: <track> not opened — <permission> <status>", and no `MicCaptureSession` / "System tap" / SCStream lines for the side left out, before or after a sleep and wake.
+
+## P1 — tap healing## P1 — tap healing
 
 - [ ] **D-10 Incident B, reproduced for real (M-C).**
   - Do: mic = AirPods (HFP), default output = AirPods, clock anchor = built-in speaker, Safari playing to the AirPods. Record, and wait 15 s past the mic start. In a second Terminal, watch `log stream --process audio-capture-helper-xpc | grep -E 'PauseIO|ResumeIO'`. Try 3 times. Control run: a wired mic.
@@ -653,6 +703,42 @@ other new speaker took a quarter or more of them; every other name is a Suggeste
 - [ ] **RN-08 A second re-detect keeps the unclaimed suggestions.** After RN-01, re-detect "Other
       side" again at 2 without clicking "Anna (2)". PASS: the outcome line still lists "Anna (2)" as
       not kept. A re-detect that fails or is cancelled leaves the Suggested buttons where they were.
+
+## Who the invite lists (#408) — added 2026-12-26
+
+Calendar access must be Full Access (System Settings → Privacy & Security → Calendars → Parley). Use a
+test event in your own calendar with synthetic guests you control (your own second address, a
+colleague who agreed), never a real third party's meeting. The remote audio is a public podcast or
+video with two clear voices.
+
+- [ ] **RH-01 The invite offers its count.** Event in progress, 4 guests besides you (all
+      accepted or pending), recording named by it. Record ~3 min of the 2-voice podcast, stop. PASS:
+      the rename dialog opens at once; "Other side" shows 2 (found) and STAYS 2 when the calendar
+      answers; a line "The calendar invite lists 4 other people. Not everyone invited joins." with a
+      button "Invite lists 4: use 4" appears. Click it: the stepper shows 4 and the line goes.
+      Nothing re-detects on its own.
+- [ ] **RH-02 Never fewer than found.** Same, but an event with 1 other guest. PASS: "Other side"
+      shows the 2 voices found, no invite line.
+- [ ] **RH-02b Across two meetings.** Start recording 2 min before a 30-min event ends and keep it
+      going 25 min into the next one (each with other guests). PASS: the second event's guests are
+      offered. A recording split evenly over two events (neither its name) offers nothing.
+- [ ] **RH-03 Names offered, never filled.** In RH-01, each "Remote Speaker N" card shows "On the
+      invite:" with the guests' names (a "Choose a name" menu above three); your own card shows your
+      name. The cards do not jump when the names arrive (the row's space is held). PASS: no field changes until you click; a clicked name disappears from the other cards;
+      a card you typed a name into shows none.
+- [ ] **RH-04 Left out of the count.** Add a declined guest, a room and a guest named "Notetaker
+      (test)". PASS: the count and the names leave all three out.
+- [ ] **RH-05 A stated count stands.** Re-detect "Other side" at 2, close without saving, reopen the
+      recording from Rename Speakers…. PASS: "Other side" starts at the count found, no invite line.
+- [ ] **RH-06 No access, no change.** Set Calendars to None (or "Add Events Only"), reopen. PASS: the
+      dialog is as before #408; `log show --last 5m --predicate 'subsystem == "eu.fmasi.parley"' | grep
+      "Calendar"` shows "Calendar lookup (rename dialog): no calendar access (…)".
+- [ ] **RH-07 The log keeps names private.** After RH-01, the same `log show` line reads
+      "Calendar roster (rename dialog): … chose “<private>” — 4 other people on the invite (4 named), 0
+      left out, own name known"; no guest's name appears anywhere. An imported file asks nothing (no
+      such line).
+- [ ] **RH-08 A broadcast offers nothing.** An event with 11 or more other guests. PASS: no invite
+      line, no "On the invite:" buttons.
 
 ## Re-detect keeps the echo voice apart (#243) — added 2026-10-01
 
@@ -1883,7 +1969,7 @@ the stamp in the transcript are the next section (device tests (b) and (c)).
       text shown. From a `dist/` or translocated copy the section says "Move Parley to Applications first".
 - [ ] **MCP-03 Connect Claude Code.** Paste the Claude Code snippet in Terminal (`claude mcp add --scope user
       parley -- /Applications/Parley.app/Contents/MacOS/Parley mcp`), then `claude mcp list`: parley is
-      connected. In Claude Code, `/mcp` lists the six tools, all read-only.
+      connected. In Claude Code, `/mcp` lists the seven tools, all read-only.
 - [ ] **MCP-04 List, search, read.** Ask Claude Code to list your meetings, search a phrase you said, read a
       transcript page and a summary. PASS: ids look like `2026-12-16/140211-…`; quotes carry a line number, a time
       and a speaker; transcript text arrives between `<<MEETING-TEXT id=…>>` lines; a meeting with hidden lines
@@ -2140,6 +2226,75 @@ later PRs, so nothing is named or shown yet. What to check by hand:
       Record the times and the peak next to the M5 Pro's in the report (0.85 s on a loaded diarizer;
       1.5 s and a 692 MB peak on the GPU from nothing loaded, 1.7 s and 114 MB on the Neural Engine).
 
+## Speaker memory: the rename dialog and Settings → Voices (#68, C1 + C2) — added 2026-12-26
+
+Nothing is recognised yet (`SpeakerMemoryPolicy.calibration` is nil): every check below expects
+**suggestions only** ("Sounds like:"), never a pre-filled name or "Recognised by voice". Made-up names in
+notes; the numbers asked for go in the PR description, never a name.
+
+- [ ] **SM-C1 Off: nothing new.** No `speaker_memory` key, and the opt-in already answered Not Now
+      (`defaults read eu.fmasi.parley speaker_memory_consent_asked` is 1). Open the rename dialog of a
+      recording, Save names. PASS: no "Checking the voices…" line, no Sounds like / This is me, the
+      transcript's `speaker_recognition` is as before (none, or `ref` only), and `voices/voiceprints.bin`'s
+      modification date (if it exists) did not change.
+- [ ] **SM-C2 The opt-in is asked once.** Fresh account, or `defaults delete eu.fmasi.parley
+      speaker_memory_consent_asked`, `speaker_memory` off. Save a real name in the dialog. PASS: "Remember
+      these voices?" with the spec's text and the "For now Parley only suggests…" line; Return chooses
+      Not Now; nothing is saved to the store; the next Save does not ask again. Repeat the reset and choose
+      Remember Voices: config.json has `"speaker_memory": "on"`, Settings → Voices lists the people just
+      named within a few seconds (read from the archive), and the transcript's `speaker_recognition` has a
+      `ref`.
+- [ ] **SM-C3 Suggestions in the next call.** With speaker memory on, two people and yourself named in
+      one real call (tick This is me on your mic row). In the next call with them, open the dialog. PASS:
+      "Checking the voices Parley knows…" shows briefly and the dialog is usable meanwhile; each known
+      person's row shows "Sounds like: <name>"; no field is filled by itself; your mic row is not offered a
+      remote person heard on the remote channel. Report per row (from `speaker_recognition.speakers`
+      after Save): decision, score, runner-up when there is one, outcome.
+- [ ] **SM-C4 Correcting.** On a suggested row, type another name and Save. PASS: that row's
+      `outcome` is `corrected`; in a third call the suggested person is still offered, never pre-filled.
+- [ ] **SM-C5 Echo voice.** A call played through speakers with an echo voice found (#244). PASS: its
+      card shows the echo notice and "Not remembered: this looks like the other side's voice."; no This
+      is me on it; naming it does not add a person in Settings.
+- [ ] **SM-C6 After a re-detect.** Re-detect "This side" with names typed (the #359 checklist passes as
+      before: kept names, Suggested:, the unsaved-names prompt). PASS: the re-detected rows are checked
+      again (the line shows again), the other side's suggestions stay, and the log has no
+      "FluidAudio diarization starting" or "speaker analysis prepared" line beyond the re-detect's own when
+      the dialog opens, after the re-detect, or at Save. Note the process footprint with the dialog's
+      speaker analysis held, before and after the check.
+- [ ] **SM-C7 Settings → Voices.** PASS: the people (You first), recordings and last heard; Rename… to a
+      new name renames; to an existing name asks "Merge … into …?" first; Forget removes the person at
+      once (no Save needed) and the transcripts keep their names; Forget Everyone… asks, then
+      `voices/voiceprints.bin` is gone and the list is empty.
+- [ ] **SM-C7b Rename onto a saved name: two alerts in a row.** In Settings → Voices, Rename… one
+      person to another saved person's name and press Rename. PASS: the rename sheet closes and the
+      "Merge … into …?" alert appears (not swallowed by the first one closing); Cancel leaves both
+      people; doing it again and confirming leaves one person with both recordings. Repeat with a name
+      saved from the rename dialog while Settings was open: the merge is still asked.
+- [ ] **SM-C7c Unattributed lines.** In a recording with a "Remote Unknown" row, name it (say "Bob")
+      and Save, with speaker memory on. PASS: no "Bob" appears in Settings → Voices; Learn from Earlier
+      Recordings does not add him either; a "Local Unknown" row never offers This is me.
+- [ ] **SM-C7d A re-detect, then Save at once.** Re-detect "This side" and, as soon as the rows come
+      back, try Save. PASS: Save stays disabled while "Checking the voices…" shows, then works; the
+      saved row's person (if any) gets no print from the old grouping.
+- [ ] **SM-C7e An older Settings copy never turns it off.** Speaker memory off: open Settings on the General tab
+      and close it. Turn speaker memory on from the rename dialog (Remember Voices). Open Settings again, stay off the
+      Transcription tab, change any setting and Save. PASS: `speaker_memory` is still `on` in config.json, and the
+      Transcription tab's toggle shows on. Then turn the toggle off and Save: `off`.
+- [ ] **SM-C8 The back-fill.** Speaker memory on and saved, Parley idle: Learn from Earlier Recordings.
+      PASS: "Learning from earlier recordings… N of M", then counts; Stop stops it within a recording; a
+      recording started meanwhile stops it ("Stopped: Parley is recording…") and Start goes on where it
+      was. Note its time and the memory peak on the M1 Air.
+      With the Rename Speakers window open: PASS: it does not start ("Close the Rename Speakers window
+      first…"). Forget a person while it runs: PASS: it stops first, and the person does not come back.
+      A Save whose rows could not be read (Save while a recording runs, from a past recording): PASS:
+      one notification "Some voices not saved yet", and Settings shows no new recording for them.
+- [ ] **SM-C9 A store that cannot be opened.** Delete the Keychain item `eu.fmasi.parley.voiceprints`
+      (Keychain Access) with the file there. PASS: the dialog says "Known voices weren't checked: saved
+      voices could not be opened…", Settings says "Saved voices could not be opened. Forget everyone to
+      start again.", the file is untouched until Forget Everyone…, after which it starts again empty.
+- [ ] **SM-C10 Learning fails, the names stay.** With the store unreadable (SM-C9), name a row and
+      Save. PASS: the names are in the transcript, one notification "Voices not saved".
+
 ## Safety gates: re-detect, temp scratch, synced folder (perf/safety-gates) — added 2026-12-19
 
 Re-detect and an import decode GBs of audio and must never compete with a live capture on an 8 GB Mac; a killed
@@ -2234,6 +2389,44 @@ Activity Monitor's Memory column is the same number). Note each number in the PR
 - [ ] **MR-07 The library on the return to idle.** With the Meetings window closed, Record 1 min, Stop.
       PASS: the log stream above shows ONE "Library reconcile: … read" line after the transcript is written, not
       two back to back (before this change); the new recording is in the Meetings window when you open it.
+
+## Thermal and Low Power Mode, and the profiling tools (perf/thermal-and-profiling) — added 2026-12-19
+
+Install with `python3 scripts/dev.py` (a release build). Keep a log stream open:
+`/usr/bin/log stream --predicate 'subsystem == "eu.fmasi.parley"' --level info | grep -E "Processing conditions|Chunk|Library"`.
+Synthetic speech only (`say`, or the AMI file played through the speakers). Low Power Mode: System Settings → Battery
+(or `sudo pmset -a lowpowermode 1`, and `0` to undo).
+
+- [ ] **TP-01 Low Power Mode, two chunks at once.** Turn Low Power Mode on. The log says "Processing conditions:
+      thermal …, Low Power Mode on". Set `"chunk_duration_minutes": 10` in config.json, relaunch, record with speech
+      throughout and Stop about 15 s after the log says "Chunk 0 processing started" (just past 10 min). PASS: while the first chunk is still processing at the Stop, the menu shows "Low Power
+      Mode: transcribing one part of the recording at a time." until the second chunk starts; the log's "Chunk 1
+      processing started" comes after "Chunk 0 processing complete"; the transcript has both chunks' words, no
+      `asr_failed`; the line is gone afterwards. Note the Stop-to-transcript time.
+- [ ] **TP-02 The same with Low Power Mode off.** Repeat TP-01 with it off. PASS: the two chunks' "processing
+      started" lines overlap as before, no menu line. Note the Stop-to-transcript time beside TP-01's.
+- [ ] **TP-03 Low Power Mode and the Meetings list.** With Low Power Mode on, record 1 min and Stop. PASS: the
+      Meetings window shows the new recording (the index ran, in the background), no "waits" line in the menu.
+- [ ] **TP-04 A heavy re-detect in Low Power Mode.** On a recording of an hour or more, Re-detect "This side" at 2 with
+      Low Power Mode on, then off. PASS: both finish with the same speakers; note both times. Low Power Mode may take
+      longer; the dialog never stalls.
+- [ ] **TP-05 Heat, if it happens.** During TP-01 on the MacBook Air, or any long recording on it, watch for
+      "Processing conditions: thermal serious" (or critical). If it shows: the menu's line names the heat while a
+      chunk waits ("The Mac is hot: …"); a recording stopped while hot still appears in the Meetings window at once;
+      the menu may say "the Meetings list’s full check waits until it cools down (10 minutes at most)" and the
+      Meetings window shows the thermometer banner, both gone after "thermal nominal/fair" or 10 minutes. Note whether
+      it happened at all and the longest stretch it lasted.
+- [ ] **TP-06 Footprint sampler on the M1 Air.** `python3 scripts/footprint-sampler.py -i 2 --thermal -o
+      ~/Desktop/tp06.csv` during: 5 min idle after a fresh launch, a 30-min recording and its processing, a Re-detect.
+      PASS: the CSV has a row every ~2 s, the helper's columns are empty while idle, and the summary prints idle /
+      peak / lifetime peak for both. Note idle, peak during processing, re-detect peak, and `sysctl vm.swapusage`
+      before and after (docs/profiling.md §6).
+- [ ] **TP-07 Signposts.** `xcrun xctrace record --template 'Time Profiler' --instrument 'os_signpost' --attach Parley
+      --time-limit 600s --output ~/Desktop/tp07.trace`, then record 2 min and Stop. PASS: Instruments' os_signpost
+      lane under `eu.fmasi.parley` / `performance` shows `chunk`, `transcribe`, `diarize`, `vad`, `archive`,
+      `finalize` (and `library-pass`); their arguments are numbers only, no names or text.
+- [ ] **TP-08 Neural Engine vs GPU on the Air.** docs/profiling.md §6's `diarization_compute_units` recipe, three
+      runs each. Note median time and peak footprint per value, and whether the speakers agree.
 
 ## Summarize / Regenerate in the Meetings window; one space in names — added 2026-12-19
 
@@ -2346,3 +2539,183 @@ this Mac); RD-02–RD-04 use a public podcast or `say` voices on the remote side
       speaker row of yours, the echo voice its own row, "Found no voice on this channel but the other
       side's echo, not 1: …"; `speakers_found_local` is 0. FAIL: a "Local Speaker" row holding lines
       of the podcast.
+
+## The tap's input, pauses and idle padding (fix/tap-stream-and-drift) — added 2026-12-19
+
+A release build (`python3 scripts/dev.py`), Capture Method = Core Audio Tap, the Setup helpers loaded and the log
+stream running. "Your phrase" is something you say ONLY into the microphone, never played through the speakers
+(for example "purple elephant forty two"). The remote side is a public clip: `afplay <a podcast or talk file>`.
+
+TS-01 and TS-02 need ONE device that is both an output and a microphone on one connection: a USB headset, a
+conference speakerphone, a USB-C dock or display with an audio jack, or an audio interface. Check with
+`system_profiler SPAudioDataType`: the same device lists both "Input Channels" and "Output Channels" (AirPods do
+too, but they are Bluetooth and take the older path, TS-03). The owner may not have one: if none is at hand,
+write "not run: no device" in the PR, never a tick. That is an acceptable result for TS-01 and TS-02: the fix
+does not depend on the stream order it guards against, and the unit tests cover its decisions.
+
+TS-03, TS-04, TS-05 and TS-06 are REQUIRED before relying on this change: it changes what raises `rateDrift`,
+`excessivePadding` and the new `tapIOPause` on every tap recording, and only a device shows the HAL's real pauses.
+
+- [ ] **TS-01 A headset or speakerphone as the output never puts its microphone on the other side.** Make the
+      device the default output (System Settings › Sound › Output). Record, play the clip for 30 s while you say
+      your phrase into the device's microphone twice, Stop. PASS: the log has `clocking capture off … reason:
+      outputHasInputs`; no `tapStreamLayout` in `diag <id>.diag.jsonl` (or no `.diag.jsonl` at all); `meta`
+      shows `system_format` ending in `/2ch`; listening to the RIGHT channel (`ffplay -af "pan=mono|c0=c1"
+      <id>.m4a`) you hear the clip and never your phrase; your phrase is on the left (mic) channel. Worth doing
+      once on a main build first: if your phrase IS on the right channel there, the finding is confirmed
+      (say so in the PR); if not, the order is tap first on this device, and the fix is insurance.
+      If the start fails instead with "The other side can't be recorded while the sound plays through a device
+      that also has a microphone…", note the device: no output without a microphone was found (unexpected on a
+      Mac with built-in speakers; keep the log).
+- [ ] **TS-02 Switching to that device mid-recording.** Start on the built-in speakers with the clip playing,
+      switch the output to the TS-01 device after 30 s, say your phrase, keep 30 s more, Stop. PASS: a
+      `restartInPlace` "output device changed" in the `.diag.jsonl`, the `outputHasInputs` log line, no
+      `tapStreamLayout`, the clip continues on the right channel after the switch and your phrase is never on it.
+- [ ] **TS-03 No change for the ordinary outputs.** Record 1 min on the built-in speakers, then 1 min with AirPods
+      as the output (a separate recording each). PASS: built-in: no "clocking capture off" line, `system_format`
+      `48000Hz/2ch`; AirPods: `reason: bluetoothVolatileRate` (not `outputHasInputs`); neither has
+      `tapStreamLayout`, `tapIOPause`, `rateDrift` or `excessivePadding`; both have `io_pause_count` and
+      `io_pause_seconds` in `metadata.capture.remote` (a number, 0 or more); the remote at correct pitch by ear.
+- [ ] **TS-04 Hanging up is not a rate drift (#308 / #333).** A real call over AirPods (join from your iPhone as
+      the other participant), hang up from the Mac, keep recording 15 s, Stop. PASS: no `rateDrift` in the
+      `.diag.jsonl` (before this change one came at the hang-up, around 42–44 kHz) and no `rate_drift` entry in
+      `metadata.capture.remote`; `io_pause_count` is 1 or more there (the hang-up's pause, counted). A `tapIOPause`
+      at the hang-up is not expected (the pause is short, or the output idle): if one appears, note its `seconds`
+      and `idle_ticks`. If a `rateDrift` still appears, keep the log lines around it ("RATE DRIFT: declared …
+      Output device now reports …Hz") and the `.diag.jsonl`: a changed output rate there means a real rate
+      change, which would leave gotcha 123's explanation of the hang-up wrong.
+- [ ] **TS-05 Nothing playing for a while is not padding.** (a) Record, wait 90 s with nothing playing (longer
+      than the padder's 60 s cap), then play the clip 2 min, Stop. (b) Record, play the clip 30 s, nothing for
+      2 min, the clip 2 min more, Stop. PASS for both: no `excessivePadding` and no `tapIOPause` in the
+      `.diag.jsonl` and the notice is not "capture anomalies" (before this change both read "capture anomalies"). In (b) a `padCapExceeded` for the 2-minute gap is
+      expected and unchanged (gotcha 125); the clip after the gap is in time with the mic (clap once near the
+      speakers after the gap: the clap on both channels lines up).
+- [ ] **TS-06 Real drifts are still caught.** Repeat "Drift healed in seconds (#308)" and "Bluetooth connects
+      mid-recording" under Rate integrity above: their PASS conditions are unchanged.
+- [ ] **RD-06 The voices refused are offered (owner).** Re-detect the 62-minute call's "Other side" at
+      **4** again (RD-01). PASS: under the orange line, one card per voice refused for likeness
+      ("Possible extra voice — N s, mostly in <name>"), each with Play and two buttons; the log's
+      `Re-diarize: N voice(s) refused for likeness offered to keep apart`; in the JSON
+      `redetect_candidates_remote` with `lines`, `seconds`, `folds_into`, `likeness` and no list of
+      vector numbers. Play every sample: note per card whether it is one person, and whom.
+- [ ] **RD-07 Keep as a separate speaker.** Type a name on the row the first card is "mostly in", then
+      press **Keep as a separate speaker** on that card. PASS: a new row ("Remote Speaker N") with an
+      empty name field, the name you typed still in its field, the card gone, the shortfall line one
+      person closer (gone at 4); play the new row's samples: the card's voice. Save, reopen: the new
+      row, its name if you gave one; `speakers_found_remote` one higher, the candidate gone from
+      `redetect_candidates_remote`. FAIL: any line of another person under the new row.
+- [ ] **RD-08 Leave merged, then re-detect.** On another card press **Leave merged**. PASS: the card
+      goes, nothing else changes; reopen: it does not come back. Then Re-detect "Other side" at 2.
+      PASS: no card, `redetect_candidates_remote` absent from the JSON.
+- [ ] **RD-09 This side, never out of the echo.** RD-04's speaker-mode recording, Re-detect "This side"
+      at 2. PASS: no card names lines of the other side's voice (play each card's samples); a card,
+      if any, holds only your or another local person's voice.
+## Meeting screenshots (#209) — added 2026-12-26
+
+Spec: docs/specs/meeting-screenshots.md. Nothing here has run on hardware yet; the M0 spike items are
+the first rows. Put each measurement in the PR. Never in a real meeting without the others' consent
+(screenshots capture what other people share and show).
+
+### M0 checks (the spike, on a real Mac)
+
+- [ ] **SS-M0-1 Carbon hotkey rules.** On macOS 15, 26 and 27: ⌃⌥⌘S registers; ⌥S and ⌥⇧S are refused
+      by the system (Settings says so; nothing registers). PASS: the shortcut fires only while recording.
+- [ ] **SS-M0-2 SCScreenshotManager with the grant.** Screen Recording allowed: a press saves an image;
+      note any periodic macOS "allow continued access" prompt (when, how often) and whether the
+      purple screen-recording indicator appears.
+- [ ] **SS-M0-2b The periodic "bypass the private window picker" dialog (owed before default-on ships).**
+      macOS 15+ asks again, on its own schedule, whether an app may keep capturing the screen without the system
+      picker. Each press lists `SCShareableContent` and calls `SCScreenshotManager`, so the dialog can appear in the
+      middle of a call. On macOS 15, 26 and 27 each: grant Screen Recording, take a shot a day (and several in one
+      call) over at least a week, and note when the dialog first appears, how often after, whether it comes up at a
+      press, and whether a press while it shows saves an image or is refused. FAIL for default-on: the dialog appears
+      during a call at a press. Record the cadence per OS in the PR.
+- [ ] **SS-M0-3 SCContentSharingPicker without the grant.** Does the picker work without Screen
+      Recording, does `SCScreenshotManager` accept its filter, does the periodic prompt stay away?
+      (Feeds the owner's §3.4 decision; no code relies on it.)
+- [ ] **SS-M0-4 Sizes and time.** On the M1 Air (8 and 16 GB): capture + encode time and peak memory per
+      shot at 2560 / 0.55, and the file size, for a full-screen Zoom share and a Chrome Meet window.
+- [ ] **SS-M0-5 Readability.** A shared slide with 12 pt text, saved at 2560 / 0.55: is the text readable
+      when opened (and by Preview's Live Text)? If not, note the smallest long edge that is.
+- [ ] **SS-M0-6 `sharingType = .none`.** Zoom screen share of the whole display while the island shows:
+      is the island seen by the viewer (for the record only; nothing relies on it).
+- [ ] **SS-M0-7 A grant mid-run.** Allow Screen Recording while Parley runs (idle): does the next
+      recording's press work without a relaunch? If not, note it (Settings' Grant… must then say so).
+- [ ] **SS-M0-8 Options+ posts the key.** With the MX Master 4 button mapped (SS-MX below), a press fires
+      Parley's hotkey and the call app does not see ⌃⌥⌘S.
+
+### Capture
+
+- [ ] **SS-01 Zoom, pointer on the call.** Recording, Zoom with a shared screen, pointer on the Zoom
+      window, ⌃⌥⌘S. PASS: the menu-bar glyph changes for ~1 s, no sound, no window; the menu says
+      "Take Screenshot ⌃⌥⌘S · 1 taken"; `<id>.shot-001.heic` beside the recording shows the Zoom window
+      only, no cursor, no notification banners.
+- [ ] **SS-02 Pointer elsewhere.** Pointer on the desktop / menu bar / Parley's panel: the shot is the
+      meeting app's window (rule `meeting_app`); with no meeting app, the display under the pointer
+      without Parley's windows (rule `display`, "whole display" in the Meetings window).
+- [ ] **SS-03 Teams, Meet in Chrome, Meet in Safari, a full-screen Space.** One shot each; each is the
+      call window.
+- [ ] **SS-04 Two displays.** Retina + external 1×, the call on the external: the image is the window at
+      the external's scale, capped at 2560 on its long side.
+- [ ] **SS-05 No grant.** Screen Recording off. A press: no image, the dot badge on the icon until the
+      menu is opened, the menu row "1 not taken: Screen Recording is off", the recording untouched (audio
+      continuous, no alarm); after the call and the rename dialog, ONE offer "Allow Screen Recording for
+      screenshots?" (Allow / Not now), never again on later recordings.
+- [ ] **SS-06 Revoked mid-recording.** Revoke Screen Recording in System Settings during a recording
+      (do not Quit & Reopen): the next press is refused as SS-05; the recording keeps going.
+- [ ] **SS-07 No prompt during a recording.** In every phase but idle, no path shows a Screen Recording
+      prompt (Settings' Grant… is replaced by "You can allow it once Parley is not recording").
+- [ ] **SS-08 Shortcut taken by another app.** Map ⌃⌥⌘S in another app first: Settings and the menu
+      say the shortcut is taken; nothing else breaks.
+- [ ] **SS-09 A burst.** Ten presses in ten seconds during a call: ten images (one per second at most),
+      no `ioOverrun` in the session's record, audio clean.
+- [ ] **SS-10 Mark Moment.** The menu's Mark Moment twice: the transcript's `metadata.marks` has two,
+      and the Meetings window shows "Marked 00:MM:SS" at their lines.
+
+### The record
+
+- [ ] **SS-11 Completion notice.** After the call: "3 screenshots" and, when any failed, "1 screenshot
+      not taken (Screen Recording was off)".
+- [ ] **SS-12 The Meetings window.** Thumbnails at their lines, a click opens the image, Reveal in Finder
+      shows it; a deleted image says "Screenshot missing"; an image replaced by another file says
+      "changed since it was taken"; a refused press says why at its line.
+- [ ] **SS-13 Crash.** `kill -9` Parley after three shots, relaunch: the salvaged transcript lists three,
+      placed; the journal is gone once the transcript exists.
+- [ ] **SS-14 Rename.** Rename the recording while it records (pending name) and after: the images and
+      `metadata.screenshots.items[].file` follow; no `.shots.jsonl` left.
+- [ ] **SS-15 Storage limit.** A pass of the storage limit never deletes a `.heic`.
+
+### Agents (agent_access on)
+
+- [ ] **SS-16 `get_screenshots` in Claude Desktop.** Ask for a meeting's screenshots: the images arrive;
+      `agent-access.jsonl` has a `screenshot` line with `images` before the answer; the transcript's
+      `metadata.disclosure.screenshots_transmitted` is true; the Meetings window says "Read by an
+      agent: Claude Desktop (transcript, screenshots), …". With `agent_access` off: nothing, no image.
+- [ ] **SS-17 An agent finds them on its own.** `scripts/mcp-agent-check.sh haiku` (a made-up meeting, never
+      yours) says "screenshots read: 2 of 2". Then, in a new Claude Desktop chat, only "Summarise my last
+      meeting" on a meeting with screenshots and a marked moment: the answer uses both.
+
+### Logitech MX Master 4 (Options+, v1: the shortcut only)
+
+- [ ] **SS-MX-1 Map a button.** Options+ → the MX Master 4 → a button not used in calls (the haptic
+      panel's press or a thumb button, not back/forward) → Keyboard shortcut → ⌃⌥⌘S, under "All
+      applications". PASS: a press during a recording takes a shot, and the call app does not react.
+- [ ] **SS-MX-2 Actions Ring.** The same shortcut in an Actions Ring slot: a shot.
+- [ ] **SS-MX-3 Settings' steps.** Settings → Screenshots' four steps match the current Options+ wording;
+      note any difference.
+
+### Apple Events (the Logi plugin's contract, §3.7)
+
+- [ ] **SS-AE-1 osascript.** While recording: `osascript -e 'tell application "Parley" to take screenshot'`
+      answers `taken N`; `mark moment` → `marked N`; `get status` → `recording S SHOTS MARKS`; idle:
+      `take screenshot` → `refused not_recording`. The log line names the sender's bundle id
+      (`com.apple.Terminal` for osascript in Terminal; `unknown` never fails a command).
+- [ ] **SS-AE-2 Start and stop.** Idle: `start recording` → `started` (named from the calendar, or
+      "<App> call", or "Recording"), `metadata.start_trigger: "apple_event"`;
+      `start recording naming ask` → `naming` and the naming panel opens; within 3 s of a start or stop,
+      `refused too_soon`; `stop recording` → `stopped`.
+- [ ] **SS-AE-3 Automation prompt.** The first command from the Logi plugin raises macOS's Automation
+      prompt naming **"Logi Plugin Service"** (once); denying it leaves Parley unchanged and the plugin
+      gets `-1743`.
+- [ ] **SS-AE-4 Nothing of the meeting.** No command's answer holds a name, title, path, time of day or
+      text: only the fixed words and integers.

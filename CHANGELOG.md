@@ -10,7 +10,39 @@ endpoint, or turn on agent access, yourself.
 
 ## [Unreleased]
 
-Work merged after 0.13.0-beta.1 is described in the release notes of the next beta.
+Nothing yet.
+
+## [0.13.0-beta.2] - 2026-12-31 (beta)
+
+Released with limited testing on real Macs: first-time setup on a new Mac has not been tried on this build.
+
+### Added
+- **Meeting screenshots.** ⌃⌥⌘S or the menu saves the call window at its place in the recording, and
+  Mark Moment marks a time. Both show in the Meetings window. Scripts and a Logitech plugin can do the
+  same through Apple Events. (#209, #416)
+- **Agents find screenshots and marked moments on their own**, and can look at the images when agent
+  access is on. Every read is logged. (#416)
+- **Names from the calendar invite** in the rename dialog, never filled in by themselves. (#408, #415)
+- **Voices (off by default).** Parley can suggest people you have named before. Voice prints are
+  encrypted and stay on this Mac. (#68, #413)
+- **Summarize** and **Regenerate Summary…** in the Meetings window. (#403)
+- When re-detect is unsure whether two voices are one person, it asks. (#410)
+
+### Changed
+- **No surprise permission prompts.** A recording starts at once with the sides you allowed, and an
+  alarm says what is missing. (#419)
+- Much less memory: about 40 MB at rest on a test run, down from about 450, and about 0.5 GB instead of
+  4 GB to re-detect a 2-hour recording. (#400, #401)
+- On a hot Mac or in Low Power Mode, recordings are transcribed one part at a time. (#404)
+- Re-detect reaches the number of speakers you state when the voices are clearly different. (#407, #409)
+- Speech engine (FluidAudio 0.18.8) and updater (Sparkle 2.11.0) updated. (#418, #402)
+
+### Fixed
+- A USB headset's or speakerphone's microphone can no longer be recorded as the other side, and false
+  drift and padding warnings after a pause are gone. (#405)
+- Saving Settings no longer undoes a choice made elsewhere since Settings was opened. (#413)
+- Re-detect never runs beside a recording, and scratch audio left by a crash is removed. (#399)
+- Parley warns when the recordings folder is in a synced folder such as iCloud Drive. (#399)
 
 ## [0.13.0-beta.1] - 2026-12-19 (beta)
 
@@ -231,7 +263,8 @@ Work merged after 0.13.0-beta.1 is described in the release notes of the next be
 
 - First public alpha: a rudimentary interface over Swift audio capture.
 
-[Unreleased]: https://github.com/fmasi/parley/compare/v0.13.0-beta.1...HEAD
+[Unreleased]: https://github.com/fmasi/parley/compare/v0.13.0-beta.2...HEAD
+[0.13.0-beta.2]: https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.2
 [0.13.0-beta.1]: https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1
 [0.12.0]: https://github.com/fmasi/parley/releases/tag/v0.12.0
 [0.11.1]: https://github.com/fmasi/parley/releases/tag/v0.11.1

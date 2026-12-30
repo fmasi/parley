@@ -20,9 +20,10 @@ extension LibraryDatabase {
             // A `.json` the library could not key (a transcript renamed by hand) is not searchable either: counted, so
             // neither the window nor an agent is told "up to date" over it (#152 PR 5).
             let skipped = try self.skipped().count
+            let deferredSince = try meta(.fullCheckDeferredSince).flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
             return LibraryStatus(state: state, meetings: totals?.0 ?? 0, onDisk: listed ? folders.1 : nil,
                                  newestMeetingAt: totals?.1, checkedAt: checkedAt, unreadRecordings: folders.2 + skipped,
-                                 searchAvailable: searchAvailable)
+                                 searchAvailable: searchAvailable, fullCheckDeferredSince: deferredSince)
         }
     }
 
@@ -97,8 +98,11 @@ extension LibraryDatabase {
                 var lines = try query(sql + " ORDER BY rowid LIMIT ?", values + [.integer(Int64(limit) + 1)]) { Self.line($0, in: range) }
                 let next = lines.count > limit ? lines[limit].ordinal : nil
                 if lines.count > limit { lines.removeLast(lines.count - limit) }
-                return MeetingLinesPage(key: found, totalLines: header.lineCount, lines: lines, nextFromLine: next,
-                                        hiddenLines: header.hiddenLines, source: header.source)
+                var page = MeetingLinesPage(key: found, totalLines: header.lineCount, lines: lines, nextFromLine: next,
+                                            hiddenLines: header.hiddenLines, source: header.source)
+                page.screenshots = try screenshots(of: header.id)
+                page.marks = try marks(of: header.id)
+                return page
             }
         }
     }
@@ -161,12 +165,20 @@ extension LibraryDatabase {
     /// A meeting's list row.
     func listing(id: Int64) throws -> MeetingListing? {
         let people = try people(of: id)
-        return try query("SELECT key, name, started_at, duration, has_summary, line_count FROM meetings WHERE id = ?", [.integer(id)]) {
+        return try query("""
+            SELECT key, name, started_at, duration, has_summary, line_count,
+                   (SELECT count(*) FROM screenshots WHERE meeting_id = meetings.id),
+                   (SELECT count(*) FROM marks WHERE meeting_id = meetings.id)
+            FROM meetings WHERE id = ?
+            """, [.integer(id)]) {
             row -> MeetingListing? in
             guard let key = MeetingKey(rawValue: row.text(0)) else { return nil }
             let name = row.text(1)
-            return MeetingListing(key: key, title: name.isEmpty ? MeetingRecord.unnamedTitle : name, startedAt: row.optionalDate(2),
-                                  durationSeconds: row.double(3), people: people, hasSummary: row.int(4) != 0, lineCount: Int(row.int(5)))
+            var listing = MeetingListing(key: key, title: name.isEmpty ? MeetingRecord.unnamedTitle : name, startedAt: row.optionalDate(2),
+                                         durationSeconds: row.double(3), people: people, hasSummary: row.int(4) != 0, lineCount: Int(row.int(5)))
+            listing.screenshotCount = Int(row.int(6))
+            listing.markCount = Int(row.int(7))
+            return listing
         }.first ?? nil
     }
 
@@ -176,15 +188,44 @@ extension LibraryDatabase {
         }
     }
 
+    /// A meeting's screenshot rows (#209), in time order (unplaced ones last).
+    func screenshots(of id: Int64) throws -> [MeetingScreenshot] {
+        try query("""
+            SELECT n, file, offset_s, line, app, width, height, bytes, sha256, time_source FROM screenshots
+            WHERE meeting_id = ? ORDER BY offset_s IS NULL, offset_s, n
+            """, [.integer(id)]) { row in
+            MeetingScreenshot(number: Int(row.int(0)), file: row.text(1), offsetSeconds: row.optionalDouble(2),
+                              line: row.optionalInt(3).map(Int.init), app: row.optionalText(4),
+                              pixelWidth: row.optionalInt(5).map(Int.init), pixelHeight: row.optionalInt(6).map(Int.init),
+                              bytes: row.optionalInt(7).map(Int.init), sha256: row.optionalText(8), timeSource: row.text(9))
+        }
+    }
+
+    func marks(of id: Int64) throws -> [MeetingMark] {
+        try query("SELECT n, offset_s, line FROM marks WHERE meeting_id = ? ORDER BY offset_s IS NULL, offset_s, n",
+                  [.integer(id)]) { row in
+            MeetingMark(number: Int(row.int(0)), offsetSeconds: row.optionalDouble(1), line: row.optionalInt(2).map(Int.init))
+        }
+    }
+
+    /// The recordings folder the index was built from (`meta.root`); nil before its first listing.
+    func indexedRoot() throws -> String? { try meta(.root) }
+
     private func detail(of key: MeetingKey) throws -> MeetingDetail? {
         guard let header = try header(of: key), let listing = try listing(id: header.id) else { return nil }
+        let shots = try screenshots(of: header.id), marks = try marks(of: header.id)
         return try query("SELECT language, quality, audio, disclosure, indexed_at FROM meetings WHERE id = ?", [.integer(header.id)]) { row in
             MeetingDetail(listing: listing, language: row.optionalText(0), hiddenLines: header.hiddenLines, quality: row.optionalText(1),
                           // A form this build does not know (a newer status word) claims no audio rather than all of it.
                           audio: RecordingAudioAvailability(storageForm: row.text(2))
                               ?? RecordingAudioAvailability(status: .notListed, redetectable: []),
                           disclosure: row.optionalText(3), source: header.source, indexedAt: row.optionalDate(4))
-        }.first
+        }.first.map { detail in
+            var detail = detail
+            detail.screenshots = shots
+            detail.marks = marks
+            return detail
+        }
     }
 
     /// A `line_fts` row (rowid, text, speaker, source, start, end) as the meeting's line.

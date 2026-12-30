@@ -28,8 +28,24 @@ struct SetupView: View {
             || downloadState == .done
     }
 
-    private var systemAudioPermission: CapturePermission {
-        permissionManager.systemAudioSource == .coreAudioTap ? .systemAudioRecording : .screenRecording
+    private var rows: [PermissionPlanRow] {
+        PermissionPlan.onboardingRows(source: permissionManager.systemAudioSource)
+    }
+    private var mandatoryRows: [PermissionPlanRow] { rows.filter { $0.tier == .mandatory } }
+    private var optionalRows: [PermissionPlanRow] { rows.filter { $0.tier == .optional } }
+
+    @ViewBuilder
+    private func permissionRow(_ row: PermissionPlanRow) -> some View {
+        PermissionRow(
+            tile: row.kind.tile,
+            name: row.kind.displayName,
+            detail: row.kind.why,
+            status: permissionManager.status(for: row.kind),
+            pane: row.kind.pane,
+            skipped: row.tier == .optional ? permissionManager.skipped.contains(row.kind) : nil,
+            onSkip: row.tier == .optional ? { PermissionSkips.skip(row.kind, in: permissionManager) } : nil,
+            onGrant: { Task { await grantPermission(row.kind, using: permissionManager, origin: .onboarding) } }
+        )
     }
 
     private var canContinue: Bool {
@@ -68,46 +84,21 @@ struct SetupView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         hero
 
+                        // Every permission Parley can need, asked here and nowhere mid-flow (`PermissionPlan`,
+                        // docs/permissions.md). The system-audio row follows the capture method: the tap needs
+                        // System Audio Recording, not Screen Recording (#220).
                         SetupCard(header: "Required to record") {
-                            PermissionRow(
-                                tile: IconTile(systemImage: "mic.fill", color: .red),
-                                name: "Microphone",
-                                detail: "Record your voice during meetings",
-                                status: permissionManager.microphone,
-                                pane: .microphone,
-                                onGrant: { Task { await permissionManager.requestMicrophone() } }
-                            )
-                            Divider()
-                            // Follows the capture method: the tap needs System Audio Recording, not
-                            // Screen Recording (#220).
-                            PermissionRow(
-                                tile: systemAudioPermission.tile,
-                                name: systemAudioPermission.displayName,
-                                detail: systemAudioPermission.detail,
-                                status: permissionManager.status(of: systemAudioPermission),
-                                pane: systemAudioPermission.pane,
-                                onGrant: { Task { await grantPermission(systemAudioPermission, using: permissionManager) } }
-                            )
+                            ForEach(Array(mandatoryRows.enumerated()), id: \.element.kind) { index, row in
+                                if index > 0 { Divider() }
+                                permissionRow(row)
+                            }
                         }
 
                         SetupCard(header: "Optional") {
-                            PermissionRow(
-                                tile: IconTile(systemImage: "calendar", color: .orange),
-                                name: "Calendar",
-                                detail: "Suggest recording name from current meeting",
-                                status: permissionManager.calendar,
-                                pane: .calendar,
-                                onGrant: { Task { await permissionManager.requestCalendar() } }
-                            )
-                            Divider()
-                            PermissionRow(
-                                tile: IconTile(systemImage: "bell.badge.fill", color: .purple),
-                                name: "Notifications",
-                                detail: "Alert you when transcription finishes",
-                                status: permissionManager.notifications,
-                                pane: .notifications,
-                                onGrant: { Task { await permissionManager.requestNotifications() } }
-                            )
+                            ForEach(Array(optionalRows.enumerated()), id: \.element.kind) { index, row in
+                                if index > 0 { Divider() }
+                                permissionRow(row)
+                            }
                         }
 
                         SetupCard(header: "Recordings") {
@@ -526,6 +517,9 @@ struct PermissionRow: View {
     let detail: String
     let status: PermissionStatus
     let pane: PrivacyPane
+    /// An optional row's Skip (onboarding only): nil for a mandatory row; true once skipped (remembered).
+    var skipped: Bool? = nil
+    var onSkip: (() -> Void)? = nil
     let onGrant: () -> Void
 
     var body: some View {
@@ -550,8 +544,16 @@ struct PermissionRow: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
         case .notDetermined:
-            Button("Grant") { onGrant() }
-                .controlSize(.small)
+            HStack(spacing: 6) {
+                if skipped == true {
+                    Text("Skipped").font(.caption).foregroundStyle(.secondary)
+                } else if let onSkip {
+                    Button("Skip") { onSkip() }
+                        .controlSize(.small)
+                }
+                Button("Grant") { onGrant() }
+                    .controlSize(.small)
+            }
         case .denied:
             Button("Open Settings") { pane.open() }
                 .controlSize(.small)

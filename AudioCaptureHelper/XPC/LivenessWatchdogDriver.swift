@@ -19,7 +19,10 @@ final class LivenessWatchdogDriver {
     /// a promotion seen on a tick, or the bounded expiry — whichever comes first, once. Queue-confined.
     private var sleepPause = SleepPauseClock()
     private let outputActivity = OutputActivityProbe()
-    private let gateOpenLock = OSAllocatedUnfairLock<Bool>(initialState: true)
+    /// The last tick's gate reading and whether a tick saw nothing playing since the tap's last append
+    /// (`OutputIdleLatch`), under one lock: the tick writes both at once.
+    private struct GateState { var open = true; var idle = OutputIdleLatch() }
+    private let gateOpenLock = OSAllocatedUnfairLock<GateState>(initialState: GateState())
 
     var lastMicHeartbeatNanos: (() -> UInt64)?
     var lastSystemHeartbeatNanos: (() -> UInt64)?
@@ -41,7 +44,13 @@ final class LivenessWatchdogDriver {
     var fullWakeProbe: (() -> Bool?)?
     /// The last tick's gate reading. Cheap and lock-only, so `trackHealth()` (H6) can read it from
     /// the audio queue; the probe itself is a HAL read and must not run there.
-    var lastGateOpen: Bool { gateOpenLock.withLock { $0 } }
+    var lastGateOpen: Bool { gateOpenLock.withLock { $0.open } }
+    /// The tap append's gate read, in one lock: the last tick's gate reading, and the idle readings since the last call,
+    /// taken (cleared). The pad that covers an idle stretch is not counted as a delivery deficit (`PadRatioMonitor`), and
+    /// a pause in the tap's IO with nothing idle seen is raised (`TapIOPauses`). Lock-only.
+    func takeTapGate() -> (open: Bool, idle: OutputIdleLatch.Reading) {
+        gateOpenLock.withLock { ($0.open, $0.idle.take()) }
+    }
 
     private static func freshMonitors() -> [CaptureTrack: TrackLivenessMonitor] {
         [.mic: TrackLivenessMonitor(track: CaptureTrack.mic.rawValue),
@@ -81,6 +90,8 @@ final class LivenessWatchdogDriver {
         queue.async { [weak self] in
             guard let self else { return }
             self.sleepPause.pause(nowNanos: now, expiryStartsNow: expiryStartsNow, from: source)
+            // Nothing is captured while asleep: the tap's pause across it is not one to raise.
+            self.gateOpenLock.withLock { $0.idle.noteSleep() }
             for track in CaptureTrack.allCases { self.monitors[track]?.pause() }
         }
     }
@@ -160,6 +171,7 @@ final class LivenessWatchdogDriver {
         timer?.cancel(); timer = nil
         monitors = Self.freshMonitors()
         sleepPause = SleepPauseClock()
+        gateOpenLock.withLock { $0.idle.reset() }
     }
 
     private func tick() {
@@ -173,7 +185,7 @@ final class LivenessWatchdogDriver {
             resume(work, reason: "implicit wake: \(reason)")
         }
         let gateOpen = outputActivity.othersRunningOutput()
-        gateOpenLock.withLock { $0 = gateOpen }
+        gateOpenLock.withLock { $0.open = gateOpen; $0.idle.tick(gateOpen: gateOpen) }
         // Paused for sleep (a DarkWake tick): nothing is expected of either track — the app records the
         // sleep as a capture gap (final review H-M4). The 2 s cap in accountGate bounds the first tick after
         // the pause.

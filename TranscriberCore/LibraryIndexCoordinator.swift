@@ -37,9 +37,26 @@ public final class LibraryIndexGate: LibraryIndexGating, @unchecked Sendable {
 ///   finish, that next pass lists everything, whatever the event named (#152 PR 5 review).
 /// - Every pass that ends is announced (`passesEnded`): the Meetings window follows the index while it is open, whoever
 ///   asked for the pass.
+/// - Hot (`ProcessingPolicy`): a day folder's pass still runs, in the background (a stat and a parse per file: a
+///   recording that just finished must appear). Only the full check of the whole folder waits, for the Mac to cool or
+///   `fullCheckBound` at most, then runs in the background anyway. While it waits the menu says so
+///   (`ProcessingThrottle.setDeferred`) and the index records it (`LibraryIndexing.noteFullCheckDeferred`), so the
+///   Meetings window and an agent never read the index as the whole folder. Low Power Mode alone: passes run in the
+///   background.
+///
+/// `@unchecked Sendable`: every mutable property is read and written only under `lock`; `indexer`, `gate`, `throttle`,
+/// `sleep` and `resolver` are immutable and thread-safe themselves; `conditionsObservation` is set once in `init`.
 public final class LibraryIndexCoordinator: @unchecked Sendable {
     private let indexer: any LibraryIndexing
     private let gate: LibraryIndexGate
+    /// The thermal and Low Power policy (`ProcessingThrottle`): hot, the full check waits (at most `fullCheckBound`); Low
+    /// Power Mode, passes run at background priority.
+    private let throttle: ProcessingThrottle
+    /// The throttle's word on a change; held for the coordinator's life.
+    private var conditionsObservation: ProcessingThrottle.Observation?
+    /// The conditions a pass was last decided under: only their change re-runs `advance`. A lock of its own, never held
+    /// while calling out: the throttle tells its observers synchronously, and `advance` tells the throttle under `lock`.
+    private let lastConditions = OSAllocatedUnfairLock<DeviceConditions?>(initialState: nil)
 
     private let lock = NSLock()
     /// The recordings folder, as the app last set it. A value: a pass never reads the app's configuration.
@@ -47,8 +64,23 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// `root` as it is on disk (a symlink, `/var` → `/private/var`), once resolved: a file the app names by it is the
     /// library's too.
     private var realRoot: URL?
-    private var pending: LibraryReconcile.Scope?
+    /// What is asked for and not yet read: the whole folder, and day folders. Kept apart so that, while the full check
+    /// waits for a cooler Mac, the day folders asked for (a recording just written) are still read.
+    private var pendingFull = false
+    private var pendingDays: Set<String> = []
     private var running = false
+    /// The index is being told that the full check waits (`noteFullCheckDeferred`): no pass starts until it is, so the
+    /// note never lands after the full pass that clears it.
+    private var noting = false
+    /// Since when the full check has waited for the Mac to cool; nil while none waits.
+    private var fullCheckDeferredSince: Date?
+    /// The full check waited `fullCheckBound`: it runs now, hot or not.
+    private var fullCheckDue = false
+    /// Which deferral is current: a bound that runs out for an older one does nothing.
+    private var deferralGeneration: UInt64 = 0
+    /// The longest the full check waits for a cooler Mac (awake time).
+    private let fullCheckBound: Duration
+    static let defaultFullCheckBound: Duration = .seconds(600)
     /// The last pass did not finish (a folder did not answer, the index could not be written, a recording stopped it):
     /// the next one lists everything.
     private var widen = false
@@ -72,26 +104,53 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     /// `root`: the recordings folder (`recording_directory`) as it is now; nil when there is none to read. The app's
     /// configuration lives on the main actor and a pass does not: the coordinator is handed the folder as a value, here
     /// and by `setRoot` whenever it changes, and never asks for it.
-    public convenience init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?) {
+    public convenience init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?, throttle: ProcessingThrottle = .shared) {
         self.init(indexer: indexer, gate: gate, root: root, holdBound: Self.defaultHoldBound,
-                  sleep: { try? await SuspendingClock().sleep(for: $0) })
+                  sleep: { try? await SuspendingClock().sleep(for: $0) }, throttle: throttle)
     }
 
-    /// `holdBound` / `sleep`: how long `holdForWatcher` waits for the watcher, on what clock (tests).
+    /// `holdBound` / `sleep`: how long `holdForWatcher` waits for the watcher, on what clock (tests). `fullCheckBound`:
+    /// how long a full check waits for a cooler Mac, on the same clock.
     init(indexer: any LibraryIndexing, gate: LibraryIndexGate, root: URL?, holdBound: Duration,
-         sleep: @escaping @Sendable (Duration) async -> Void) {
+         sleep: @escaping @Sendable (Duration) async -> Void, fullCheckBound: Duration = defaultFullCheckBound,
+         throttle: ProcessingThrottle = .shared) {
         self.indexer = indexer
         self.gate = gate
+        self.throttle = throttle
         self.root = root
         self.holdBound = holdBound
         self.sleep = sleep
+        self.fullCheckBound = fullCheckBound
         resolveRealPath(of: root)
+        // The Mac cooling (or heating) decides again: a pass deferred while hot starts once it is not.
+        // Never `lock` here, and never `advance` on the caller's thread: the throttle calls this from wherever the change
+        // was made — `advance` itself, under `lock`, when it says the full check waits.
+        conditionsObservation = throttle.observe { [weak self] snapshot in
+            guard let self else { return }
+            let changed = self.lastConditions.withLock { last -> Bool in
+                defer { last = snapshot.conditions }
+                return last != snapshot.conditions
+            }
+            if changed { DispatchQueue.global(qos: .utility).async { [weak self] in self?.advance() } }
+        }
+    }
+
+    deinit {
+        conditionsObservation?.cancel()
     }
 
     /// A day folder (or everything) may have changed.
     public func request(_ scope: LibraryReconcile.Scope = .all) {
-        lock.withLock { pending = pending?.union(scope) ?? scope }
+        lock.withLock { add(scope) }
         advance()
+    }
+
+    /// Under the lock.
+    private func add(_ scope: LibraryReconcile.Scope) {
+        switch scope {
+        case .all: pendingFull = true
+        case .days(let days): pendingDays.formUnion(days)
+        }
     }
 
     /// The app wrote `file` (a transcript, its summary): its day folder may have changed. Nothing for a file outside the
@@ -194,7 +253,7 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     public func watcherLive() {
         lock.withLock {
             waitingForWatcher = false
-            pending = .all
+            pendingFull = true
         }
         advance()
     }
@@ -209,19 +268,38 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
     public func settled() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let idle = lock.withLock { () -> Bool in
-                if running { waiters.append(continuation) }
-                return !running
+                let busy = running || noting
+                if busy { waiters.append(continuation) }
+                return !busy
             }
             if idle { continuation.resume() }
         }
     }
 
+    /// What `advance` decided, under its lock.
+    private enum Next {
+        case pass(URL, LibraryReconcile.Scope)
+        /// Tell the index the full check waits, since this date; then decide again.
+        case note(Date)
+        case nothing
+    }
+
     /// The one place a pass ends and the next is decided, under one lock: there is never a moment where a finished pass
     /// has a follow-up waiting and the coordinator looks settled.
-    private func advance(finished end: LibraryIndexer.Outcome.End? = nil) {
+    private func advance(finished end: LibraryIndexer.Outcome.End? = nil, noted: Bool = false) {
         var settledWaiters: [CheckedContinuation<Void, Never>] = []
         var announce: [AsyncStream<Void>.Continuation] = []
-        let start = lock.withLock { () -> (URL, LibraryReconcile.Scope)? in
+        // Hot: the full check waits until the Mac cools, at most `fullCheckBound` (`ProcessingPolicy`); a day folder's
+        // pass runs in the background. In Low Power Mode everything runs in the background. Decided and recorded under
+        // the lock from one reading of the conditions: a change that lands after it is seen by the observer as a
+        // change, and decides again.
+        var plan = ProcessingPolicy.plan(for: .libraryIndex, under: .normal)
+        var startBound: UInt64?
+        var deferredNow = false
+        let next = lock.withLock { () -> Next in
+            let conditions = throttle.conditions
+            lastConditions.withLock { $0 = conditions }
+            plan = ProcessingPolicy.plan(for: .libraryIndex, under: conditions)
             // A pass a recording stopped (`.paused`) asks for nothing here: the return to idle reconciles everything.
             // A pass that did not finish leaves part of the library unlisted: the next event lists everything.
             if let end {
@@ -229,27 +307,97 @@ public final class LibraryIndexCoordinator: @unchecked Sendable {
                 if end != .finished { widen = true }
                 announce = Array(listeners.values)
             }
-            guard !running else { return nil }
-            if var scope = pending, gate.mayIndex, !waitingForWatcher {
-                pending = nil
-                // No recordings folder: nothing to reconcile, and nothing to keep asking about.
-                if let root {
-                    if widen { scope = .all }
-                    widen = false
-                    running = true
-                    return (root, scope)
-                }
+            if noted { noting = false }
+            defer {
+                // Said only while it is the heat that holds it: while Parley records, the gate holds every pass.
+                deferredNow = fullCheckDeferredSince != nil && gate.mayIndex
+                throttle.setDeferred(.libraryIndex, deferredNow)
             }
-            settledWaiters = waiters
-            waiters = []
-            return nil
+            guard !running, !noting else { return .nothing }
+            let next = decide(plan: plan, startBound: &startBound)
+            if case .nothing = next {
+                settledWaiters = waiters
+                waiters = []
+            }
+            return next
         }
         announce.forEach { $0.yield() }
         settledWaiters.forEach { $0.resume() }
-        guard let (root, scope) = start else { return }
-        Task.detached(priority: .utility) { [self] in
-            let outcome = await indexer.reconcile(root: root, scope: scope)
-            advance(finished: outcome.end)
+        if let generation = startBound { armFullCheckBound(generation) }
+        switch next {
+        case .nothing:
+            return
+        case .note(let since):
+            Logger.library.info("Library index: the full check waits until the Mac cools down (day folders are still read)")
+            Task.detached(priority: .utility) { [self] in
+                await indexer.noteFullCheckDeferred(since: since)
+                advance(noted: true)
+            }
+        case .pass(let root, let scope):
+            Task.detached(priority: plan.taskPriority) { [self] in
+                let outcome = await PerformanceSignposts.interval(PerformanceSignposts.Stage.libraryPass) {
+                    await indexer.reconcile(root: root, scope: scope)
+                }
+                advance(finished: outcome.end)
+            }
+        }
+    }
+
+    /// Under the lock, with no pass running: the next pass, a note that the full check waits, or nothing.
+    private func decide(plan: ProcessingPlan, startBound: inout UInt64?) -> Next {
+        guard pendingFull || !pendingDays.isEmpty, gate.mayIndex, !waitingForWatcher else { return .nothing }
+        // No recordings folder: nothing to reconcile, and nothing to keep asking about.
+        guard let root else {
+            pendingFull = false
+            pendingDays = []
+            return .nothing
+        }
+        let wantsFull = pendingFull || widen
+        if wantsFull, plan.start == .untilCooler, !fullCheckDue {
+            // The full check waits. A deferral that starts now is bounded, and recorded before any pass runs.
+            pendingFull = true
+            widen = false
+            if fullCheckDeferredSince == nil {
+                let since = Date()
+                fullCheckDeferredSince = since
+                deferralGeneration += 1
+                startBound = deferralGeneration
+                noting = true
+                return .note(since)
+            }
+            guard !pendingDays.isEmpty else { return .nothing }
+            let days = pendingDays
+            pendingDays = []
+            running = true
+            return .pass(root, .days(days))
+        }
+        let scope: LibraryReconcile.Scope = wantsFull ? .all : .days(pendingDays)
+        pendingDays = []
+        if wantsFull {
+            pendingFull = false
+            widen = false
+            fullCheckDeferredSince = nil
+            fullCheckDue = false
+            deferralGeneration += 1
+        }
+        running = true
+        return .pass(root, scope)
+    }
+
+    /// The full check's wait for a cooler Mac ends after `fullCheckBound` of awake time: it then runs, in the background.
+    private func armFullCheckBound(_ generation: UInt64) {
+        let bound = fullCheckBound, sleep = sleep
+        Task.detached(priority: .utility) { [weak self] in
+            await sleep(bound)
+            guard let self else { return }
+            let due = self.lock.withLock { () -> Bool in
+                guard self.deferralGeneration == generation, self.fullCheckDeferredSince != nil else { return false }
+                self.fullCheckDue = true
+                return true
+            }
+            guard due else { return }
+            Logger.library.notice("Library index: the full check waited its bound for the Mac to cool; running it in the background")
+            self.advance()
         }
     }
 }

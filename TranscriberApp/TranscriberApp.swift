@@ -59,6 +59,14 @@ final class LaunchGate {
         // Folder access is NOT checked here — the user hasn't confirmed their
         // recording directory until they click Continue in the setup window.
         // Folder TCC is verified in SetupView.verifyFolderAccess() on Continue.
+        // Every launch knows the whole state, optional rows included (no window for those: the menu and Settings read
+        // them).
+        let report = permissionManager.launchReport()
+        Logger.permissions.notice("""
+            Launch permission check — mandatory missing: \(report.missingMandatory.map(\.rawValue), privacy: .public), \
+            optional missing: \(report.missingOptional.map(\.rawValue), privacy: .public), \
+            skipped: \(report.skippedOptional.map(\.rawValue), privacy: .public)
+            """)
         switch CaptureReadiness.launchDecision(
             onboardingCompleted: onboarded,
             missing: permissionManager.missingRequired,
@@ -131,6 +139,8 @@ struct TranscriberApp: App {
     /// Meeting sensing (#118): senses nothing until `activate()`, which runs only after launch recovery
     /// and the permission gate.
     private let meetingPresenter: MeetingPromptPresenter
+    /// Meeting screenshots (#209): the shortcut while recording, the menu row, the icon's discreet confirmation.
+    private let screenshots: ScreenshotController
     /// Sleep and wake forwarded to the coordinator for the app's lifetime (§8.10); a volume mount and a wake retry
     /// the pending sessions; the power-off notice only notes the termination's kind and marks a transcript being
     /// finished — the stop happens when the quit itself arrives (L review 110).
@@ -175,6 +185,9 @@ struct TranscriberApp: App {
                     // Auto-summarize after rename completes (so summary has real speaker names), on the
                     // transcript's path as the panel left it: a renamed session's new one (#357).
                     MenuView.autoSummarize(jsonPath: finalPath, config: config)
+                    // The one after-call Screen Recording offer, once ever, now that Parley is idle (#209, §3.3): after
+                    // the summary has started, and never in this callback (`afterCall` presents it on a later turn).
+                    ScreenshotController.shared?.afterCall()
                 }
             },
             onSystemAudioPermissionDenied: {
@@ -185,7 +198,14 @@ struct TranscriberApp: App {
             },
             notifyAlarm: { alarm in CaptureAlarmWindowController.shared.notify(alarm) }
         )
-        _launchGate = State(initialValue: LaunchGate(captureClient: client))
+        let gateForLaunch = LaunchGate(captureClient: client)
+        _launchGate = State(initialValue: gateForLaunch)
+        // No surprise prompts (`PermissionPromptPolicy`): every prompt asks what Parley is doing first.
+        let activityCoordinator = coordinator
+        gateForLaunch.permissionManager.activity = { @MainActor in
+            PermissionActivity.of(isIdle: state.isIdle, startInFlight: activityCoordinator.isStartInFlight)
+        }
+        PermissionSkips.load(into: gateForLaunch.permissionManager)
         Self.busyCoordinator = coordinator
         // An import waits while a Record is being named (the dialog would commit a start that stops it).
         coordinator.isNamingRecording = { SessionNameWindowController.shared.isShowing }
@@ -196,6 +216,14 @@ struct TranscriberApp: App {
         }
         // Before the helper is asked to capture: the Meetings window's playback stops and the library index pauses (#152).
         coordinator.onCaptureWillStart = { LibraryWindowController.shared.captureWillStart() }
+        // No surprise prompts: a start opens only the streams whose permission is granted, read fresh (the helper's
+        // own preflight for System Audio Recording), never requested; the side left out alarms and the repair window
+        // lists it after the start (`CaptureStreamPlan`). A recording never waits for a permission.
+        let streamPermissions = gateForLaunch.permissionManager
+        coordinator.decideCaptureStreams = { @MainActor source in
+            await streamPermissions.refresh(CaptureReadiness.required(for: source))
+            return CaptureStreamPlan.decide(source: source) { streamPermissions.status(of: $0) }
+        }
         systemEvents = SystemEventObserver(coordinator: coordinator, libraryMayHaveChanged: { volumeMounted in
             LibraryIndexService.built?.folderMayHaveChanged(volumeMounted: volumeMounted)
         })
@@ -207,6 +235,10 @@ struct TranscriberApp: App {
             appState: state, configManager: ConfigManager.shared, coordinator: coordinator,
             launcher: recordingLauncher, calendarService: calendarService
         )
+        let sensing = meetingPresenter
+        screenshots = ScreenshotController(coordinator: coordinator, appState: state, configManager: ConfigManager.shared,
+                                           permissions: _launchGate.wrappedValue.permissionManager,
+                                           micHolders: { sensing.micHolders })
 
         // FluidAudio offline and off stderr from the start, CLI included (#351, #343).
         FluidAudioRuntime.configure()
@@ -231,6 +263,9 @@ struct TranscriberApp: App {
         RenameWindowController.shared.onSessionRenamed = { renamingCoordinator.transcriptRenamed(from: $0, to: $1) }
         // A name chosen during the recording that its finish could not apply (#358): the dialog starts from it.
         RenameWindowController.shared.unappliedSessionName = { renamingCoordinator.unappliedSessionName(forTranscript: $0) }
+        // Who the calendar invite lists (#408): the re-detect count and the names the cards offer. Never in the CLI.
+        let rosterCalendar = calendarService
+        RenameWindowController.shared.rosterLookup = { await rosterCalendar.roster(for: $0, sessionName: $1) }
 
         // Single-instance guard (#109): the crash-recovery LaunchAgent can make launchd spawn a
         // duplicate GUI copy while a user-launched instance is already running. Keep only the oldest
@@ -256,6 +291,11 @@ struct TranscriberApp: App {
 
         UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
 
+        // Apple Events (#209, §3.7): the sdef's commands reach the app through this one bridge.
+        ParleyScripting.shared = ParleyScripting(coordinator: coordinator, appState: state, launcher: recordingLauncher,
+                                                 screenshots: screenshots, permissions: launchGate.permissionManager,
+                                                 launchReady: { [gate = launchGate] in gate.permissionsReady })
+
         PermissionRepairWindowController.shared.configure(
             permissionManager: launchGate.permissionManager, captureClient: client, appState: appState
         )
@@ -279,12 +319,31 @@ struct TranscriberApp: App {
         // Decoded audio a crashed or killed run left in the temp folder (up to ~2.3 GB for a two-hour call's re-detect): exact scratch
         // names only, older than this process, nothing while another Parley runs. Off the main actor, after the CLI check.
         Task.detached(priority: .background) { TemporaryAudioSweep.runAtLaunch() }
+        // Thermal and Low Power (`ProcessingPolicy`): the menu's line while work waits for a cooler Mac. The throttle is
+        // fed by `ProcessInfo`'s notifications (no polling); each change reads its latest snapshot on the main actor.
+        Self.processingNoticeObservation = ProcessingThrottle.shared.observe { _ in
+            Task { @MainActor in
+                let line = ProcessingNotice.menuLine(ProcessingThrottle.shared.snapshot)
+                if state.processingNotice != line { state.processingNotice = line }
+            }
+        }
         // A recordings folder a cloud service syncs uploads the meetings off the Mac: said in the menu, and once as a
         // notification (`RecordingsFolderSync`). Never moves anything.
         let syncCheckConfig = ConfigManager.shared
         RecordingsFolderSyncCheck.attach(state)
-        Task { @MainActor in
-            await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: LaunchGate.isOnboarded)
+        // Not before onboarding: on a fresh install the Documents folder's prompt would come before Setup shows
+        // which folder it is for (Setup checks the folder itself, its Continue asks for access, and
+        // `SetupWindowController` runs this check once Setup is done).
+        // A Local Network check a busy Save owed (`LocalNetworkProbe`): at launch, while idle, after onboarding.
+        let probeSummary = ConfigManager.shared.config.summary
+        LocalNetworkProbe.atLaunch(
+            current: probeSummary?.enabled == true ? probeSummary?.endpoint : nil,
+            activity: PermissionActivity.of(isIdle: state.isIdle, startInFlight: false),
+            onboarded: LaunchGate.isOnboarded)
+        if PermissionPromptPolicy.mayTouchRecordingsFolderAtLaunch(onboarded: LaunchGate.isOnboarded) {
+            Task { @MainActor in
+                await RecordingsFolderSyncCheck.refresh(appState: state, configManager: syncCheckConfig, announce: true)
+            }
         }
 
         Task.detached(priority: .background) {
@@ -395,6 +454,9 @@ struct TranscriberApp: App {
             }
         }
     }
+
+    /// The menu's thermal / Low Power line follows the throttle for the app's life.
+    private static var processingNoticeObservation: ProcessingThrottle.Observation?
 
     // MARK: - Crash protection (L3, L11)
 
@@ -632,7 +694,7 @@ struct TranscriberApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Parley", systemImage: appState.menuBarIcon) {
+        MenuBarExtra {
             if launchGate.permissionsReady {
                 MenuView(
                     appState: appState,
@@ -646,6 +708,22 @@ struct TranscriberApp: App {
             } else {
                 SetupRequiredPanel(launchGate: launchGate, configManager: configManager)
             }
+        }
+        label: {
+            // A shot taken: the glyph for a second; one refused: a dot until the menu opens (#209, §3.5). Never a sound.
+            Group {
+                if screenshots.indicator.badge {
+                    HStack(spacing: 1) {
+                        Image(systemName: screenshots.indicator.icon(base: appState.menuBarIcon))
+                        Image(systemName: ScreenshotIndicator.badgeSymbol).font(.system(size: 5))
+                    }
+                } else {
+                    Image(systemName: screenshots.indicator.icon(base: appState.menuBarIcon))
+                }
+            }
+            // The title `MenuBarExtra("Parley", …)` gave it before the label became a view: what VoiceOver says.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Parley")
         }
         // .window (not .menu): the panel is the app's face — status header, live
         // timer, prominent record button. See docs/design/design-system-0.8.x.md.

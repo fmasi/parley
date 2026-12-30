@@ -182,6 +182,12 @@ public struct MeetingDetailPresentation: Equatable, Sendable {
     public let agentRead: String?
     /// The file on disk is not the one the index read: the window says so and queues its folder.
     public let changedSinceRead: Bool
+    /// Screenshots, marks and refused presses by the line they sit on (#209); those with no line are listed after the
+    /// transcript (`unplacedScreenshots`).
+    public var screenshotsByLine: [Int: [MeetingScreenshot]] = [:]
+    public var marksByLine: [Int: [MeetingMark]] = [:]
+    public var refusalsByLine: [Int: [MeetingScreenshotRefusal]] = [:]
+    public var unplacedScreenshots: [MeetingScreenshot] = []
 
     /// `indexed`: what the index holds for the meeting; nil when not known.
     public static func make(_ content: MeetingDetailContent, indexed: MeetingLookup<MeetingDetail>?,
@@ -208,5 +214,16 @@ public struct MeetingDetailPresentation: Equatable, Sendable {
             hiddenLines: LibraryWindowText.hiddenLines(record.hiddenLineCount),
             agentRead: LibraryWindowText.readByAgent(disclosure: record.disclosure, locale: locale, timeZone: timeZone),
             changedSinceRead: changed)
+            .placingScreenshots(of: record)
+    }
+
+    func placingScreenshots(of record: MeetingRecord) -> MeetingDetailPresentation {
+        var copy = self
+        for shot in record.screenshots {
+            if let line = shot.line { copy.screenshotsByLine[line, default: []].append(shot) } else { copy.unplacedScreenshots.append(shot) }
+        }
+        for mark in record.marks { if let line = mark.line { copy.marksByLine[line, default: []].append(mark) } }
+        for refusal in record.screenshotRefusals { if let line = refusal.line { copy.refusalsByLine[line, default: []].append(refusal) } }
+        return copy
     }
 }

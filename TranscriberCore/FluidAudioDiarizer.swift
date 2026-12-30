@@ -92,6 +92,8 @@ public actor FluidAudioDiarizer: ExactCountClustering, SpeakerEmbedding, ModelRe
     ///   count. When given, `forcedSpeakerCount` is not read.
     /// Segmentation windows per Core ML call. Fixed, not a config key: it changes memory only, never the output.
     public static let segmentationBatchSize = 8
+    /// `clustering.warmStartFa`, pinned to FluidAudio 0.18.7's 0.07 (see `makeOfflineConfig`).
+    public static let warmStartFa = 0.07
 
     public nonisolated func makeOfflineConfig(forcedSpeakerCount: Int? = nil, exactSpeakerCount: Int? = nil) -> OfflineDiarizerConfig {
         var config = OfflineDiarizerConfig(embeddingExcludeOverlap: excludeOverlap)
@@ -104,6 +106,11 @@ public actor FluidAudioDiarizer: ExactCountClustering, SpeakerEmbedding, ModelRe
         // embeddings (AMI ES2004a and a 30-min file, GPU and Neural Engine) at about 300 MB less peak footprint,
         // in about the same time (gotcha 104, docs/parameters.md).
         config.segmentation.batchSize = Self.segmentationBatchSize
+        // FluidAudio 0.18.8 moved the community clustering default `warmStartFa` 0.07 -> 0.1 (its #1277). On the AMI
+        // re-detect harness that over-split single-speaker channels on its own (7 own over-splits against 2, and 1
+        // regrouped voice recovered against 6), so Parley keeps the value it was measured with (gotcha 126).
+        // Clustering only: not part of `preparationIdentity` or any cache key, so an analysis is shared as before.
+        config.clustering.warmStartFa = Self.warmStartFa
         if let clusteringThreshold {
             config.clustering.threshold = clusteringThreshold
         }

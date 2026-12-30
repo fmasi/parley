@@ -133,9 +133,14 @@ public struct LibraryStatus: Equatable, Sendable {
     public let unreadRecordings: Int
     /// Whether `search` can run (FTS5 probed at open).
     public let searchAvailable: Bool
+    /// Since when the full check of the folder has waited for the Mac to cool (a hot Mac, `ProcessingPolicy`); nil when
+    /// none waits. While it waits, recordings changed outside Parley (added, moved, edited) may be missing: an answer
+    /// from the index is not the whole folder's.
+    public let fullCheckDeferredSince: Date?
 
     public init(state: State, meetings: Int, onDisk: Int?, newestMeetingAt: Date?, checkedAt: Date?,
-                unreadRecordings: Int, searchAvailable: Bool) {
+                unreadRecordings: Int, searchAvailable: Bool, fullCheckDeferredSince: Date? = nil) {
+        self.fullCheckDeferredSince = fullCheckDeferredSince
         self.state = state
         self.meetings = meetings
         self.onDisk = onDisk
@@ -179,6 +184,9 @@ public struct MeetingListing: Equatable, Sendable {
     public let hasSummary: Bool
     /// Visible lines.
     public let lineCount: Int
+    /// The screenshots the user took and the moments they marked (#209), so an agent sees from a list that there are some.
+    public var screenshotCount = 0
+    public var markCount = 0
 
     public init(key: MeetingKey, title: String, startedAt: Date?, durationSeconds: Double, people: [MeetingRecord.Person],
                 hasSummary: Bool, lineCount: Int) {
@@ -195,6 +203,8 @@ public struct MeetingListing: Equatable, Sendable {
     public init(_ record: MeetingRecord, hasSummary: Bool) {
         self.init(key: record.key, title: record.title, startedAt: record.startedAt, durationSeconds: record.durationSeconds,
                   people: record.people, hasSummary: hasSummary, lineCount: record.lines.count)
+        screenshotCount = record.screenshots.count
+        markCount = record.marks.count
     }
 
     /// Whether one of its people is `person` (`MeetingRecord.Person.matches(person:)`).
@@ -216,6 +226,9 @@ public struct MeetingDetail: Equatable, Sendable {
     public let source: SourceStamp?
     /// When the index read it; nil for a record read straight from disk.
     public let indexedAt: Date?
+    /// The meeting's screenshots and marked moments (#209), each on its line.
+    public var screenshots: [MeetingScreenshot] = []
+    public var marks: [MeetingMark] = []
 
     public init(listing: MeetingListing, language: String?, hiddenLines: Int, quality: String?, audio: RecordingAudioAvailability,
                 disclosure: String?, source: SourceStamp?, indexedAt: Date?) {
@@ -233,6 +246,8 @@ public struct MeetingDetail: Equatable, Sendable {
         self.init(listing: MeetingListing(record, hasSummary: hasSummary), language: record.language,
                   hiddenLines: record.hiddenLineCount, quality: record.qualityLine, audio: record.audio,
                   disclosure: record.disclosure, source: source, indexedAt: indexedAt)
+        screenshots = record.screenshots
+        marks = record.marks
     }
 }
 
@@ -353,6 +368,10 @@ public struct MeetingLinesPage: Equatable, Sendable {
     public let hiddenLines: Int
     /// The transcript's stamp the lines were read from: their ordinals hold for that version.
     public let source: SourceStamp?
+    /// The meeting's screenshots and marked moments (#209), all of them whatever the page, for the marker lines
+    /// `get_transcript` prints where they fall.
+    public var screenshots: [MeetingScreenshot] = []
+    public var marks: [MeetingMark] = []
 
     public init(key: MeetingKey, totalLines: Int, lines: [MeetingRecord.Line], nextFromLine: Int?, hiddenLines: Int,
                 source: SourceStamp?) {

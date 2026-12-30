@@ -108,6 +108,11 @@ public final class TranscriptionRunner {
     var leftoverRemoval: @Sendable ([URL]) -> Void = { TranscriptionRunner.removeLeftoverWAVs($0) }
     private enum SetupFailure: Error { case forTesting }
 
+    /// The thermal and Low Power policy (`ProcessingPolicy`, `.fileTranscription`): a file's echo cancellation and far-end
+    /// lift run at its QoS (utility at most while hot or in Low Power Mode). Its ASR and diarization run in the caller's
+    /// task, at the caller's priority. Tests hand in their own.
+    public var throttle: ProcessingThrottle = .shared
+
     private let wavHeaderSize = 44
     private var detectedLanguages: [String] = []
 
@@ -247,7 +252,7 @@ public final class TranscriptionRunner {
                             .appendingPathComponent("parley-mic-aec-\(UUID().uuidString).wav")
                         do {
                             let system = segmentPair.system
-                            let record = try await ChunkProcessor.offThePool(qos: config.resolvedQos) {
+                            let record = try await ChunkProcessor.offThePool(qos: throttle.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
                                 try canceller.cancelEcho(micURL: micPath, systemURL: system, outputURL: cleaned)
                             }
                             echoRecords.append(record)
@@ -264,7 +269,7 @@ public final class TranscriptionRunner {
                         echoFailures += 1
                     }
                     if let lift = await Self.farEndLift(cancelled: cancelled, micURL: micPath, systemURL: segmentPair.system,
-                                                        qos: config.resolvedQos) {
+                                                        qos: throttle.plan(for: .fileTranscription, configuredQoS: config.resolvedQos).qos) {
                         liftRecords.append((index, lift))
                     }
                     let micResult = try await transcribeStream(
@@ -578,6 +583,8 @@ public final class TranscriptionRunner {
         speakerPrints: SpeakerChunkPrints? = nil
     ) async throws -> TranscriptionResult {
         if let d = finalizeDelayForTesting { try await Task.sleep(for: d) }
+        let signpost = PerformanceSignposts.begin(PerformanceSignposts.Stage.finalize, count: sessionState.chunks.count)
+        defer { PerformanceSignposts.end(PerformanceSignposts.Stage.finalize, signpost) }
         let startTime = ContinuousClock.now
 
         // 1. Speaker reconciliation — chunks must be in recording order so the reconciler's
@@ -791,6 +798,20 @@ public final class TranscriptionRunner {
                                                                              detail: "the recording folder did not answer within \(Int(folderReadSeconds)) s")))
         }
 
+        // 6b. The screenshots and marked moments (#209, spec §6.3): the session's journal and the images beside it, looked at
+        // on the folder's queue, bounded. A look that does not answer is a processing issue, the journal is kept for the next
+        // finalize, and the write carries the blocks the transcript on disk holds (a re-run), never drops them.
+        let screenshotLook = await folderReads.read("transcript: screenshots", folder: outputDirectory.path,
+                                                    key: outputDirectory.path + "#finalize-shots:" + sessionId, seconds: folderReadSeconds, {
+            ScreenshotFolder.look(sessionID: sessionId, in: outputDirectory, transcriptURL: transcriptURL)
+        })
+        if screenshotLook == nil {
+            Logger.files.error("The screenshots' look did not answer within \(self.folderReadSeconds, privacy: .public) s — the journal is kept for the next finalize")
+            finalizeIssues.append(SessionIssue(chunk: nil, issue: ChunkIssue(
+                code: .screenshotsNotRead, track: nil, count: nil,
+                detail: "the recording folder did not answer within \(Int(folderReadSeconds)) s")))
+        }
+
         // 7. Assemble JSON
         let totalEchoFlagged = sessionState.chunks.reduce(0) { $0 + $1.echoSegmentsFlagged }
         let processingIssues = Self.processingIssueDictionaries(chunks: sortedChunks, sessionIssues: sessionState.issues + finalizeIssues)
@@ -821,6 +842,16 @@ public final class TranscriptionRunner {
             writtenAt: Date()
         )
 
+        // 7-shots. The look above, folded into the record with the merger's placement (§4).
+        if let screenshotLook {
+            var metadata = json["metadata"] as? [String: Any] ?? [:]
+            ScreenshotMetadata.apply(screenshotLook.look, sessionID: sessionId,
+                                     chunkStarts: ScreenshotTimeline.chunkStarts(sortedChunks),
+                                     meetingStart: sessionState.meetingStart,
+                                     previousMetadata: screenshotLook.previousMetadata, to: &metadata)
+            json["metadata"] = metadata
+        }
+
         // 7a. Speaker memory (#68): the prints this recording's chunks gave, pooled per speaker under the
         // transcript's labels. Only its own (the processor's of THIS session), only its chunks', only
         // rows the transcript has. The transcript gets a random reference and nothing else of a print;
@@ -849,9 +880,14 @@ public final class TranscriptionRunner {
         // it leaves is what the next pass finds.
         let data = try TranscriptAssembler.encode(json)
         let jsonPath = transcriptURL
+        let carryScreenshots = screenshotLook == nil
         guard let written = await folderReads.read("transcript: write", folder: outputDirectory.path,
                                                    key: outputDirectory.path + "#finalize-write:" + sessionId, seconds: folderWriteSeconds, {
-            Result { try Self.writeRecord(data, to: jsonPath, sessionId: sessionId, in: outputDirectory) }
+            Result {
+                // The look did not answer: what the transcript on disk says of its screenshots goes into this write.
+                let data = carryScreenshots ? ScreenshotMetadata.carryingBlocks(onDiskAt: jsonPath, into: data) : data
+                return try Self.writeRecord(data, to: jsonPath, sessionId: sessionId, in: outputDirectory)
+            }
         }) else {
             Logger.files.error("The transcript's write did not finish within \(self.folderWriteSeconds, privacy: .public) s — the recording folder is not answering")
             throw FolderNotAnswering(duringWrite: true)   // it may land later (L review 228)
@@ -871,6 +907,13 @@ public final class TranscriptionRunner {
         // 4b's deletes, fire-and-forget on the folder's queue once the record is written (L review 215): a mutation never
         // held under a bounded read, so a slow but healthy share is never called "not answering" for it. The list the look
         // found, never looked at again — the merge may have deleted the archives since (L review 240).
+        // The journal goes once the record holds it (§6.3), like the live diagnostic log; kept when its look did not answer.
+        if screenshotLook?.look.journalMayBeDeleted == true {
+            let journal = outputDirectory.appendingPathComponent(ScreenshotFiles.journalName(sessionID: sessionId))
+            folderReads.enqueue("transcript: screenshot journal", folder: outputDirectory.path) {
+                try? FileManager.default.removeItem(at: journal)
+            }
+        }
         let leftovers = look.leftoverWAVs
         if !leftovers.isEmpty {
             folderReads.enqueue("transcript: leftover WAVs", folder: outputDirectory.path) { removal(leftovers) }
