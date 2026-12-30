@@ -169,6 +169,12 @@ Anything touching capture, audio, or the pipeline gets tested on real hardware w
 before merge. State the measurement, not the impression: *"56.7% zero-padding → 5.8%"*, not *"sounds
 better"*.
 
+A change that moves memory (a model, a decode, a buffer the size of a recording) also gets a run of
+the manual **Memory fit** workflow (`gh workflow run memory-fit.yml --ref <branch>`): the whole
+pipeline on the AMI fixture on an M1 runner with 7 GB, at both `diarization_compute_units` values,
+with the peak footprint per stage in the job summary. Paste the table into the PR. It never runs by
+itself, and it is not a required check ([benchmarks/memory-fit.md](benchmarks/memory-fit.md)).
+
 ## 5. Decide the version deliberately
 
 Pre-1.0, we use `0.MINOR.PATCH`, and the numbers are **cheap signals, not a spec**. The codebase is

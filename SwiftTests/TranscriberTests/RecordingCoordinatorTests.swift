@@ -327,8 +327,20 @@ struct Harness {
     let recordingMic: RecordingMicrophone
 
     /// `@unchecked Sendable`: tests hand it to `@Sendable` seams that run OFF the main actor (the disk and folder
-    /// reads, the rotator's reply); a test reads it only once the work that writes it has finished.
-    final class Box<T>: @unchecked Sendable { var value: T; init(_ value: T) { self.value = value } }
+    /// reads, the rotator's reply). Every access holds the lock, and an in-place change (`append`, `+= 1`) holds it
+    /// throughout, so a seam on a reader's queue and the test on the main actor never race on it (Thread Sanitizer
+    /// found `diskReadHook` read on a folder-read queue while the test cleared it). Recursive: a change that reads the
+    /// box again inside it must not deadlock.
+    final class Box<T>: @unchecked Sendable {
+        private let lock = NSRecursiveLock()
+        private var storage: T
+        init(_ value: T) { storage = value }
+        var value: T {
+            get { lock.lock(); defer { lock.unlock() }; return storage }
+            set { lock.lock(); defer { lock.unlock() }; storage = newValue }
+            _modify { lock.lock(); defer { lock.unlock() }; yield &storage }
+        }
+    }
 
     /// `launchRecoveryPending`: the recovery gate starts held until `recoverAtLaunch` runs, as in the app (L review
     /// 131). Off by default: most tests drive a retry without a launch.

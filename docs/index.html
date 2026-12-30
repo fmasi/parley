@@ -86,6 +86,7 @@
     </div>
     <div class="cta">
       <a class="btn primary" href="https://github.com/fmasi/parley/releases/latest">Download for Mac →</a>
+      <a class="btn" href="https://github.com/fmasi/parley/blob/main/docs/tutorial.md">Tutorial</a>
       <a class="btn" href="https://github.com/fmasi/parley">View on GitHub</a>
       <a class="btn" href="#roadmap">Roadmap</a>
     </div>
@@ -113,27 +114,38 @@
     <p class="lead">Meetings are sensitive. Most of what's said in them shouldn't be uploaded to anyone's
        servers, and for confidential work that rules out every cloud notetaker.</p>
     <ul class="hard">
-      <li><b>On-device and airgap-capable.</b> The one that matters most. Nothing leaves your Mac, ever.</li>
+      <li><b>On-device and airgap-capable.</b> The one that matters most. Nothing leaves your Mac unless you turn on one of two paths, both off by default.</li>
       <li><b>Open-source and free.</b> Read the code, trust the code. Donations welcome. :)</li>
       <li><b>Crash-resilient.</b> It shouldn't fall over in the meeting you most needed it for.</li>
       <li><b>Tamper-proof.</b> Signed transcripts and summaries you can actually trust (on the roadmap).</li>
-      <li><b>Agent-queryable.</b> Your own AI agents can search the record over MCP, on your machine (also coming).</li>
+      <li><b>Agent-queryable.</b> Your own AI agents can search the record over MCP, on your machine: off until you turn it on, every read logged.</li>
     </ul>
   </section>
 
   <section>
     <h2>What it does</h2>
+    <p class="muted" style="margin-top:0">New to Parley? <a href="https://github.com/fmasi/parley/blob/main/docs/tutorial.md"><b>Read the tutorial</b></a>: every feature, step by step, from the first launch to letting an AI agent read your meetings.</p>
     <div class="grid">
       <div class="card"><h3>Notices your meetings</h3><p>When Zoom, Teams, Webex, Slack, Discord or a browser call starts, a small prompt offers to record it, and to stop when it ends. One click; never without it.</p></div>
-      <div class="card"><h3>Dual-stream capture</h3><p>Records your mic and system audio as separate streams, so local and remote voices stay distinguishable. iPhone calls included. No virtual drivers.</p></div>
+      <div class="card"><h3>Dual-stream capture</h3><p>Records your mic and system audio as separate streams, so your side and the other side stay apart. iPhone calls included. No virtual drivers.</p></div>
       <div class="card"><h3>Never fails silently</h3><p>A muted mic, a lost permission or a gap raises an alarm while it lasts, and every transcript records what was actually captured.</p></div>
-      <div class="card"><h3>Fix it afterwards</h3><p>Name speakers while hearing their voice, correct the count and re-detect in seconds, rename any recording, past or in progress.</p></div>
+      <div class="card"><h3>Fix it afterwards</h3><p>Name speakers while hearing their voice, set the count and re-detect, keeping your names. Rename any recording, past or in progress.</p></div>
+      <div class="card"><h3>Meetings window</h3><p><a href="https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1">0.13 beta</a>. Browse every recording, search all transcripts and summaries as you type, read a meeting, and play the audio from any line.</p></div>
+      <div class="card"><h3>Transcribe a file</h3><p><a href="https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1">0.13 beta</a>. Turn any audio or video file you already have into a Parley transcript, with speakers, and a summary if summaries are set up. Your file is left untouched.</p></div>
+      <div class="card"><h3>Summaries your way</h3><p>Optional summaries via any OpenAI-compatible or LM Studio endpoint. Point it at a model on your Mac and even the summary never leaves it.</p></div>
+      <div class="card"><h3>Ask your AI agent</h3><p><a href="https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1">0.13 beta</a>. Off by default. Let Claude Desktop, Claude Code or another MCP client on this Mac search and read your meetings: read-only, no audio, every read logged and stamped in the transcript. From 0.13.0-beta.2 it can also look at the screenshots you took, logged the same way.</p></div>
       <div class="card"><h3>On-device diarization</h3><p>Automatic who-said-what (pyannote + WeSpeaker + VBx), with a quality score per segment.</p></div>
       <div class="card"><h3>Two engines</h3><p>FluidAudio / Parakeet, the default (fastest, 25 European languages). Apple SpeechAnalyzer for more languages is coming.</p></div>
       <div class="card"><h3>Echo handled</h3><p>On loudspeakers the far end bleeds into your mic. Parley flags those lines so they aren't a phantom speaker, and can cancel the echo too.</p></div>
       <div class="card"><h3>Crash-safe recording</h3><p>Survives UI and XPC crashes with auto-relaunch, silent re-attach, and multi-segment stitching.</p></div>
       <div class="card"><h3>Open formats</h3><p>JSON, SRT, and TXT with timestamps, speaker labels, confidence scores, and local/remote tags.</p></div>
-      <div class="card"><h3>Local LLM summaries</h3><p>Optional meeting summaries via any OpenAI-compatible or LM Studio endpoint — point it at a local model and even the summary never leaves your Mac.</p></div>
+    </div>
+    <p class="muted" style="margin:18px 0 8px"><b>Coming in 0.13.0-beta.2</b> (in the <a href="https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.2-preview.1">preview build</a> now):</p>
+    <div class="grid">
+      <div class="card"><h3>Screenshots and moments</h3><p>Press ⌃⌥⌘S during a call to keep the shared slide on the recording's timeline, or mark a moment to come back to. Both show in the Meetings window.</p></div>
+      <div class="card"><h3>Scripting and the MX mouse</h3><p>Take a screenshot, mark a moment, start, stop or ask for status with <code>osascript</code>, or from an MX mouse with the <a href="https://github.com/fmasi/parley-logi-plugin">Logi plugin</a> (no release yet: build it from source; its README has the steps).</p></div>
+      <div class="card"><h3>Names from the invite</h3><p>The rename dialog suggests the names on the meeting's calendar invite. Optional voice memory, off by default, stays on this Mac, encrypted.</p></div>
+      <div class="card"><h3>Permissions</h3><p>Optional permissions can be skipped at setup. With one missing, a recording still starts at once with the side it may record, and the missing side is flagged.</p></div>
     </div>
   </section>
 
@@ -188,9 +200,9 @@
   <section id="roadmap">
     <h2>Roadmap</h2>
     <div class="grid">
-      <div class="card"><h3>Next · v0.12 — naming and accuracy</h3><p>Name a recording any time, keep speaker names through a re-detect (both done, in testing), then a more accurate speech model, names and jargon spelled right, and Chinese, Japanese and Korean out of the box. Each ships only when a benchmark proves it.</p></div>
-      <div class="card"><h3>Then · v0.13 — speaker memory</h3><p>Name someone once and Parley recognises them in later meetings. Voice prints stay on this Mac, deletable, never shared.</p></div>
-      <div class="card"><h3>Later · v0.14 — the private context layer</h3><p>Your own AI agents search your meeting history over MCP, on-device: meeting threads, summaries that cite their lines, tamper-evident transcripts.</p></div>
+      <div class="card"><h3>Shipped · v0.12 — naming and accuracy</h3><p>Name or rename a recording any time, fix the speakers of any past recording, and keep the names you typed through a re-detect.</p></div>
+      <div class="card"><h3>In beta · v0.13</h3><p><a href="https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1">0.13 beta</a>: the Meetings window, Transcribe a File and agent access over MCP; 0.13.0-beta.2 adds screenshots and moments. Speaker-memory groundwork is in, off by default.</p></div>
+      <div class="card"><h3>Later — the private context layer</h3><p>Meeting threads across a recurring series, summaries that cite their lines, tamper-evident transcripts.</p></div>
     </div>
     <p class="muted" style="margin-top:14px">The full plan and what has shipped: <a href="https://github.com/fmasi/parley/blob/main/ROADMAP.md">ROADMAP.md</a>. Ideas and bugs welcome in the <a href="https://github.com/fmasi/parley/issues">issues</a>.</p>
   </section>

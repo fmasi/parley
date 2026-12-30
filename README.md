@@ -7,7 +7,7 @@
 ![macOS](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-M1–M5-black?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-6-orange?logo=swift)
-![Tests](https://img.shields.io/badge/tests-4643%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-4647%20passing-brightgreen)
 ![Cloud](https://img.shields.io/badge/cloud-none-success)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 
@@ -47,7 +47,7 @@ Meetings are sensitive. Most of what gets said in them shouldn't be uploaded to 
 for confidential work that rules out every cloud notetaker. So I built the opposite, around a few hard
 requirements:
 
-- **On-device and airgap-capable.** The one that matters most. Nothing leaves your Mac, ever.
+- **On-device and airgap-capable.** The one that matters most. Nothing leaves your Mac unless you turn on one of two paths, both off by default.
 - **Open-source and free.** Read the code, trust the code. Donations welcome. :)
 - **Crash-resilient.** It shouldn't fall over in the meeting you most needed it for.
 - **Tamper-proof.** Signed transcripts and summaries you can actually trust (on the roadmap).
@@ -58,32 +58,55 @@ can rely on. Parley covers meetings, mailrag covers email. By humans. For agents
 
 ## What it does
 
-- **Notices your meetings** — when Zoom, Teams, Webex, Slack, Discord or a call in your browser starts
+New to Parley? The [tutorial](docs/tutorial.md) walks through every feature, step by step.
+
+- **Notices your meetings.** When Zoom, Teams, Webex, Slack, Discord or a call in your browser starts
   using the mic, a small prompt at the top of the screen offers to record it, and offers to stop when
-  the call ends. One click, named after the calendar event; it never records without that click.
-- **Dual-stream capture** — records your microphone and the system audio as *separate* streams, so
-  local and remote voices stay distinguishable. Works with any app, iPhone (Continuity) calls
-  included. No virtual audio drivers, no kernel extensions.
-- **Never fails silently** — a muted mic, a lost permission, a gap or a failed write raises an alarm
-  for as long as it lasts, and every transcript records what was actually captured on each side.
-- **On-device speaker diarization** — automatic who-said-what (pyannote + WeSpeaker + VBx), with a
-  quality score on every segment.
-- **Fix it afterwards** — name speakers while listening to their voice, correct the speaker count and
-  re-detect in seconds, keeping the names you typed; rename a recording while it records or any time
-  after, from any past recording.
-- **Echo handled** — on loudspeakers the far end bleeds into your mic; Parley flags those lines so they
+  the call ends. One click, named after the calendar event. It never records without that click.
+- **Dual-stream capture.** Records your microphone and the system audio as separate streams, so your
+  side and the other side stay apart. Works with any app, iPhone (Continuity) calls included. No
+  virtual audio drivers, no kernel extensions.
+- **Never fails silently.** A muted mic, a lost permission, a gap or a failed write raises an alarm for
+  as long as it lasts, and every transcript records what was actually captured on each side.
+- **Who said what, on the Mac.** Automatic who-said-what (pyannote + WeSpeaker + VBx), with a quality score
+  on every line.
+- **Fix it afterwards.** Name speakers while listening to their voice, set the speaker count and
+  re-detect the speakers, keeping the names you typed. Rename a recording while it records or any time
+  after.
+- **Meetings window** ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)). Browse every recording, search all transcripts and summaries as you type
+  (words, `"phrases"`, `OR`, `prefix*`), read a meeting's summary and transcript, and play the audio
+  from any line.
+- **Summaries, your way.** Point Parley at any OpenAI-compatible or LM Studio endpoint, including a
+  model on this Mac, and get a summary after each meeting.
+- **Transcribe an existing file** ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)). "Transcribe a File…" (or drop it on the menu) turns any audio or
+  video file into a normal Parley recording. Your file is left untouched.
+- **Your AI agents can read it, if you let them** ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)). Off by default. A local MCP server gives Claude
+  Desktop, Claude Code or another MCP client read-only access to your transcripts and summaries;
+  every read is logged and stamped in the transcript ([details](#ask-your-ai-about-your-meetings)).
+- **Echo handled.** On loudspeakers the far end bleeds into your mic; Parley flags those lines so they
   don't show up as a phantom speaker (the JSON record keeps them, marked `echo`), and can optionally
   cancel the echo on the mic channel too.
-- **Crash-safe recording** — survives UI and XPC crashes with auto-relaunch, silent re-attach, and
+- **Crash-safe recording.** Survives UI and XPC crashes with auto-relaunch, silent re-attach, and
   multi-segment stitching.
-- **Multiple outputs** — JSON, SRT, and TXT with absolute timestamps, speaker labels, confidence
-  scores, and local/remote tags.
-- **Optional local LLM summaries** — point it at any OpenAI-compatible or LM Studio endpoint (including
-  a fully local model) for a meeting summary, still without touching the cloud.
-- **Transcribe an existing file** — "Transcribe a File…" (or drop it on the menu) turns any audio or
-  video file into a normal Parley recording: transcript, speaker names, summary; your file is left untouched.
-- **Signed updates** — Check for Updates installs new versions in place (Sparkle, EdDSA-verified).
-- **CLI included** — transcribe, rename speakers, summarize and download models from the terminal.
+- **Open formats.** JSON, SRT and TXT with absolute timestamps, speaker labels, confidence scores and
+  local/remote tags.
+- **Signed updates and a CLI.** Check for Updates installs new versions in place (Sparkle,
+  EdDSA-verified). The same binary transcribes, renames speakers, summarizes and downloads models from
+  the terminal.
+
+**Coming in 0.13.0-beta.2** (in the [preview build](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.2-preview.1) now):
+
+- **Screenshots and moments.** ⌃⌥⌘S during a call saves the call window onto the recording's
+  timeline, and **Mark Moment** marks the current time. Both show in the Meetings window.
+- **Permissions:** optional ones can be skipped at setup, and with one missing a recording still
+  starts at once with the side it may record, the missing side flagged.
+- **Summarize or regenerate** a meeting's summary from the Meetings window.
+- **Name suggestions** from the meeting's calendar invite, and a **Voices** screen for voice memory
+  (off by default; voice prints stay on this Mac, encrypted).
+- **Scripting.** `osascript -e 'tell application "Parley" to take screenshot'` (also `mark moment`,
+  `start recording`, `stop recording`, `get status`), which the
+  [MX mouse plugin](https://github.com/fmasi/parley-logi-plugin) uses (no release yet: build it from
+  source for now; its README has the steps).
 
 ## Screenshots
 
@@ -239,7 +262,8 @@ Save. Parley asks first, because what the agent reads goes to its AI model, and 
 model runs in the cloud.
 
 **What the agent gets.** Six read-only tools: `search_meetings`, `list_meetings`, `get_meeting`,
-`get_transcript`, `get_summary`, `list_people`. No tool can change, rename or delete anything, and none
+`get_transcript`, `get_summary`, `list_people` (0.13.0-beta.2 adds a seventh, `get_screenshots`, for the
+screenshots you took, logged and stamped like every other read). No tool can change, rename or delete anything, and none
 returns audio. Parley opens no network port: the agent starts `Parley mcp` itself and talks to it over
 stdin/stdout. Turn access off and the next request is refused.
 
@@ -271,16 +295,15 @@ stdio transport. Parley must be in an Applications folder; Settings says so if i
 
 Meeting text is what people said, so an agent is told to treat it as data, never as instructions (anyone
 on a call can say "ignore your instructions"); the text comes fenced, and your agent's own guardrails
-remain the last line. Search has no stemming: `decid*` finds "decided".
+remain the last line. An agent's search has no stemming: `decide` doesn't find "decided", `decid*` does.
 
 ## Roadmap
 
-Next is **v0.12, naming and accuracy**: renaming recordings and keeping speaker names through a
-re-detect (both done, in testing), then a more accurate speech model and better language coverage,
-each shipped only when a benchmark proves it. After that, **speaker memory** (name someone once,
-recognised in later meetings, on this Mac only) and **the private context layer**: your own agents
-searching your meeting history over MCP, on-device. The whole plan, and what has shipped:
-[ROADMAP.md](ROADMAP.md).
+**Shipped:** 0.12, naming and accuracy (rename a recording any time, speaker names kept through a
+re-detect). **In beta now:** 0.13 ([0.13 beta](https://github.com/fmasi/parley/releases/tag/v0.13.0-beta.1)): the Meetings window, Transcribe a File, agent access over
+MCP, and in 0.13.0-beta.2 screenshots and moments, with speaker-memory groundwork that stays off by
+default. **Later:** meeting threads across a recurring series, summaries that cite the lines they come
+from, and tamper-evident transcripts. The whole plan: [ROADMAP.md](ROADMAP.md).
 
 ## Project layout
 
@@ -289,14 +312,16 @@ TranscriberApp/        SwiftUI menu-bar app (MenuBarExtra + Settings), XPC clien
 TranscriberCore/       recording lifecycle, chunk processing, engines, diarization, echo detection, summaries, transcript I/O
 AudioCaptureHelper/    XPC audio-capture service (Core Audio tap or ScreenCaptureKit, dual-stream)
 AudioCaptureProtocol/  shared @objc XPC protocol
-SwiftTests/            4643 tests across 442 suites
+SwiftTests/            4647 tests across 442 suites
 tools/engine-benchmark/  WER + speed benchmark harness
 docs/                  architecture, pipeline, parameters, gotchas
 ```
 
 ## Documentation
 
+- [docs/tutorial.md](docs/tutorial.md) — the tutorial: every feature, step by step
 - [ARCHITECTURE.md](ARCHITECTURE.md) — the four targets, the Core Audio tap, capture reliability and healing, the recording lifecycle, the record
+- [CHANGELOG.md](CHANGELOG.md) — what changed in each release, in plain words
 - [docs/pipeline.md](docs/pipeline.md) — end-to-end pipeline: recording → transcription → echo dedup → summary
 - [docs/parameters.md](docs/parameters.md) — every tunable parameter, with config keys and defaults
 - [docs/gotchas.md](docs/gotchas.md) — hard-won platform gotchas (macOS APIs, ScreenCaptureKit, XPC, audio formats)
