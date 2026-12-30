@@ -30,6 +30,21 @@ import Testing
 
     // MARK: Filling
 
+    /// A refused voice kept in the dialog (#410) moves its lines to a new row: the channel's prints were pooled with them,
+    /// so the dialog drops them before the rows change and checks the channel again (the view is not in the test target:
+    /// read as source).
+    @Test func keepingARefusedVoiceDropsTheChannelsPrintsInTheDialog() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("TranscriberApp/Views/RenameDialog.swift"), encoding: .utf8)
+        let start = try #require(source.range(of: "private func answer(_ offer"))
+        let end = try #require(source.range(of: "private var unsavedNames", range: start.upperBound..<source.endIndex))
+        let answer = source[start.lowerBound..<end.lowerBound]
+        let forget = try #require(answer.range(of: "voiceCards.forgetTrack(channel, rows: memoryRows)"))
+        let rows = try #require(answer.range(of: "speakers = refreshed.map"))
+        let recheck = try #require(answer.range(of: "recheckVoices(after: channel)"))
+        #expect(forget.lowerBound < rows.lowerBound && rows.lowerBound < recheck.lowerBound)
+    }
+
     @Test func aSuggestionFillsNothingAndShowsSoundsLike() {
         var cards = SpeakerMemoryCards()
         let fills = cards.apply(Self.check(["Remote Speaker 1": .suggested([(Self.anna, 0.6), (Self.ben, 0.55)])]), rows: Self.rows, fields: Self.fields())

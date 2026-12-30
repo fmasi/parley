@@ -725,7 +725,8 @@ struct RenameDialog: View {
                 }
                 .font(.caption)
                 .controlSize(.small)
-                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || answeringCandidate != nil)
+                .disabled(rediarizing != nil || saving || staleRowsChannel != nil || answeringCandidate != nil
+                          || checkingVoices)
             }
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quinary))
@@ -753,6 +754,7 @@ struct RenameDialog: View {
                     return .failure(error)
                 }
             }.value
+            var keptVoice = false
             switch written {
             case .failure(let error):
                 Logger.transcription.error("Re-detect candidate: the answer could not be written: \(error.localizedDescription, privacy: .private)")
@@ -772,6 +774,12 @@ struct RenameDialog: View {
                     // The transcript's lines changed: a Cancel brings its text files along.
                     transcriptRewritten = true
                     rediarizeOutcomes[channel] = rediarizeOutcomes[channel]?.keepingOneMoreVoice()
+                    // Speaker memory (#68): the channel's prints were pooled with the kept voice's lines still in them,
+                    // and the transcript now marks them stale. Gone before any row changes, or a Save would file
+                    // another person's speech under a name.
+                    voiceCards.forgetTrack(channel, rows: memoryRows)
+                    voiceGeneration += 1
+                    keptVoice = true
                 }
             }
             let (refreshed, namesNow, echoNow, offersNow) = await Task.detached(priority: .userInitiated) {
@@ -793,6 +801,8 @@ struct RenameDialog: View {
             echo = echoNow
             candidateOffers = offersNow
             sampleIndices = [:]
+            // Reads the stale mark again: a Save then hands on no print for the channel.
+            if keptVoice { recheckVoices(after: channel) }
         }
     }
 

@@ -50,6 +50,13 @@ struct SettingsDraftTests {
         #expect(saved.recordingDirectory == "/form")
     }
 
+    @Test func anEngineChosenInSetupIsNotRolledBack() {
+        let opened = config { $0.engine = .fluidAudio }
+        let live = config { $0.engine = .speechAnalyzer }
+        #expect(SettingsDraft.rebased(opened, opened: opened, live: live).engine == .speechAnalyzer)
+        #expect(SettingsDraft.rebased(live, opened: opened, live: opened).engine == .speechAnalyzer, "chosen in the form: it wins")
+    }
+
     @Test func aSyncedFolderKeptFromTheWarningStaysKept() {
         let live = config { $0.acceptedSyncedRecordingsFolder = "/synced" }
         #expect(SettingsDraft.rebased(config(), opened: config(), live: live).acceptedSyncedRecordingsFolder == "/synced")

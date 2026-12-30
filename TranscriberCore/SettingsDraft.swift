@@ -13,6 +13,7 @@ public enum SettingsDraft {
             if draft[keyPath: key] == opened[keyPath: key] { result[keyPath: key] = live[keyPath: key] }
         }
         follow(\.speakerMemory)                    // the rename dialog's "Remember these voices?" (#68)
+        follow(\.engine)                           // the setup window's engine choice
         follow(\.recordingDirectory)               // the synced-folder warning's Choose Another Folder…
         follow(\.acceptedSyncedRecordingsFolder)   // and its Keep This Folder
         // Never edited in the form's copy: always as they are now.
