@@ -184,6 +184,9 @@ public struct MeetingListing: Equatable, Sendable {
     public let hasSummary: Bool
     /// Visible lines.
     public let lineCount: Int
+    /// The screenshots the user took and the moments they marked (#209), so an agent sees from a list that there are some.
+    public var screenshotCount = 0
+    public var markCount = 0
 
     public init(key: MeetingKey, title: String, startedAt: Date?, durationSeconds: Double, people: [MeetingRecord.Person],
                 hasSummary: Bool, lineCount: Int) {
@@ -200,6 +203,8 @@ public struct MeetingListing: Equatable, Sendable {
     public init(_ record: MeetingRecord, hasSummary: Bool) {
         self.init(key: record.key, title: record.title, startedAt: record.startedAt, durationSeconds: record.durationSeconds,
                   people: record.people, hasSummary: hasSummary, lineCount: record.lines.count)
+        screenshotCount = record.screenshots.count
+        markCount = record.marks.count
     }
 
     /// Whether one of its people is `person` (`MeetingRecord.Person.matches(person:)`).
@@ -363,8 +368,10 @@ public struct MeetingLinesPage: Equatable, Sendable {
     public let hiddenLines: Int
     /// The transcript's stamp the lines were read from: their ordinals hold for that version.
     public let source: SourceStamp?
-    /// The meeting's screenshots (#209), for the marker lines `get_transcript` prints where a shot falls.
+    /// The meeting's screenshots and marked moments (#209), all of them whatever the page, for the marker lines
+    /// `get_transcript` prints where they fall.
     public var screenshots: [MeetingScreenshot] = []
+    public var marks: [MeetingMark] = []
 
     public init(key: MeetingKey, totalLines: Int, lines: [MeetingRecord.Line], nextFromLine: Int?, hiddenLines: Int,
                 source: SourceStamp?) {

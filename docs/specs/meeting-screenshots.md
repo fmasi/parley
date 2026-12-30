@@ -647,9 +647,23 @@ to anyway. Expected 100–250 KB per image. Caps per answer: at most 4 images an
 over it is re-encoded smaller once, then left out with `cut: "too_large"`.
 
 **Elsewhere in the tools.** `get_meeting` gains `screenshots: [{n, time, line, app}]` (metadata, no
-pixels). `get_transcript` prints a marker line in the fenced body where a shot falls:
-`[#42 00:12:34] [screenshot 3 · Zoom]`, so an agent knows when to ask. `search_meetings` does not search
-images.
+pixels) and `marks: [{n, time, line}]`. `get_transcript` prints a marker line in the fenced body where one
+falls, in time order: `[#42 00:12:34] [screenshot 3 · Zoom: get_screenshots from=3]` and
+`[#64 00:04:31] [marked moment 1]`. `search_meetings` does not search images.
+
+**An agent finds them on its own (added 30 Dec 2026).** An agent read two meetings and missed every
+screenshot: its client showed it only the tools' names until it loaded one, and a single marker line in a long
+transcript is easy to pass. So:
+
+- the server's instructions, which every client shows, say that the user takes screenshots and marks moments
+  on purpose, and to check both before summarising or answering (kept under 2,000 characters: a client may cut
+  longer ones);
+- `list_meetings`, `search_meetings`, `get_meeting` and every transcript page carry `screenshot_count` and
+  `mark_count`;
+- `get_meeting` and a transcript page read from line 0 carry `look_at`, one sentence with how many there are, at
+  which lines, and what to do. It is in the JSON, outside the fence: Parley's words, not the meeting's.
+
+`scripts/mcp-agent-check.sh [model]` checks it with a real agent and a made-up meeting (not in CI).
 
 **The gate, the log, the stamp — the same order as every read:**
 

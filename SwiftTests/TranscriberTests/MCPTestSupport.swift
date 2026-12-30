@@ -73,6 +73,7 @@ final class FakeMeetingLibrary: AgentLibraryReading, @unchecked Sendable {
             var result = MeetingLinesPage(key: key, totalLines: all.count, lines: page, nextFromLine: next,
                                           hiddenLines: details[key]!.hiddenLines, source: details[key]!.source)
             result.screenshots = details[key]!.screenshots
+            result.marks = details[key]!.marks
             return result
         }
     }
