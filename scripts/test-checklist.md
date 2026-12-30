@@ -1883,7 +1883,7 @@ the stamp in the transcript are the next section (device tests (b) and (c)).
       text shown. From a `dist/` or translocated copy the section says "Move Parley to Applications first".
 - [ ] **MCP-03 Connect Claude Code.** Paste the Claude Code snippet in Terminal (`claude mcp add --scope user
       parley -- /Applications/Parley.app/Contents/MacOS/Parley mcp`), then `claude mcp list`: parley is
-      connected. In Claude Code, `/mcp` lists the six tools, all read-only.
+      connected. In Claude Code, `/mcp` lists the seven tools, all read-only.
 - [ ] **MCP-04 List, search, read.** Ask Claude Code to list your meetings, search a phrase you said, read a
       transcript page and a summary. PASS: ids look like `2026-12-16/140211-…`; quotes carry a line number, a time
       and a speaker; transcript text arrives between `<<MEETING-TEXT id=…>>` lines; a meeting with hidden lines
@@ -2428,6 +2428,9 @@ the first rows. Put each measurement in the PR. Never in a real meeting without 
       `agent-access.jsonl` has a `screenshot` line with `images` before the answer; the transcript's
       `metadata.disclosure.screenshots_transmitted` is true; the Meetings window says "Read by an
       agent: Claude Desktop (transcript, screenshots), …". With `agent_access` off: nothing, no image.
+- [ ] **SS-17 An agent finds them on its own.** `scripts/mcp-agent-check.sh haiku` (a made-up meeting, never
+      yours) says "screenshots read: 2 of 2". Then, in a new Claude Desktop chat, only "Summarise my last
+      meeting" on a meeting with screenshots and a marked moment: the answer uses both.
 
 ### Logitech MX Master 4 (Options+, v1: the shortcut only)
 

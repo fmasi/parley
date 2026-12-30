@@ -100,6 +100,7 @@ extension LibraryDatabase {
                 var page = MeetingLinesPage(key: found, totalLines: header.lineCount, lines: lines, nextFromLine: next,
                                             hiddenLines: header.hiddenLines, source: header.source)
                 page.screenshots = try screenshots(of: header.id)
+                page.marks = try marks(of: header.id)
                 return page
             }
         }
@@ -163,12 +164,20 @@ extension LibraryDatabase {
     /// A meeting's list row.
     func listing(id: Int64) throws -> MeetingListing? {
         let people = try people(of: id)
-        return try query("SELECT key, name, started_at, duration, has_summary, line_count FROM meetings WHERE id = ?", [.integer(id)]) {
+        return try query("""
+            SELECT key, name, started_at, duration, has_summary, line_count,
+                   (SELECT count(*) FROM screenshots WHERE meeting_id = meetings.id),
+                   (SELECT count(*) FROM marks WHERE meeting_id = meetings.id)
+            FROM meetings WHERE id = ?
+            """, [.integer(id)]) {
             row -> MeetingListing? in
             guard let key = MeetingKey(rawValue: row.text(0)) else { return nil }
             let name = row.text(1)
-            return MeetingListing(key: key, title: name.isEmpty ? MeetingRecord.unnamedTitle : name, startedAt: row.optionalDate(2),
-                                  durationSeconds: row.double(3), people: people, hasSummary: row.int(4) != 0, lineCount: Int(row.int(5)))
+            var listing = MeetingListing(key: key, title: name.isEmpty ? MeetingRecord.unnamedTitle : name, startedAt: row.optionalDate(2),
+                                         durationSeconds: row.double(3), people: people, hasSummary: row.int(4) != 0, lineCount: Int(row.int(5)))
+            listing.screenshotCount = Int(row.int(6))
+            listing.markCount = Int(row.int(7))
+            return listing
         }.first ?? nil
     }
 

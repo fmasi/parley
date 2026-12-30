@@ -466,6 +466,7 @@ Hardcoded limits of the agent server. Not config keys: the only switch is `agent
 | `list_meetings` | `MCPTools.definitions` | `limit` 1–100 (20), `offset` ≥ 0 | Plus `person`, `after`, `before`. |
 | `get_transcript` | `MCPTools.definitions` | `from_line` ≥ 0 (0), `max_lines` 1–1000 (300), `start_seconds` / `end_seconds` ≥ 0 | |
 | `list_people` | `MCPTools.definitions` | `limit` 1–200 (50) | |
+| `look_at` line numbers | `MCPTools.maxPointedLines` | 40 per kind | The lines with a screenshot or a marked moment that `get_meeting` and a transcript's first page name; the rest are "and N more" (each has its marker line in the transcript). |
 | Dates | `Arguments.parseDate` | `yyyy-MM-dd` (its first moment, this Mac's time zone) or ISO 8601 with a zone | `after` inclusive, `before` exclusive; a day that does not exist is refused. |
 | Config read cap | `AgentAccessGate.maxConfigBytes` | 1 MB | A larger config.json is not read: access is off. |
 | Access log | `AgentAccessLog` | `~/Library/Application Support/Parley/agent-access.jsonl`, 0600 | One JSON line per read (`at`, `client`, `protocol`, `tool`, `kind`, `meetings`, `lines`, `hits`; never the query or text), written before the answer, `fsync`ed for content. Not rotated. |
