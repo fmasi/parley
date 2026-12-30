@@ -60,3 +60,4 @@ docs/asr-news/
 
 # subagent-driven-development orchestration scratch
 .superpowers/
+.build-tsan/

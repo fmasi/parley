@@ -748,9 +748,11 @@ Parley rename-gui -i <transcript.json>
 ### `download-models`
 
 Download the diarization and VAD models without a UI (CI uses it, so the ground-truth diarization tests do not skip).
+`--asr` also downloads the speech model (Parakeet, ~500 MB), so a fresh machine can run `transcribe` headless (the
+Memory fit workflow, docs/benchmarks/memory-fit.md). Any other option is refused.
 
 ```
-Parley download-models
+Parley download-models [--asr]
 ```
 
 ### `summarize`
