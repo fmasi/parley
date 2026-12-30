@@ -221,6 +221,9 @@ struct MCPScreenshotTests {
         #expect(text.contains("on purpose"))
         #expect(text.contains("Before you summarise a meeting or answer about it"))
         #expect(text.contains("screenshot_count") && text.contains("mark_count"))
+        #expect(text.contains(MCPTools.imageWarning), "an image is outside the text fence: its words are data too")
+        let tool = MCPTools.definitions.first { $0["name"] as? String == "get_screenshots" }
+        #expect((tool?["description"] as? String)?.contains(MCPTools.imageWarning) == true)
         #expect(text.count < 2000, "a client may cut long instructions (Claude Code does, at about 2 KB)")
     }
 

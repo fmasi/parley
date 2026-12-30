@@ -6,15 +6,37 @@ import Testing
 
 /// The made-up library `scripts/mcp-agent-check.sh` gives a real agent (#209): the newest meeting has two screenshots whose
 /// facts nobody says aloud, and one marked moment. Always checked here in a temporary folder; the script asks for it in a
-/// folder of its own with `PARLEY_AGENT_CHECK_HOME`.
+/// folder of its own with `PARLEY_AGENT_CHECK_HOME`, which must hold the script's marker file and nothing else: the
+/// fixture writes a config.json and an index, so it never writes into a folder that could be a real home.
 struct MCPAgentCheckFixture {
     private typealias F = LibraryFixture
     static let newest = "2026-12-10/100000-warehouse-planning"
+
+    static let marker = ".parley-agent-check"
+
+    /// The folder `PARLEY_AGENT_CHECK_HOME` names, only when the script made it for this and it is still empty.
+    static func isMadeForThis(_ home: URL) -> Bool {
+        (try? FileManager.default.contentsOfDirectory(atPath: home.path)) == [marker]
+    }
+
+    @Test func aFolderTheScriptDidNotMakeIsRefused() throws {
+        let folder = try F.temporaryFolder("agent-check-refused")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(!Self.isMadeForThis(folder), "no marker")
+        try Data().write(to: folder.appendingPathComponent(Self.marker))
+        #expect(Self.isMadeForThis(folder))
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Library"), withIntermediateDirectories: true)
+        #expect(!Self.isMadeForThis(folder), "a home in use, marker or not")
+        #expect(!Self.isMadeForThis(folder.appendingPathComponent("missing")))
+    }
 
     @Test func theFixtureIsAMeetingWhoseScreenshotsSayWhatNobodySaid() async throws {
         let asked = ProcessInfo.processInfo.environment["PARLEY_AGENT_CHECK_HOME"].flatMap { $0.isEmpty ? nil : $0 }
         let home = try asked.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? F.temporaryFolder("agent-check")
         defer { if asked == nil { try? FileManager.default.removeItem(at: home) } }
+        if asked != nil {
+            try #require(Self.isMadeForThis(home), "PARLEY_AGENT_CHECK_HOME is not a folder mcp-agent-check.sh made: nothing written")
+        }
         try await Self.write(in: home)
 
         let reader = LibraryReader(url: LibraryDatabase.url(in: Self.dataFolder(in: home)))
