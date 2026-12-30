@@ -2276,6 +2276,10 @@ notes; the numbers asked for go in the PR description, never a name.
 - [ ] **SM-C7d A re-detect, then Save at once.** Re-detect "This side" and, as soon as the rows come
       back, try Save. PASS: Save stays disabled while "Checking the voices…" shows, then works; the
       saved row's person (if any) gets no print from the old grouping.
+- [ ] **SM-C7e An older Settings copy never turns it off.** Speaker memory off: open Settings on the General tab
+      and close it. Turn speaker memory on from the rename dialog (Remember Voices). Open Settings again, stay off the
+      Transcription tab, change any setting and Save. PASS: `speaker_memory` is still `on` in config.json, and the
+      Transcription tab's toggle shows on. Then turn the toggle off and Save: `off`.
 - [ ] **SM-C8 The back-fill.** Speaker memory on and saved, Parley idle: Learn from Earlier Recordings.
       PASS: "Learning from earlier recordings… N of M", then counts; Stop stops it within a recording; a
       recording started meanwhile stops it ("Stopped: Parley is recording…") and Start goes on where it
