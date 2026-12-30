@@ -39,7 +39,9 @@ public enum CLICommand {
     /// Download the diarization + VAD models without a UI. Lets CI (and a headless setup) fetch
     /// what the ground-truth diarization guard needs — without it those tests silently skip, and a
     /// regression that collapses every speaker into one would ship with the suite green.
-    case downloadModels
+    /// `--asr` (`includeASR`) also fetches the Parakeet speech model (~500 MB), for a headless
+    /// transcription: the memory-fit workflow runs the whole pipeline on a fresh runner.
+    case downloadModels(includeASR: Bool)
 }
 
 public enum CLIParser {
@@ -56,6 +58,7 @@ public enum CLIParser {
         case unknownSubcommand(String)
         case missingRequiredArg(String)
         case conflictingFlags(String)
+        case unknownOption(String)
 
         public var errorDescription: String? {
             switch self {
@@ -63,6 +66,7 @@ public enum CLIParser {
             case .unknownSubcommand(let cmd): return "Unknown subcommand: \(cmd)"
             case .missingRequiredArg(let arg): return "Missing required argument: \(arg)"
             case .conflictingFlags(let msg): return "Conflicting flags: \(msg)"
+            case .unknownOption(let option): return "Unknown option: \(option)"
             }
         }
     }
@@ -83,10 +87,21 @@ public enum CLIParser {
         case "summarize":
             return .summarize(try parseSummarize(rest))
         case "download-models":
-            return .downloadModels
+            return .downloadModels(includeASR: try parseDownloadModels(rest))
         default:
             throw ParseError.unknownSubcommand(subcommand)
         }
+    }
+
+    /// `download-models [--asr]`. Anything else is refused, so a mistyped flag never downloads
+    /// less than was asked for while looking like it succeeded.
+    private static func parseDownloadModels(_ args: [String]) throws -> Bool {
+        var includeASR = false
+        for arg in args {
+            guard arg == "--asr" else { throw ParseError.unknownOption(arg) }
+            includeASR = true
+        }
+        return includeASR
     }
 
     private static func parseTranscribe(_ args: [String]) throws -> TranscribeOptions {
