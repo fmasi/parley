@@ -225,6 +225,9 @@ public struct Config: Codable, Equatable, Sendable {
     /// copy of each chunk's mic that ASR and diarization read; the raw mic stays the recording.
     /// Default `.off` until the device test.
     public var micEchoCancel: MicEchoCancelMode
+    /// Live transcript (#406): `.on` shows a draft of the call while it records; the profile picks its tier. Default
+    /// `.off` on every Mac. The draft is never the record (docs/specs/live-transcript.md). Nothing reads it yet (M1).
+    public var liveTranscript: LiveTranscriptMode
     /// Agent access (#152): whether the MCP server may answer AI agents' reads. Default `.off`; no Settings UI yet.
     public var agentAccess: AgentAccessMode
     /// Speaker memory (#68): `.on` keeps an encrypted voice print of each person the user names and
@@ -307,6 +310,7 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing: .prompt,
         meetingSensingIgnoredApps: [],
         micEchoCancel: .off,
+        liveTranscript: .off,
         agentAccess: .off,
         speakerMemory: .off,
         speakerMemoryApply: .onSave,
@@ -353,6 +357,7 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing: MeetingSenseMode = .prompt,
         meetingSensingIgnoredApps: [String] = [],
         micEchoCancel: MicEchoCancelMode = .off,
+        liveTranscript: LiveTranscriptMode = .off,
         agentAccess: AgentAccessMode = .off,
         speakerMemory: SpeakerMemoryMode = .off,
         speakerMemoryApply: SpeakerMemoryApply = .onSave,
@@ -402,6 +407,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.meetingSensing = meetingSensing
         self.meetingSensingIgnoredApps = meetingSensingIgnoredApps
         self.micEchoCancel = micEchoCancel
+        self.liveTranscript = liveTranscript
         self.agentAccess = agentAccess
         self.speakerMemory = speakerMemory
         self.speakerMemoryApply = speakerMemoryApply
@@ -453,6 +459,7 @@ public struct Config: Codable, Equatable, Sendable {
         case meetingSensing = "meeting_sensing"
         case meetingSensingIgnoredApps = "meeting_sensing_ignored_apps"
         case micEchoCancel = "mic_echo_cancel"
+        case liveTranscript = "live_transcript"
         case agentAccess = "agent_access"
         case speakerMemory = "speaker_memory"
         case speakerMemoryApply = "speaker_memory_apply"
@@ -508,6 +515,8 @@ public struct Config: Codable, Equatable, Sendable {
         meetingSensing = try c.decodeIfPresent(MeetingSenseMode.self, forKey: .meetingSensing) ?? .prompt
         meetingSensingIgnoredApps = (try? c.decodeIfPresent(LossyStrings.self, forKey: .meetingSensingIgnoredApps))?.values ?? []
         micEchoCancel = try c.decodeIfPresent(MicEchoCancelMode.self, forKey: .micEchoCancel) ?? .off
+        // A value of the wrong type is off, never a config that fails to load (`LiveTranscriptMode.init(from:)`).
+        liveTranscript = try c.decodeIfPresent(LiveTranscriptMode.self, forKey: .liveTranscript) ?? .off
         // A value of the wrong type is off, never a config that fails to load (`AgentAccessMode.init(from:)`).
         agentAccess = try c.decodeIfPresent(AgentAccessMode.self, forKey: .agentAccess) ?? .off
         speakerMemory = try c.decodeIfPresent(SpeakerMemoryMode.self, forKey: .speakerMemory) ?? .off
